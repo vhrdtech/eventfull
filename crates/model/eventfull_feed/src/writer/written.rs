@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed_api::{Bad, DEFINITIONS_MAX, FrameOwned, Gap, HowOwned, Limits, Part, REPLACED_MAPS_MAX, TRACKS_MAX};
+use eventfull_feed_api::{Bad, DEFINITIONS_MAX, FrameOwned, Gap, HowOwned, Limits, Next, Part, REPLACED_MAPS_MAX, TRACKS_MAX};
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_tape::open::check_definition;
@@ -15,6 +15,7 @@ use super::error::{Misuse, WriteError};
 use super::lane::Lane;
 use crate::cut::{CutLimits, Cutter};
 use crate::form::{FormError, TrackForm};
+use crate::levels::LevelsBatch;
 use crate::receiver::texts;
 use crate::source::{Begin, Source, Supply};
 use crate::values::FeedSample;
@@ -54,7 +55,9 @@ pub(super) struct Written {
     replaced: VecDeque<Arc<[u8]>>,
     lanes: BTreeMap<TrackNum, Lane>,
     /// Where the other side waits for the first item of inputs not defined yet
-    asked: BTreeMap<TrackNum, ItemNum>,
+    asked: BTreeMap<TrackNum, Next>,
+    /// The signals that the other side takes of some banks
+    wanted: BTreeMap<TrackNum, Vec<u32>>,
     /// The lanes with something to supply, in turn
     row: VecDeque<TrackNum>,
     /// The bytes that the lanes keep
@@ -82,6 +85,7 @@ impl Written {
             replaced: VecDeque::new(),
             lanes: BTreeMap::new(),
             asked: BTreeMap::new(),
+            wanted: BTreeMap::new(),
             row: VecDeque::new(),
             held: 0,
             limits,
@@ -134,9 +138,16 @@ impl Written {
                 // the wish to be written twice is the reader's to follow, and costs time here at each definition
                 let once = encoded(&DescribeOwned::Track(TrackDefOwned { defined_twice: false, ..def.clone() }))?;
                 let form = TrackForm::read(&once).map_err(WriteError::Form)?;
+                let wanted = self.wanted.get(&form.number).cloned();
+                let asked = self.asked.get(&form.number).copied();
+                let mut lane = Lane::new(form, self.direction, asked.map(|next| next.item));
+                if lane.is_bank() || wanted.is_some() {
+                    lane.can_go_on(asked)?;
+                    lane.go_on(asked, wanted, &mut self.cutter, false)?;
+                }
                 self.hold(&once)?;
-                let asked = self.asked.remove(&form.number);
-                self.lanes.insert(form.number, Lane::new(form, self.direction, asked));
+                self.asked.remove(&def.number);
+                self.lanes.insert(def.number, lane);
             }
             _ => self.hold(&record)?,
         }
@@ -254,8 +265,17 @@ impl Written {
         })
     }
 
+    pub fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), WriteError> {
+        self.change(batch.track, |lane, cutter| {
+            if lane.has_ended() {
+                return Err(lane.misuse(Misuse::Ended));
+            }
+            lane.push_levels(batch, cutter)
+        })
+    }
+
     pub fn gap(&mut self, gap: Gap) -> Result<(), WriteError> {
-        // whatever the other side takes, a gap has items
+        // whatever the other side takes, its numbers have to work out
         FrameOwned::Gap(gap).check(&Limits::DEFAULT).map_err(WriteError::Refused)?;
         self.change(gap.track, |lane, cutter| {
             if lane.has_ended() {
@@ -318,19 +338,23 @@ impl Source for Written {
     type Error = WriteError;
 
     fn begin(&mut self, begin: &Begin) -> Result<(), WriteError> {
-        let go_on: BTreeMap<TrackNum, ItemNum> = begin.go_on.iter().map(|n| (n.track, n.item)).collect();
-        let undefined: BTreeMap<TrackNum, ItemNum> =
-            go_on.iter().filter(|(t, _)| !self.lanes.contains_key(t)).map(|(t, item)| (*t, *item)).collect();
+        let go_on: BTreeMap<TrackNum, Next> = begin.go_on.iter().map(|n| (n.track, *n)).collect();
+        let wanted: BTreeMap<TrackNum, Vec<u32>> = begin.wanted.iter().map(|w| (w.track, w.signals.clone())).collect();
+        let undefined: BTreeMap<TrackNum, Next> =
+            go_on.iter().filter(|(t, _)| !self.lanes.contains_key(t)).map(|(t, n)| (*t, *n)).collect();
         // an input may begin at any item, an output counts from 0
         if self.direction == Direction::Output
-            && let Some((track, asked)) = undefined.iter().find(|(_, item)| **item > ItemNum::ZERO)
+            && let Some((track, next)) = undefined.iter().find(|(_, next)| next.item > ItemNum::ZERO || next.known_to.is_some())
         {
-            return Err(WriteError::Ahead { track: *track, asked: *asked });
+            return Err(WriteError::Ahead { track: *track, asked: next.item });
         }
         // all of them before any changes
-        self.lanes
-            .iter()
-            .try_for_each(|(track, lane)| lane.can_go_on(go_on.get(track).copied().unwrap_or(lane.first_item())))?;
+        self.lanes.iter().try_for_each(|(track, lane)| lane.can_go_on(go_on.get(track).copied()))?;
+        for (track, signals) in &wanted {
+            if let Some(lane) = self.lanes.get(track) {
+                lane.form.check_wanted(signals).map_err(WriteError::Wanted)?;
+            }
+        }
         self.asked = undefined;
         let limits = CutLimits::of(&begin.limits);
         let smaller = limits.block_max < self.limits.block_max || limits.unpacked_max < self.limits.unpacked_max;
@@ -342,11 +366,12 @@ impl Source for Written {
         for track in tracks {
             self.change(track, |lane, cutter| {
                 lane.queued = false;
-                lane.go_on(go_on.get(&track).copied(), cutter, smaller)
+                lane.go_on(go_on.get(&track).copied(), wanted.get(&track).cloned(), cutter, smaller)
             })?;
         }
         // last: after an error the next link has all of them cut anew
         self.limits = limits;
+        self.wanted = wanted;
         self.takes = begin.limits;
         Ok(())
     }
@@ -376,8 +401,8 @@ impl Source for Written {
         None
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.counted(track, |lane, _| lane.taken(next_item));
+    fn taken(&mut self, next: Next) {
+        self.counted(next.track, |lane, _| lane.taken(next));
     }
 }
 

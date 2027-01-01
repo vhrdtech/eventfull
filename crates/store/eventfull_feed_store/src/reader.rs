@@ -1,14 +1,15 @@
 //! Reads the tracks of a store in the same program, without blocks (FEED-7).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed::{CutError, EventBatch, News, ReadItems, SampleBatch, TrackForm, TrackShape, Wrong};
+use eventfull_feed::{BankPlace, CutError, EventBatch, LevelsBatch, News, ReadItems, SampleBatch, TrackForm, TrackShape, Wrong};
 use eventfull_feed_api::{Bad, Gap, GapCause};
 use eventfull_store::{Pressure, Store};
 use shrink_wrap::prelude::*;
-use ww_tape::{DescribeOwned, ItemNum};
+use ww_tape::{DescribeOwned, ItemNum, TrackNum};
 
 use crate::define::Definer;
 use crate::source::{SourceError, StoreTrack};
@@ -25,6 +26,10 @@ use crate::steps::{Step, Steps};
 pub struct StoreReader {
     /// None after an error: the items it was about are gone, and the next ones would hide that
     steps: Option<Steps>,
+    /// How far each bank of digital signals came
+    banks: BTreeMap<TrackNum, BankPlace>,
+    /// What was said together with the news given last
+    waiting: Option<News>,
 }
 
 impl StoreReader {
@@ -33,16 +38,75 @@ impl StoreReader {
         // nothing is gained by waiting: no block gets fuller
         Ok(Self {
             steps: Some(Steps::begin(&mut Definer::default(), store, tracks, pressure, &[], Duration::ZERO)?),
+            banks: BTreeMap::new(),
+            waiting: None,
         })
     }
 
     /// The news of `step`; an error stops the reader.
+    ///
+    /// None for the end, and for a step that says nothing by itself.
     fn give(&mut self, step: Result<Option<Step>, SourceError>) -> Result<Option<News>, SourceError> {
-        let given = step.and_then(|step| step.map(news).transpose());
+        let given = step.and_then(|step| match step {
+            Some(step) => self.news(step),
+            None => Ok(None),
+        });
         if given.is_err() {
             self.steps = None;
         }
         given
+    }
+
+    fn news(&mut self, step: Step) -> Result<Option<News>, SourceError> {
+        let batch = match step {
+            Step::LevelsChunk { form, first_item, from, bytes, .. } => match LevelsBatch::of_chunk(&form, (first_item, from), &bytes) {
+                Ok(batch) => batch,
+                Err(why) => {
+                    let cause = if matches!(why, Wrong::Frame(Bad::TooLarge { .. })) {
+                        GapCause::TooLarge
+                    } else {
+                        GapCause::Damaged
+                    };
+                    self.went(form.number, first_item, false);
+                    return Ok(self.bank_news(News::Gap(Gap { track: form.number, first_item, items: 0, cause })));
+                }
+            },
+            Step::Levels { batch, .. } => batch,
+            other => return news(other).map(|news| self.bank_news(news)),
+        };
+        let track = batch.track;
+        let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+        let next = batch.first_item.checked_add(count).ok_or(SourceError::Cut(CutError::ItemsOverflow(track)))?;
+        self.went(track, next, true);
+        let given = self.banks.entry(track).or_default().levels(batch);
+        Ok(given.map_err(|why| SourceError::Cut(CutError::Chunk(why)))?.map(News::Levels))
+    }
+
+    fn went(&mut self, track: TrackNum, next_item: ItemNum, is_whole: bool) {
+        if let Some(steps) = &mut self.steps {
+            steps.levels_went(track, next_item, is_whole);
+        }
+    }
+
+    /// `news`, in turn with what was held back of its bank. None where it says nothing new.
+    fn bank_news(&mut self, news: News) -> Option<News> {
+        let is_bank = |track| self.steps.as_ref().is_some_and(|steps| steps.bank_form(track).is_some());
+        let Some(track) = news.track().filter(|track| is_bank(*track)) else {
+            return Some(news);
+        };
+        let place = self.banks.entry(track).or_default();
+        let (held, news) = match news {
+            News::Mark(mark) => return place.mark(mark, ItemNum::ZERO),
+            News::Gap(gap) => {
+                let (held, is_new) = place.gap(&gap);
+                (held, is_new.then_some(News::Gap(gap)))
+            }
+            News::End(end) => (place.end_here(track, end.items), Some(News::End(end))),
+            other => (None, Some(other)),
+        };
+        let Some(held) = held else { return news };
+        self.waiting = news;
+        Some(News::Levels(held))
     }
 }
 
@@ -50,12 +114,21 @@ impl ReadItems for StoreReader {
     type Error = SourceError;
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, SourceError>> {
-        let Some(steps) = &mut self.steps else {
-            return Poll::Ready(Err(SourceError::Stopped));
-        };
-        // nothing waits for a time, so none is needed
-        let step = ready!(steps.poll_next(cx, Duration::ZERO));
-        Poll::Ready(self.give(step))
+        if let Some(news) = self.waiting.take() {
+            return Poll::Ready(Ok(Some(news)));
+        }
+        loop {
+            let Some(steps) = &mut self.steps else {
+                return Poll::Ready(Err(SourceError::Stopped));
+            };
+            // nothing waits for a time, so none is needed
+            let step = ready!(steps.poll_next(cx, Duration::ZERO));
+            let is_over = matches!(step, Ok(None));
+            let given = self.give(step);
+            if is_over || !matches!(given, Ok(None)) {
+                return Poll::Ready(given);
+            }
+        }
     }
 }
 
@@ -79,6 +152,8 @@ fn news(step: Step) -> Result<News, SourceError> {
                 flags,
             })
         }
+        Step::Levels { batch, .. } => News::Levels(batch),
+        Step::LevelsChunk { form, .. } => return Err(SourceError::Cut(CutError::Kind(form.number))),
         Step::Gap(gap) => News::Gap(gap),
         Step::Mark(mark) => News::Mark(mark),
         Step::Late(late) => News::Late(late),

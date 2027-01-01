@@ -2,18 +2,20 @@
 
 use std::collections::VecDeque;
 
-use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
+use eventfull_feed_api::{Bad, EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, Part};
 use eventfull_time::Tick;
 use ww_tape::flag_runs::FLAG_RUN_LEN;
 use ww_tape::series::is_gap;
 use ww_tape::{ItemNum, Ratio64, SeriesGrid, TrackNum};
 
+use super::bank::Bank;
 use super::error::{Misuse, WriteError};
 use super::written::Direction;
 use crate::batch::{EVENT_COLUMNS, EventItems};
 use crate::cut::{BLOCK_HEAD_MAX, Cut, CutLimits, CutPart, Cutter, Look};
 use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
+use crate::levels::LevelsBatch;
 use crate::source::{Supply, SupplyBlock};
 use crate::values::{FeedSample, SampleValues};
 use crate::write::EventRef;
@@ -26,6 +28,8 @@ use crate::write::EventRef;
 pub(super) struct Lane {
     pub form: TrackForm,
     direction: Direction,
+    /// Of a bank of digital signals: what stands for its blocks, gaps and marks
+    bank: Option<Bank>,
     /// Blocks and gaps, in order without a hole
     pieces: VecDeque<Piece>,
     /// How many of them were supplied over this link
@@ -145,12 +149,15 @@ impl Lane {
                 relations: vec![Vec::new(); stored.iter().count()],
                 ..EventItems::default()
             }),
-            TrackShape::Series { .. } => Open::Samples { values: None, flags: SampleFlags::default() },
+            // a bank has no open items
+            TrackShape::Series { .. } | TrackShape::Levels(_) => Open::Samples { values: None, flags: SampleFlags::default() },
         };
+        let bank = matches!(form.shape, TrackShape::Levels(_)).then(Bank::default);
         let first_item = asked.unwrap_or(ItemNum::ZERO);
         Self {
             form,
             direction,
+            bank,
             pieces: VecDeque::new(),
             supplied: 0,
             open,
@@ -182,18 +189,22 @@ impl Lane {
         self.here().misuse(why)
     }
 
-    pub fn has_ended(&self) -> bool {
-        self.end.now.is_some()
+    pub fn is_bank(&self) -> bool {
+        self.bank.is_some()
     }
 
-    /// The number of its first item.
-    pub fn first_item(&self) -> ItemNum {
-        self.first_item
+    pub fn has_ended(&self) -> bool {
+        self.end.now.is_some()
     }
 
     /// The first item gets number `first_item`, unless one was written: then `first_item` has to be the next. Where the
     /// other side waits for the first item already, it has to be that one.
     pub fn begin(&mut self, first_item: ItemNum) -> Result<ItemNum, WriteError> {
+        if let Some(bank) = &mut self.bank {
+            // a bank goes on by its time, and its changes are counted as they go
+            bank.begin(first_item);
+            return Ok(first_item);
+        }
         let track = self.form.number;
         match self.asked {
             Some(asked) if asked > first_item => return Err(WriteError::Ahead { track, asked }),
@@ -361,7 +372,26 @@ impl Lane {
         Ok(())
     }
 
+    /// Takes what a bank does in `batch`.
+    pub fn push_levels(&mut self, batch: &LevelsBatch, cutter: &mut Cutter) -> Result<(), WriteError> {
+        let Some(bank) = &mut self.bank else {
+            return Err(self.misuse(Misuse::Kind));
+        };
+        self.held = self.held.saturating_add(bank.push(&self.form, batch, self.direction, cutter)?);
+        Ok(())
+    }
+
     pub fn gap(&mut self, gap: Gap, cutter: &mut Cutter) -> Result<(), WriteError> {
+        if self.bank.is_none() && gap.items == 0 {
+            return Err(WriteError::Refused(Bad::Empty(Part::Gap)));
+        }
+        if self.bank.is_some() != (gap.items == 0) || (self.bank.is_none() && gap.cause == GapCause::NotRecorded) {
+            return Err(self.misuse(Misuse::Gap));
+        }
+        if let Some(bank) = &mut self.bank {
+            self.held = self.held.saturating_add(bank.gap(gap.cause));
+            return Ok(());
+        }
         if gap.first_item != self.next_item {
             return Err(self.misuse(Misuse::Gap));
         }
@@ -377,6 +407,10 @@ impl Lane {
 
     /// One before the last says nothing new.
     pub fn mark(&mut self, until: Tick) {
+        if let Some(bank) = &mut self.bank {
+            self.held = self.held.saturating_add(bank.mark(until.0));
+            return;
+        }
         self.mark.now = self.mark.now.max(Some(until.0));
     }
 
@@ -401,13 +435,26 @@ impl Lane {
 
     /// Whether there is something to supply.
     pub fn waits(&self) -> bool {
-        self.late.waits() || self.supplied < self.pieces.len() || self.open_from < self.next_item || self.mark.waits() || self.end.waits()
+        self.bank.as_ref().is_some_and(Bank::waits)
+            || self.late.waits()
+            || self.supplied < self.pieces.len()
+            || self.open_from < self.next_item
+            || self.mark.waits()
+            || self.end.waits()
     }
 
     pub fn supply(&mut self, cutter: &mut Cutter) -> Result<Option<Supply>, WriteError> {
         let track = self.form.number;
         if let Some(items) = self.late.news() {
             return Ok(Some(Supply::Late(Late { track, items })));
+        }
+        if let Some(bank) = &mut self.bank {
+            if let Some(supply) = bank.supply(&self.form, self.direction, cutter)? {
+                return Ok(Some(supply));
+            }
+            // the changes are counted as they were supplied over this link
+            let items = bank.next_item();
+            return Ok(self.end.news().flatten().map(|end| Supply::End(EndOwned { items, ..end })));
         }
         if self.supplied >= self.pieces.len() {
             self.cut(cutter)?;
@@ -426,8 +473,16 @@ impl Lane {
         Ok(self.end.news().flatten().map(Supply::End))
     }
 
-    /// The other side has every item before `next_item`.
-    pub fn taken(&mut self, next_item: ItemNum) {
+    /// The other side has everything before `next`.
+    pub fn taken(&mut self, next: Next) {
+        if let Some(bank) = &mut self.bank {
+            self.held = self.held.saturating_sub(bank.taken(next.known_to));
+        } else {
+            self.items_taken(next.item);
+        }
+    }
+
+    fn items_taken(&mut self, next_item: ItemNum) {
         while let Some(piece) = self.pieces.pop_front_if(|p| p.next_item() <= next_item) {
             self.held = self.held.saturating_sub(piece.size());
             self.supplied = self.supplied.saturating_sub(1);
@@ -435,8 +490,12 @@ impl Lane {
         }
     }
 
-    /// Whether the feed can go on at item `asked`.
-    pub fn can_go_on(&self, asked: ItemNum) -> Result<(), WriteError> {
+    /// Whether the feed can go on at `asked`, None for the beginning.
+    pub fn can_go_on(&self, asked: Option<Next>) -> Result<(), WriteError> {
+        if let Some(bank) = &self.bank {
+            return bank.can_go_on(&self.form, asked, self.direction);
+        }
+        let asked = asked.map_or(self.first_item, |next| next.item);
         let track = self.form.number;
         if self.begins_as_asked() {
             return Ok(());
@@ -454,13 +513,23 @@ impl Lane {
     ///
     /// With `smaller` everything kept is cut anew, to fit: an item that does not is an error of an output. After an error
     /// every item from there on is still kept.
-    pub fn go_on(&mut self, asked: Option<ItemNum>, cutter: &mut Cutter, smaller: bool) -> Result<(), WriteError> {
+    pub fn go_on(&mut self, asked: Option<Next>, wanted: Option<Vec<u32>>, cutter: &mut Cutter, smaller: bool) -> Result<(), WriteError> {
+        if let Some(signals) = &wanted {
+            self.form.check_wanted(signals).map_err(WriteError::Wanted)?;
+        }
+        if let Some(bank) = &mut self.bank {
+            self.held = self.held.saturating_sub(bank.go_on(asked, wanted));
+            self.late.again();
+            self.end.again();
+            return Ok(());
+        }
+        let asked = asked.map(|next| next.item);
         let from = asked.unwrap_or(self.first_item);
         self.asked = asked.filter(|_| self.begins_as_asked());
         if self.asked.is_some() {
             self.start_at(from);
         }
-        self.taken(from);
+        self.items_taken(from);
         self.supplied = 0;
         self.mark.again();
         self.late.again();

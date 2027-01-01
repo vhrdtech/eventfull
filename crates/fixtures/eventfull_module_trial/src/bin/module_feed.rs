@@ -23,8 +23,8 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_feed::{
-    Begin, Broken, Carrier, CarrierHalf, EventRef, FeedReader, FeedSample, FeedWriter, Pump, PumpError, ReadError, Receiver, WriteError,
-    WriteItems, halves,
+    Begin, Broken, Carrier, CarrierHalf, EventRef, FeedReader, FeedSample, FeedWriter, LevelsBatch, Pump, PumpError, ReadError, Receiver,
+    WriteError, WriteItems, halves,
 };
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Gap, HowOwned, Input, Late, Limits, Position, RunId};
 use eventfull_module::Described;
@@ -230,6 +230,7 @@ impl Through {
             go_on: request.go_on.clone(),
             limits: request.limits,
             delay_max: Duration::from_millis(request.delay_max.get().into()),
+            wanted: vec![],
         };
         match self.writer.feed().resume(far, &begin) {
             Ok(()) => {
@@ -305,6 +306,10 @@ impl WriteItems for Nowhere {
     }
 
     fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, _: &[T], _: u32) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Infallible> {
         Ok(())
     }
 
@@ -409,7 +414,7 @@ impl FeedModule for GiveBack {
             None => return Err(FeedErrorOwned::UnknownRun),
         };
         *held = Some(Running::start(request, through));
-        Ok(AttachedOwned { go_on, limits: Limits::DEFAULT })
+        Ok(AttachedOwned { go_on, limits: Limits::DEFAULT, wanted: vec![] })
     }
 
     async fn detach(&self) {

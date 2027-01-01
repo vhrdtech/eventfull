@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::ops::Range;
 
-use eventfull_feed::{CutLimits, CutPart, Cutter, EventBatch, EventItems, News, Receiver, SampleBatch, TrackForm};
+use eventfull_feed::{CutLimits, CutPart, Cutter, EventBatch, EventItems, LevelsBatch, News, Receiver, SampleBatch, TrackForm};
 use eventfull_feed_api::{
     BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Input, Late, Limits, Mark, RunId,
 };
@@ -255,7 +255,9 @@ impl Feed {
         match self.receiver.take(frame) {
             Ok(news) => {
                 self.seen.taken += 1;
-                self.seen.items += news.map_or(0, |news| self.model.take(&news));
+                for news in news.into_iter().chain(self.receiver.waiting()) {
+                    self.seen.items += self.model.take(&news);
+                }
                 Some(())
             }
             Err(fault) => {
@@ -355,6 +357,10 @@ struct Held {
     late: u64,
     /// The ticks between its samples, by its definition. None for events
     period: Option<Ratio64>,
+    /// It is a bank of digital signals, whose mark is the time up to which it is known
+    is_bank: bool,
+    /// Its bank had a gap since its last batch
+    in_gap: bool,
     /// Its end came: nothing more may
     ended: bool,
 }
@@ -377,10 +383,12 @@ impl Model {
         match news {
             News::Define(definition) => {
                 if let DescribeOwned::Track(def) = &**definition {
-                    self.start(def.number.get(), 0).period = match &def.kind {
+                    let held = self.start(def.number.get(), 0);
+                    held.period = match &def.kind {
                         TrackKindOwned::Series(grid) => Some(grid.period),
                         _ => None,
                     };
+                    held.is_bank = matches!(def.kind, TrackKindOwned::Levels(_));
                 }
                 0
             }
@@ -402,10 +410,13 @@ impl Model {
                 assert_eq!(ticks.0, batch.first_tick, "the first tick of samples and their grid");
                 held.follow(batch.first_item, count, Some(ticks))
             }
+            News::Levels(batch) => self.held(batch.track).levels(batch),
             News::Gap(gap) => {
                 let held = self.held(gap.track);
                 assert_eq!(gap.first_item.get(), held.next, "the first item of a gap");
-                assert_ne!(gap.items, 0, "a gap of nothing");
+                assert_eq!(gap.items == 0, held.is_bank, "a gap of nothing, or a bank's that counts items");
+                assert!(!held.in_gap, "a gap of a bank is said once");
+                held.in_gap = held.is_bank;
                 held.next = held.next.checked_add(gap.items).expect("a gap ends at an item number");
                 0
             }
@@ -432,6 +443,28 @@ impl Model {
 }
 
 impl Held {
+    /// A bank goes on where it was known up to, or later behind a gap.
+    fn levels(&mut self, batch: &LevelsBatch) -> u64 {
+        assert!(self.is_bank, "levels of a track that is no bank");
+        assert_eq!(batch.first_item.get(), self.next, "the first change of a batch");
+        assert!(batch.from < batch.to, "a batch of no time");
+        let goes_on = |known_to: i64| batch.from.0 == known_to || (self.in_gap && batch.from.0 > known_to);
+        assert!(self.mark.is_none_or(goes_on), "a bank leaves a hole nobody spoke of");
+        for run in &batch.runs {
+            let ticks = run.changes.ticks();
+            assert!(ticks.is_sorted(), "the changes of a signal in order");
+            let end = run.gap.map(|(at, _)| at.0);
+            let all = || ticks.iter().copied().chain(end);
+            assert!(all().all(|tick| (batch.from.0..batch.to.0).contains(&tick)), "what happens lies within the batch");
+            assert!(ticks.last().zip(end).is_none_or(|(last, end)| *last <= end), "a level where none is known");
+        }
+        let count = u64::try_from(batch.len()).expect("a count of changes in memory");
+        self.next = self.next.checked_add(count).expect("change numbers that end");
+        self.mark = Some(batch.to.0);
+        self.in_gap = false;
+        count
+    }
+
     /// `count` items come, the first numbered `first`, with the ticks of the first and the last one.
     fn follow(&mut self, first: ItemNum, count: usize, ticks: Option<(i64, i64)>) -> u64 {
         assert_eq!(first.get(), self.next, "the first item of a batch");

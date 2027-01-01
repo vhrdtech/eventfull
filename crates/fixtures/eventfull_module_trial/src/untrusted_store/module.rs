@@ -128,6 +128,7 @@ impl Module {
             run: self.run,
             id: track_def_id(&t.def),
             first_item: ItemNum::ZERO,
+            known_to: None,
         });
         tracks.collect()
     }
@@ -303,6 +304,7 @@ impl Module {
                 going.grid = Some(batch.grid);
                 going.last = batch.grid.tick(Ratio64::ONE, ItemNum::new(going.next - 1));
             }
+            News::Levels(batch) => going.next += length(batch.len()),
             News::Gap(gap) => going.next += gap.items,
             News::Mark(mark) => going.mark = Some(mark.until.0),
             News::Late(late) => going.late_items = late.items,

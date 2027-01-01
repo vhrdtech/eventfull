@@ -20,16 +20,21 @@ fn inputs() -> [Input; 2] {
 }
 
 fn at(number: u32, item: u64) -> Position {
-    Position { track: track(number), run: RUN, next_item: ItemNum::new(item) }
+    Position {
+        track: track(number),
+        run: RUN,
+        next_item: ItemNum::new(item),
+        known_to: None,
+    }
 }
 
 fn answered(positions: Vec<Position>) -> Result<Vec<Next>, AnswerError> {
-    go_on(&inputs(), &AttachedOwned { go_on: positions, limits: Limits::DEFAULT })
+    go_on(&inputs(), &AttachedOwned { go_on: positions, limits: Limits::DEFAULT, wanted: vec![] })
 }
 
 #[test]
 fn a_source_goes_on_where_the_answer_says() {
-    let next = |n, item| Next { track: track(n), item: ItemNum::new(item) };
+    let next = |n, item| Next { track: track(n), item: ItemNum::new(item), known_to: None };
     assert_eq!(answered(vec![]), Ok(vec![]), "all from their first item");
     assert_eq!(answered(vec![at(2, 11), at(1, 5)]), Ok(vec![next(2, 11), next(1, 5)]), "each from its own");
     assert_eq!(answered(vec![at(2, 10)]), Ok(vec![]), "its first item is where it starts anyway");
@@ -55,7 +60,7 @@ fn an_answer_that_does_not_belong_to_its_attach_is_refused() {
     let twice = answered(vec![at(1, 5), at(1, 6)]);
     assert!(matches!(twice, Err(AnswerError::Bad(Bad::Twice(_)))), "two places: {twice:?}");
     let limits = Limits { frame: Fixed::new(100), ..Limits::DEFAULT };
-    let small = go_on(&inputs(), &AttachedOwned { go_on: vec![], limits });
+    let small = go_on(&inputs(), &AttachedOwned { go_on: vec![], limits, wanted: vec![] });
     assert!(
         matches!(small, Err(AnswerError::Bad(Bad::TooSmall { part: Part::Frame, .. }))),
         "no frame is that small: {small:?}"

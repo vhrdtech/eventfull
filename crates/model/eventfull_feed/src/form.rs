@@ -2,8 +2,10 @@
 
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 use shrink_wrap::prelude::*;
+use ww_tape::levels::{BankError, BankShape};
 use ww_tape::times::StoredRelations;
 use ww_tape::{Describe, Ends, Ratio64, RelationSet, SampleShape, TrackDef, TrackId, TrackKind, TrackNum, TrackRepeat};
 
@@ -39,6 +41,8 @@ pub enum TrackShape {
         /// Ticks between two samples.
         period: Ratio64,
     },
+    /// A bank of digital signals, with the width and the levels of each.
+    Levels(Arc<BankShape>),
 }
 
 /// Why a track has no form in a feed.
@@ -50,6 +54,8 @@ pub enum FormError {
     NotATrack,
     /// The track is of a kind that has no numbered items to follow: state, bytes, or a grid with axes beside time.
     Kind(TrackNum),
+    /// The signals of the definition make no bank.
+    Bank(BankError),
 }
 
 impl fmt::Display for FormError {
@@ -57,7 +63,8 @@ impl fmt::Display for FormError {
         match self {
             Self::Record(_) => f.write_str("the definition does not read"),
             Self::NotATrack => f.write_str("the definition is not a track's"),
-            Self::Kind(track) => write!(f, "track {}: a feed carries events and series only", track.get()),
+            Self::Kind(track) => write!(f, "track {}: a feed carries events, series and banks of signals only", track.get()),
+            Self::Bank(_) => f.write_str("the signals of the definition make no bank"),
         }
     }
 }
@@ -66,6 +73,7 @@ impl Error for FormError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Record(e) => Some(e),
+            Self::Bank(e) => Some(e),
             Self::NotATrack | Self::Kind(_) => None,
         }
     }
@@ -94,6 +102,7 @@ impl TrackForm {
             TrackKind::Series(grid) if grid.axes.is_empty() => {
                 TrackShape::Series { shape: def.series_shape().ok_or(kind)?, period: grid.period }
             }
+            TrackKind::Levels(bank) => TrackShape::Levels(Arc::new(BankShape::of(bank).map_err(FormError::Bank)?)),
             _ => return Err(kind),
         };
         Ok(Self { id: def.id(), number: def.number, shape })

@@ -1,15 +1,20 @@
 //! Which tracks come out.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use eventfull_feed::FeedSample;
+use eventfull_feed_api::{WANTED_MAX, WantedOwned};
 use eventfull_look::LookOwned;
 use eventfull_pipeline_api::{GivesOwned, OpenOptionsOwned, PlanOwned, PlannedOwned};
 use shrink_wrap::prelude::*;
+use ww_tape::bank::LevelsDefOwned;
 use ww_tape::{
     ClockDefOwned, ClockKey, ClockNum, ClockOrigin, ClockRate, ClockResolution, DimensionOwned, ElementDesc, Ends, EventsDef, GridDefOwned,
     ItemsOwned, Magnitude, Ratio64, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned, api_root_id, track_key,
 };
 
-use crate::{Error, Info, Port, Result, Tracks};
+use crate::signals_out::shape_of;
+use crate::{Error, Info, Port, Result, Tracks, failed};
 
 /// Nanoseconds in a second, and seconds in a nanosecond: the clock of a source that plans none.
 const PER_SECOND: Magnitude = Magnitude::pow10(9);
@@ -28,6 +33,9 @@ pub struct Planning {
     /// The outputs whose tracks appear while the job runs
     opened: Vec<Port>,
     notes: Vec<String>,
+    /// The tracks that go in, and the signals wanted of those that are banks
+    offered: Tracks,
+    wanted: BTreeMap<TrackNum, Vec<u32>>,
 }
 
 impl Planning {
@@ -40,6 +48,8 @@ impl Planning {
             options: Vec::new(),
             opened: Vec::new(),
             notes: Vec::new(),
+            offered: tracks.clone(),
+            wanted: BTreeMap::new(),
         }
     }
 
@@ -116,6 +126,45 @@ impl Planning {
         self.add(output, ItemsOwned::Numbers { element, unit }, TrackKindOwned::Series(grid))
     }
 
+    /// Plans the bank of digital signals `bank` for `output`. They are not known before [Outputs::change](crate::Outputs::change)
+    /// says their level.
+    ///
+    /// # Errors
+    ///
+    /// The output is no bank, or has one already.
+    pub fn bank(&mut self, output: Port, bank: LevelsDefOwned) -> Result<()> {
+        self.add(output, ItemsOwned::RawBytes, TrackKindOwned::Levels(bank))
+    }
+
+    /// Takes only `signals` of the bank `track` that goes in: the others are not even sent. Without it all of them come.
+    ///
+    /// # Errors
+    ///
+    /// The track is no bank that goes in, has no such signal, or no signal is named. Also more signals over all banks than a
+    /// feed takes: a bank may still be taken whole.
+    pub fn only(&mut self, track: TrackNum, signals: impl IntoIterator<Item = u32>) -> Result<()> {
+        let of = self.offered.all().find(|one| one.number() == track);
+        let of = of.ok_or_else(|| failed(format!("The module is faulty: track {} does not go in.", track.get())))?;
+        let count = of.bank()?.signals.len();
+        let signals: BTreeSet<u32> = signals.into_iter().collect();
+        let last = signals.last().ok_or_else(|| of.refuse("No signal of it is picked."))?;
+        if usize::try_from(*last).is_ok_and(|last| last >= count) {
+            return Err(of.refuse(format!("It has {count} signals, and none of number {last}.")));
+        }
+        let others = self.wanted.iter().filter(|(number, _)| **number != track).map(|(_, signals)| signals.len());
+        if others.fold(signals.len(), usize::saturating_add) > WANTED_MAX {
+            return Err(of.refuse(format!("More than {WANTED_MAX} signals are picked.")));
+        }
+        self.wanted.insert(track, signals.into_iter().collect());
+        Ok(())
+    }
+
+    /// The signals picked of each bank.
+    pub(crate) fn wanted(&self) -> Vec<WantedOwned> {
+        let one = |(track, signals): (&TrackNum, &Vec<u32>)| WantedOwned { track: *track, signals: signals.clone() };
+        self.wanted.iter().map(one).collect()
+    }
+
     /// The tracks of `output` appear while the job runs, by [Outputs::track](crate::Outputs::track), one for each address
     /// for example. None is planned before.
     pub fn opens(&mut self, output: Port) {
@@ -128,15 +177,20 @@ impl Planning {
     }
 
     fn add(&mut self, output: Port, items: ItemsOwned, kind: TrackKindOwned) -> Result<()> {
-        let samples = matches!(kind, TrackKindOwned::Series(_));
         let port = self.info.info.outputs.get(output.index()).ok_or(Error::Output(output.0))?;
-        if samples != matches!(port.gives, GivesOwned::Samples) || self.planned.iter().any(|planned| planned.output == output.0) {
+        let is_right = match &kind {
+            TrackKindOwned::Series(_) => matches!(port.gives, GivesOwned::Samples),
+            TrackKindOwned::Levels(_) => matches!(port.gives, GivesOwned::Signals),
+            _ => matches!(port.gives, GivesOwned::Events(_)),
+        };
+        if !is_right || self.planned.iter().any(|planned| planned.output == output.0) {
             return Err(Error::failed(format!(
                 "The module is faulty: it plans output {} twice or as another kind.",
                 output.0
             )));
         }
         let def = definition(&self.info, output, self.clock, Vec::new(), items, kind)?;
+        shape_of(&def)?;
         self.planned.push(PlannedOwned { output: output.0, def });
         Ok(())
     }
@@ -161,7 +215,7 @@ impl Planning {
             match &port.gives {
                 _ if is_planned => {}
                 GivesOwned::Events(ty) => self.add(output, ItemsOwned::ShrinkWrap(ty.clone()), events(port.look.as_ref()))?,
-                _ => return Err(Error::failed(format!("The module is faulty: it did not plan its samples `{}`.", port.name))),
+                _ => return Err(Error::failed(format!("The module is faulty: it did not plan its output `{}`.", port.name))),
             }
         }
         self.planned.sort_by_key(|planned| planned.output);

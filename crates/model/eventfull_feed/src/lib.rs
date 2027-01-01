@@ -10,6 +10,7 @@
 //!   item of it is given. A [Fault] ends the feed.
 
 mod answer;
+mod bank_place;
 mod batch;
 mod by_time;
 mod carrier;
@@ -17,6 +18,7 @@ mod cut;
 mod error;
 mod flags;
 mod form;
+mod levels;
 #[cfg(feature = "fakes")]
 mod memory;
 mod pump;
@@ -31,7 +33,8 @@ mod values;
 mod write;
 mod writer;
 
-pub use answer::{AnswerError, go_on};
+pub use answer::{AnswerError, go_on, wanted};
+pub use bank_place::BankPlace;
 pub use batch::{EventBatch, EventItems, News, SampleBatch};
 pub use by_time::ByTime;
 pub use carrier::{Broken, Carrier};
@@ -39,6 +42,9 @@ pub use cut::{Cut, CutError, CutLimits, CutPart, Cutter, Look};
 pub use error::{Fault, Place, Wrong};
 pub use flags::SampleFlags;
 pub use form::{FormError, TrackForm, TrackShape};
+pub use levels::{
+    BankLevels, LevelsBatch, LevelsRun, WantedError, cause_of, cause_of_gap, levels_of, planes_of, planes_of_changes, tape_cause_of,
+};
 #[cfg(feature = "fakes")]
 pub use memory::{LinkOptions, MemoryEnd, MemoryLink};
 pub use pump::{Pump, PumpError, PumpResult};

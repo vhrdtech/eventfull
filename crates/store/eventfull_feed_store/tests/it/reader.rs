@@ -112,7 +112,7 @@ impl<'a> Linked<'a> {
             ..Limits::DEFAULT
         };
         let inputs = inputs(&tracks);
-        let begin = Begin { go_on: vec![], limits, delay_max: DELAY_MAX };
+        let begin = Begin { go_on: vec![], limits, delay_max: DELAY_MAX, wanted: vec![] };
         let mut sender = Sender::new(StoreSource::new(Arc::clone(store), tracks, Pressure::Everything));
         sender.begin(&begin).expect("the source begins");
         let (near, far) = link.connect();

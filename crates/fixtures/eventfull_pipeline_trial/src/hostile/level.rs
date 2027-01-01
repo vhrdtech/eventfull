@@ -176,7 +176,7 @@ impl PipelineModule for Service {
         let mut status = StatusOwned::idle();
         if self.slot.lie() == Some(Lie::StatusOfUnknown) {
             let run = RunId { record: [0; 16], nonce: 0 };
-            status.done.push(Position { track: UNKNOWN, run, next_item: ItemNum::new(1) });
+            status.done.push(Position { track: UNKNOWN, run, next_item: ItemNum::new(1), known_to: None });
         }
         Ok(Box::pin(iter([Ok(status)]).chain(pending())))
     }

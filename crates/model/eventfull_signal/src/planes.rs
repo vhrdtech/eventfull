@@ -260,10 +260,24 @@ pub struct ChangesBuf {
     special: Vec<u64>,
 }
 
+impl PartialEq for ChangesBuf {
+    /// The same levels at the same ticks: a plane left out equals one of zeros.
+    fn eq(&self, other: &Self) -> bool {
+        self.ticks == other.ticks && (0..self.len()).all(|i| self.changes().levels(i) == other.changes().levels(i))
+    }
+}
+
+impl Eq for ChangesBuf {}
+
 impl ChangesBuf {
     /// No change yet, of a signal whose values take `words` words a plane.
-    pub(crate) fn new(words: usize) -> Self {
+    pub fn new(words: usize) -> Self {
         Self { words, ..Self::default() }
+    }
+
+    /// The words of a value on one plane.
+    pub fn words(&self) -> usize {
+        self.words
     }
 
     /// How many changes it holds.
@@ -288,12 +302,18 @@ impl ChangesBuf {
         self.other.is_empty() && self.weak.is_empty()
     }
 
-    pub(crate) fn ticks(&self) -> &[i64] {
+    pub(crate) fn value(&self) -> &[u64] {
+        &self.value
+    }
+
+    /// When each change was.
+    pub fn ticks(&self) -> &[i64] {
         &self.ticks
     }
 
-    pub(crate) fn value(&self) -> &[u64] {
-        &self.value
+    /// The levels from change `i` on; None past the last.
+    pub fn level(&self, i: usize) -> Option<Levels<'_>> {
+        self.changes().levels(i)
     }
 
     /// The tick of its last change.
@@ -391,7 +411,7 @@ impl ChangesBuf {
     }
 
     /// Hold the first `len` changes only.
-    pub(crate) fn truncate(&mut self, len: usize) {
+    pub fn truncate(&mut self, len: usize) {
         self.ticks.truncate(len);
         let end = len * self.words;
         self.planes_mut().for_each(|p| p.truncate(end));

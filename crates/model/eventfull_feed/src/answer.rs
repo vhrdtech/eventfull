@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
-use eventfull_feed_api::{AttachedOwned, Bad, Input, Next};
+use eventfull_feed_api::{AttachedOwned, Bad, Input, Next, WantedOwned};
 use ww_tape::{ItemNum, TrackNum};
 
 /// Why an answer does not belong to its attach.
@@ -12,7 +12,7 @@ use ww_tape::{ItemNum, TrackNum};
 pub enum AnswerError {
     /// It is bad by itself.
     Bad(Bad),
-    /// It goes on with a track that was not attached.
+    /// It goes on with a track that was not attached, or wants signals of one.
     NotAttached(TrackNum),
     /// It goes on before the first item that was attached.
     TooEarly {
@@ -29,7 +29,7 @@ impl fmt::Display for AnswerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Bad(_) => f.write_str("the answer of the attach is bad"),
-            Self::NotAttached(track) => write!(f, "track {}: goes on and was not attached", track.get()),
+            Self::NotAttached(track) => write!(f, "track {}: named in the answer and was not attached", track.get()),
             Self::TooEarly { track, item, first_item } => {
                 write!(f, "track {}: goes on at item {}, attached from item {}", track.get(), item.get(), first_item.get())
             }
@@ -64,9 +64,21 @@ pub fn go_on(inputs: &[Input], answer: &AttachedOwned) -> Result<Vec<Next>, Answ
         if item < input.first_item {
             return Err(AnswerError::TooEarly { track, item, first_item: input.first_item });
         }
-        if item > input.first_item {
-            next.push(Next { track, item });
+        // a bank goes on by its tick, and may have had no change so far
+        if item > input.first_item || position.known_to.is_some() {
+            next.push(Next { track, item, known_to: position.known_to });
         }
     }
     Ok(next)
+}
+
+/// The signals that the source of an attach with `inputs` picks after `answer`, for [Begin::wanted](crate::Begin::wanted).
+///
+/// Whether a track is a bank and has the signals is for the source to say.
+pub fn wanted(inputs: &[Input], answer: &AttachedOwned) -> Result<Vec<WantedOwned>, AnswerError> {
+    answer.check().map_err(AnswerError::Bad)?;
+    match answer.wanted.iter().find(|w| inputs.iter().all(|i| i.track != w.track)) {
+        Some(other) => Err(AnswerError::NotAttached(other.track)),
+        None => Ok(answer.wanted.clone()),
+    }
 }

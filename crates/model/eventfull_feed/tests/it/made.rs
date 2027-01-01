@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use eventfull_feed::{Begin, Cut, CutLimits, CutPart, Cutter, EventItems, Source, Supply, SupplyBlock, TrackForm};
-use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
+use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next};
 use eventfull_time::Tick;
 use exact_units::MagnitudeOf;
 use shrink_wrap::prelude::*;
@@ -235,9 +235,9 @@ impl Source for MadeSource {
         None
     }
 
-    fn taken(&mut self, number: TrackNum, next_item: ItemNum) {
-        let slot = usize::from(number != track(EVENTS));
-        assert!(self.taken[slot] <= next_item.get(), "what was taken does not go back");
-        self.taken[slot] = next_item.get();
+    fn taken(&mut self, next: Next) {
+        let slot = usize::from(next.track != track(EVENTS));
+        assert!(self.taken[slot] <= next.item.get(), "what was taken does not go back");
+        self.taken[slot] = next.item.get();
     }
 }

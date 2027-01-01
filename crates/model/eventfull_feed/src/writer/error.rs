@@ -4,11 +4,13 @@ use std::error::Error;
 use std::fmt;
 
 use eventfull_feed_api::Bad;
+use eventfull_time::Tick;
 use ww_tape::{DescribeError, ItemNum, TrackNum};
 
 use crate::carrier::Broken;
 use crate::cut::CutError;
 use crate::form::FormError;
+use crate::levels::WantedError;
 use crate::sender::SendError;
 
 /// Why a [FeedWriter](super::FeedWriter) did not write.
@@ -57,6 +59,22 @@ pub enum WriteError {
         /// Where it wants to go on.
         asked: ItemNum,
     },
+    /// The other side goes on with a bank after a time that was never sent.
+    AheadInTime {
+        /// The track.
+        track: TrackNum,
+        /// Where it wants to go on.
+        asked: Tick,
+    },
+    /// The other side goes on with a bank before a time up to which it took it, which is not kept any more.
+    GoneInTime {
+        /// The track.
+        track: TrackNum,
+        /// Where it wants to go on; None for the beginning.
+        asked: Option<Tick>,
+    },
+    /// The other side wants signals that cannot be picked.
+    Wanted(WantedError),
 }
 
 /// How a write does not fit its track.
@@ -78,7 +96,7 @@ pub enum Misuse {
     NoStretch,
     /// The item starts before the one before it, before a time up to which the track is complete, or after its own end.
     /// Or a relation that never decreases does, in an output. Or samples start on another grid within a period after the
-    /// last one.
+    /// last one. Or a batch of a bank does not start where the bank is known up to, or has something outside its time.
     Order,
     /// The gap does not start at the next item.
     Gap,
@@ -106,6 +124,14 @@ impl fmt::Display for WriteError {
             Self::Track { track, item, why } => write!(f, "track {} item {}: {why}", track.get(), item.get()),
             Self::Ahead { track, asked } => write!(f, "track {}: item {} was asked for and never sent", track.get(), asked.get()),
             Self::Gone { track, asked } => write!(f, "track {}: item {} was asked for again after it was taken", track.get(), asked.get()),
+            Self::AheadInTime { track, asked } => write!(f, "track {}: tick {} was asked for and never sent", track.get(), asked.0),
+            Self::GoneInTime { track, asked: Some(asked) } => {
+                write!(f, "track {}: tick {} was asked for again after it was taken", track.get(), asked.0)
+            }
+            Self::GoneInTime { track, asked: None } => {
+                write!(f, "track {}: its beginning was asked for again after it was taken", track.get())
+            }
+            Self::Wanted(_) => f.write_str("the other side wants signals that cannot be picked"),
         }
     }
 }
@@ -139,7 +165,14 @@ impl Error for WriteError {
             Self::Definition(e) => Some(&**e),
             Self::Text(e) => Some(&**e),
             Self::Form(e) => Some(e),
-            Self::Stopped | Self::Redefined | Self::Track { .. } | Self::Ahead { .. } | Self::Gone { .. } => None,
+            Self::Wanted(e) => Some(e),
+            Self::Stopped
+            | Self::Redefined
+            | Self::Track { .. }
+            | Self::Ahead { .. }
+            | Self::Gone { .. }
+            | Self::AheadInTime { .. }
+            | Self::GoneInTime { .. } => None,
         }
     }
 }

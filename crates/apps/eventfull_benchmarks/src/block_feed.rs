@@ -24,7 +24,7 @@ use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use eventfull_core::TrackId;
-use eventfull_feed::{Begin, EventRef, FeedReader, FeedSample, Pump, Receiver, Sender, Source as _, WriteItems};
+use eventfull_feed::{Begin, EventRef, FeedReader, FeedSample, LevelsBatch, Pump, Receiver, Sender, Source as _, WriteItems};
 use eventfull_feed_api::{AttachOwned, DELAY_MAX, Gap, HowOwned, Input, Late, Limits, RunId};
 use eventfull_feed_store::{StoreSource, StoreTrack};
 use eventfull_module_host::client_config;
@@ -193,7 +193,7 @@ impl Module {
 
 /// From the start, to a side that takes `limits`.
 fn begin(limits: Limits) -> Begin {
-    Begin { go_on: vec![], limits, delay_max: delay_max() }
+    Begin { go_on: vec![], limits, delay_max: delay_max(), wanted: vec![] }
 }
 
 fn delay_max() -> Duration {
@@ -274,6 +274,10 @@ impl WriteItems for Back {
         Ok(())
     }
 
+    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Infallible> {
+        Ok(())
+    }
+
     fn gap(&mut self, _: Gap) -> Result<(), Infallible> {
         Ok(())
     }
@@ -312,6 +316,7 @@ fn track_of(writer: &StoreWriter, id: TrackId) -> StoreTrack {
         run: writer.id(),
         id,
         first_item: ItemNum::ZERO,
+        known_to: None,
     }
 }
 

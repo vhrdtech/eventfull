@@ -63,6 +63,7 @@ fn a_status_speaks_of_the_tracks_that_went_in() {
         track: TrackNum::new(8),
         run: RunId { record: [1; 16], nonce: 1 },
         next_item: ItemNum::new(1),
+        known_to: None,
     };
     let status = StatusOwned { done: vec![done], ..StatusOwned::idle() };
     assert_eq!(status.check(&request()), Err(Breach::NoPlace(What::Position)));

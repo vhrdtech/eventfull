@@ -102,6 +102,7 @@ eventfull_export_video = { layer = "modules", wasm = true, desc = "Frames and so
 eventfull_feed = { layer = "model", wasm = true, desc = "A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock", deps = [
     "eventfull_feed_api",
     "eventfull_module_api",
+    "eventfull_signal",
     "eventfull_time",
 ] }
 eventfull_feed_api = { layer = "model", no_std = true, wasm = true, desc = "The contract of a block feed of eventfull: tape blocks between two programs in bounded frames, with their definitions, gaps and marks", deps = [
@@ -208,6 +209,7 @@ eventfull_feed_store = { layer = "store", desc = "Joins a block feed of eventful
     "eventfull_feed_api",
     "eventfull_look",
     "eventfull_reader_api",
+    "eventfull_signal",
     "eventfull_store",
     "eventfull_time",
 ] }
@@ -511,6 +513,7 @@ eventfull_pipeline = { layer = "modules", wasm = true, desc = "The author's kit 
     "eventfull_module_api",
     "eventfull_module_kit",
     "eventfull_pipeline_api",
+    "eventfull_signal",
     "eventfull_table_api",
     "eventfull_time",
 ] }
@@ -769,6 +772,7 @@ eventfull_pipeline_testkit = { layer = "fixtures", desc = "What pipeline modules
     "eventfull_pipeline_client",
     "eventfull_pipeline_host",
     "eventfull_program_testkit",
+    "eventfull_signal",
     "eventfull_store",
     "eventfull_time",
 ] }
@@ -788,6 +792,7 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_pipeline_program",
     "eventfull_pipeline_testkit",
     "eventfull_program_testkit",
+    "eventfull_signal_store",
     "eventfull_store",
     "eventfull_time",
 ] }

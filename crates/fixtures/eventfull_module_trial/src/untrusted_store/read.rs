@@ -229,11 +229,12 @@ impl Reader {
         let mut source = StoreSource::new(Arc::clone(store), tracks, Pressure::Everything);
         let inputs = source.inputs().expect("the store has the tracks");
         let positions = receiver.begin_inputs(&inputs);
-        let answer = AttachedOwned { go_on: positions, limits: Limits::DEFAULT };
+        let answer = AttachedOwned { go_on: positions, limits: Limits::DEFAULT, wanted: vec![] };
         let begin = Begin {
             go_on: go_on(&inputs, &answer).expect("the receiver answers its attach"),
             limits: Limits::DEFAULT,
             delay_max: DELAY_MAX,
+            wanted: vec![],
         };
         let restarted = receiver.restarted();
         assert!(restarted.is_none(), "the tracks are of the run they were of: {restarted:?}");

@@ -168,6 +168,10 @@ impl Pump {
                 }
                 writer.push_batch(batch)
             }
+            News::Levels(batch) => {
+                self.begin(batch.track, batch.first_item, writer)?;
+                writer.push_levels(batch)
+            }
             News::Gap(gap) => {
                 let (t, shift) = self.begin(gap.track, gap.first_item, writer)?;
                 t.anew = true;

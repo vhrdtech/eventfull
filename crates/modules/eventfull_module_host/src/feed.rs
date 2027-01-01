@@ -1512,10 +1512,19 @@ mod tests {
 
     #[test]
     fn an_answer_that_breaks_the_contract_is_refused() {
-        let go_on = Position { track: TrackNum::new(3), run: OUTPUT, next_item: ItemNum::ZERO };
-        let twice = AttachedOwned { go_on: vec![go_on, go_on], limits: Limits::DEFAULT };
+        let go_on = Position {
+            track: TrackNum::new(3),
+            run: OUTPUT,
+            next_item: ItemNum::ZERO,
+            known_to: None,
+        };
+        let twice = AttachedOwned {
+            go_on: vec![go_on, go_on],
+            limits: Limits::DEFAULT,
+            wanted: vec![],
+        };
         assert!(matches!(asked(move || Ok(twice.clone())), Err(AttachError::Answer(_))));
-        let once = AttachedOwned { go_on: vec![go_on], limits: Limits::DEFAULT };
+        let once = AttachedOwned { go_on: vec![go_on], limits: Limits::DEFAULT, wanted: vec![] };
         let answer = once.clone();
         assert_eq!(asked(move || Ok(answer.clone())).expect("a plain answer"), once);
     }

@@ -31,6 +31,7 @@ fn output(store: &Store) -> (StoreSink, StoreTrack) {
         run: sink.writer().id(),
         id: track_def_id(&def),
         first_item: ItemNum::ZERO,
+        known_to: None,
     };
     (sink, track)
 }

@@ -11,7 +11,8 @@ use eventfull_feed_api::{GapCause, HowOwned, Input, Position};
 use eventfull_feed_store::{FeedNumbers, StoreOutput, StoreReader, StoreRuns, StoreSource, StoreTrack};
 use eventfull_module_api::GroupValueOwned;
 use eventfull_pipeline::{
-    Cause, Control, Events, Gap, Info, Item as _, Look, Make, Module, Outputs, Planning, Port, Result, Samples, Tracks, Work, samples_of,
+    Cause, Control, Events, Gap, Info, Item as _, Look, Make, Module, Outputs, Planning, Port, Result, Samples, Signals, Tracks, Work,
+    samples_of,
 };
 use eventfull_pipeline_api::{RequestOwned, StatusOwned};
 use eventfull_pipeline_host::{HostError, Linked, lag, offered};
@@ -84,6 +85,10 @@ impl Work for SumAtWork {
         Ok(())
     }
 
+    fn levels(&mut self, _: Port, _: Signals<'_>, _: &mut Outputs) -> Result<()> {
+        Ok(())
+    }
+
     fn gap(&mut self, gap: Gap, _: &mut Outputs) -> Result<()> {
         self.told.gaps.lock().expect("no test panics here").push(gap);
         Ok(())
@@ -135,6 +140,10 @@ impl Work for PassAtWork {
         };
         self.count += i64::try_from(samples.len()).expect("few samples");
         out.samples(PORT, at, samples.values::<i16>()?)
+    }
+
+    fn levels(&mut self, _: Port, _: Signals<'_>, _: &mut Outputs) -> Result<()> {
+        Ok(())
     }
 
     fn gap(&mut self, _: Gap, _: &mut Outputs) -> Result<()> {
@@ -212,6 +221,10 @@ impl Work for TailAtWork {
         Ok(())
     }
 
+    fn levels(&mut self, _: Port, _: Signals<'_>, _: &mut Outputs) -> Result<()> {
+        Ok(())
+    }
+
     fn gap(&mut self, _: Gap, out: &mut Outputs) -> Result<()> {
         self.close(out)
     }
@@ -225,7 +238,7 @@ fn module(pipeline: impl Make) -> Module {
     Module::new("org.example.live", "Live", "1.0.0", "MIT").made(pipeline)
 }
 
-fn memory() -> Arc<Store> {
+pub(crate) fn memory() -> Arc<Store> {
     Arc::new(Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a store in memory"))
 }
 
@@ -271,16 +284,16 @@ fn def(number: u32, name: &str, items: ItemsOwned, kind: TrackKindOwned) -> Trac
 }
 
 /// A run while it is written, on one clock of 1 ns.
-struct Live {
-    store: Arc<Store>,
-    writer: StoreWriter,
-    tracks: Vec<StoreTrack>,
+pub(crate) struct Live {
+    pub(crate) store: Arc<Store>,
+    pub(crate) writer: StoreWriter,
+    pub(crate) tracks: Vec<StoreTrack>,
     numbers: Vec<EventsWriter>,
     samples: Option<SeriesWriter>,
 }
 
 impl Live {
-    fn new(store: Arc<Store>) -> Self {
+    pub(crate) fn new(store: Arc<Store>) -> Self {
         let mut writer = begin(&store, "recorder");
         let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
         let number = writer.add_clock(&clock.expect("a clock")).expect("the first clock");
@@ -326,13 +339,14 @@ impl Live {
         live
     }
 
-    fn add(&mut self, def: &TrackDefOwned) {
+    pub(crate) fn add(&mut self, def: &TrackDefOwned) {
         self.tracks.push(StoreTrack {
             // another number than in the run
             number: TrackNum::new(def.number.get() + 10),
             run: self.writer.id(),
             id: track_def_id(def),
             first_item: ItemNum::ZERO,
+            known_to: None,
         });
     }
 
@@ -346,14 +360,14 @@ impl Live {
             .expect("an item");
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.numbers.clear();
         self.samples = None;
         self.writer.close(CloseAs::Closed).expect("the run closes");
     }
 
     /// Its tracks as the inputs of a job, whose output goes into `into`.
-    fn runs(&self, pressure: Pressure, into: &Arc<Store>) -> StoreRuns {
+    pub(crate) fn runs(&self, pressure: Pressure, into: &Arc<Store>) -> StoreRuns {
         runs(&self.store, self.tracks.clone(), pressure, into)
     }
 }
@@ -377,14 +391,14 @@ fn request(pipeline: &str, runs: &impl Runs, wait_max: Option<Millis<u32>>) -> R
 
 /// A clock that stands until a test moves it.
 #[derive(Clone, Default)]
-struct Time(Arc<AtomicU64>);
+pub(crate) struct Time(Arc<AtomicU64>);
 
 impl Time {
     fn set(&self, ms: u64) {
         self.0.store(ms, Ordering::Relaxed);
     }
 
-    fn now(&self) -> impl Fn() -> Duration + Send + Sync + 'static {
+    pub(crate) fn now(&self) -> impl Fn() -> Duration + Send + Sync + 'static {
         let time = Arc::clone(&self.0);
         move || Duration::from_millis(time.load(Ordering::Relaxed))
     }
@@ -400,7 +414,7 @@ impl Wake for Woken {
 }
 
 /// Polls `job` until it is over, or waits for something that no poll brings.
-fn settle<R: Runs>(job: &mut Linked<R>) -> Option<HowOwned> {
+pub(crate) fn settle<R: Runs>(job: &mut Linked<R>) -> Option<HowOwned> {
     let woken = Arc::new(Woken::default());
     let waker = Waker::from(Arc::clone(&woken));
     let mut cx = Context::from_waker(&waker);
@@ -415,7 +429,7 @@ fn settle<R: Runs>(job: &mut Linked<R>) -> Option<HowOwned> {
     panic!("the job is always woken and never done");
 }
 
-fn run_of<R: Runs>(job: &Linked<R>) -> RunId {
+pub(crate) fn run_of<R: Runs>(job: &Linked<R>) -> RunId {
     let run = job.run_id();
     RunId { record: run.record, nonce: run.nonce }
 }
@@ -431,6 +445,7 @@ fn outputs(store: &Store, run: RunId) -> Vec<StoreTrack> {
         run,
         id,
         first_item: ItemNum::ZERO,
+        known_to: None,
     };
     (1..).zip(ids).map(track).collect()
 }

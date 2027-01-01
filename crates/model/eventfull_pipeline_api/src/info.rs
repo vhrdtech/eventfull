@@ -92,6 +92,8 @@ pub enum Takes<'i> {
     AnyEvents,
     /// Samples of a series without axes beside time.
     Samples(SamplesTaken<'i>),
+    /// A bank of digital signals, whatever signals it has.
+    Signals,
 }
 
 /// The samples an input takes.
@@ -133,4 +135,6 @@ pub enum Gives<'i> {
     Events(TypeRef<'i>),
     /// Samples. Their element, unit and rate follow from the input and the settings, so the plan says them.
     Samples,
+    /// A bank of digital signals. The plan says which.
+    Signals,
 }

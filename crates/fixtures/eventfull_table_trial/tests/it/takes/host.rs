@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-use eventfull_feed::{Carrier, EventRef, FeedSample, RunsError, Sleeping, Timer, WriteItems};
+use eventfull_feed::{Carrier, EventRef, FeedSample, LevelsBatch, RunsError, Sleeping, Timer, WriteItems};
 use eventfull_feed_api::{AttachOwned, AttachedOwned, Gap, HowOwned, Late, Limits, RunId};
 use eventfull_reader_module::api::{
     FileInfoOwned, FoundOwned, ReaderInfoOwned, ReaderModuleDyn, RecordingOwned, RequestOwned, RestOwned, WantedOwned, WantedRecordingOwned,
@@ -175,6 +175,10 @@ impl WriteItems for List {
             *next += 1;
         }
         Ok(())
+    }
+
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), Infallible> {
+        panic!("no recording has a bank yet: {batch:?}")
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), Infallible> {

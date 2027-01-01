@@ -13,7 +13,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use eventfull_feed::{Begin, RunTrack, Runs, RunsError, Source, Supply};
-use eventfull_feed_api::{HowOwned, Input, Position, RunId};
+use eventfull_feed_api::{HowOwned, Input, Next, Position, RunId};
 use eventfull_feed_store::StoreRuns;
 use eventfull_module_host::{AllowList, Grants, ModuleFile, PersonsAct, Relay, Starter, read_module};
 use eventfull_pipeline::NoSettings;
@@ -33,6 +33,7 @@ use tokio::task::JoinHandle;
 use ww_tape::{ItemNum, TrackNum};
 
 use crate::PROGRAM;
+use crate::logic::{ALL, copied, in_process, logged, recorded, settled};
 
 /// Items of a chunk of a [Tape]: a job gets them block by block.
 const CHUNK: u64 = 64;
@@ -189,8 +190,8 @@ impl Source for Gated {
         self.source.wake_at()
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.source.taken(track, next_item);
+    fn taken(&mut self, next: Next) {
+        self.source.taken(next);
     }
 }
 
@@ -591,6 +592,51 @@ fn a_killed_program_goes_on_with_a_live_run() {
         assert_eq!(view.runs, begun, "both are the output");
         assert_eq!((view.restarts, view.done), (1, None), "a live input has no end to count to");
         assert!(view.last_fault.is_some_and(|fault| fault.contains("module")), "it names the fault");
+    });
+}
+
+/// A job of the decoder over a bank whose program is killed on the way: what came out, and all that `tape` has.
+async fn killed_decoder(is_live: bool, tape: &Recording) -> (Vec<Outcome>, Outcome) {
+    let plan = Plan { is_live, gates: vec![300], ..Plan::default() };
+    let mut request = job("logic", &NoSettings {}, (tape, &[1]), &[true; 2]);
+    let whole = linked(&module(), &request, tape).expect("it runs");
+    request.tracks.iter_mut().for_each(|track| track.live = is_live);
+    let started = Arc::default();
+    let place = Place::Program(Trials::new(Arc::clone(&started)));
+    let mut bench = Bench::start_request(request, plan, tape, place, started);
+    // where it is killed after that makes no difference
+    let view = bench.handle.wait_for(|view| done(view) > 0).await;
+    assert_eq!(view.restarts, 0);
+    assert!(view.status.done.iter().all(|done| done.known_to.is_some()), "a bank goes on by its time");
+    bench.signal("KILL");
+    let ended = bench.ended().await;
+    assert_eq!((ended.how.clone(), bench.starts()), (HowOwned::Finished, 2));
+    let given = ended.runs.iter().map(|run| bench.outcome(*run, HowOwned::Finished)).collect();
+    (given, whole)
+}
+
+#[test]
+fn a_killed_decoder_does_a_recorded_bank_again() {
+    runtime().block_on(async {
+        let (given, whole) = killed_decoder(false, &recorded(21)).await;
+        assert_eq!(given, [whole]);
+    });
+}
+
+#[test]
+fn a_killed_decoder_goes_on_with_a_live_bank() {
+    runtime().block_on(async {
+        for seed in 21..=23 {
+            let tape = recorded(seed);
+            let (given, _) = killed_decoder(true, &tape).await;
+            assert_eq!(given.len(), 2, "what was made stays");
+            let expected = settled(&in_process(&tape, &ALL));
+            let steps: Vec<_> = given.iter().flat_map(logged).collect();
+            // it begins again with the levels there, which are no news
+            assert_eq!(settled(&steps), expected, "seed {seed}");
+            let copies: Vec<_> = given.iter().flat_map(|one| copied(one.track("Copy"))).collect();
+            assert_eq!(settled(&copies), expected, "the bank that comes out, seed {seed}");
+        }
     });
 }
 

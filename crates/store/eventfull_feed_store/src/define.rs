@@ -246,7 +246,13 @@ mod tests {
 
         let run = RunId { record: [1; 16], nonce: 0 };
         let key_of = |number: ClockNum| [1, 2, 3].into_iter().find(|key| clock_number(run, ClockKey(*key)) == number);
-        let track = StoreTrack { number: TrackNum::new(9), run, id, first_item: ItemNum::ZERO };
+        let track = StoreTrack {
+            number: TrackNum::new(9),
+            run,
+            id,
+            first_item: ItemNum::ZERO,
+            known_to: None,
+        };
         let mut definer = Definer::default();
         let defined = definer.tracks(run, &[track], &described).expect("definitions that go together");
         let [defined] = defined.as_slice() else {

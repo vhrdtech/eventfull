@@ -201,6 +201,11 @@ impl BankReader {
         self.open.as_deref()
     }
 
+    /// [Self::open] to keep.
+    pub(crate) fn open_shared(&self) -> Option<&Arc<OpenBank>> {
+        self.open.as_ref()
+    }
+
     /// The first tick not known yet; the first tick there is for a bank that holds nothing.
     pub fn known_to(&self) -> i64 {
         let chunks = self.chunks.last().map_or(i64::MIN, |c| c.latest_end);
@@ -218,6 +223,11 @@ impl RunReader {
     ///
     /// [Refused::WrongKind](crate::Refused::WrongKind) for a track that is no bank, [Refused::UnknownTrackId](crate::Refused::UnknownTrackId) for none of the run.
     pub fn bank(&self, track: TrackId) -> Result<BankReader, StoreError> {
+        self.bank_from(track, i64::MIN)
+    }
+
+    /// [Self::bank] without the chunks that end before `from`.
+    pub(crate) fn bank_from(&self, track: TrackId, from: i64) -> Result<BankReader, StoreError> {
         let chain = self.chain_of(track);
         let def = chain.described().track_by_id(track);
         let def = def.ok_or(StoreError::Refused(crate::Refused::UnknownTrackId { id: track }))?;
@@ -225,7 +235,9 @@ impl RunReader {
         let open = self.banks.open.get(&track).cloned();
         let limit = open.as_ref().map(|o| o.start());
         let mut chunks: Vec<ChunkRef> = Vec::new();
-        for c in chain.chunks(track)? {
+        let all = chain.chunks(track)?;
+        let first = all.partition_point(|c| c.latest_end < from);
+        for c in all.iter().skip(first) {
             // one written since the open changes were taken holds what they hold
             if limit.is_some_and(|limit| c.first_tick >= limit) {
                 continue;

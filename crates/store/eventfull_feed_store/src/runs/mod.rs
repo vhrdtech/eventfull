@@ -222,7 +222,10 @@ impl Runs for StoreRuns {
         for at in done {
             let of_run = inputs.iter().any(|input| input.track == at.track && input.run == at.run);
             match tracks.iter_mut().find(|track| track.number == at.track) {
-                Some(track) if of_run => track.first_item = track.first_item.max(at.next_item),
+                Some(track) if of_run => {
+                    track.first_item = track.first_item.max(at.next_item);
+                    track.known_to = track.known_to.max(at.known_to);
+                }
                 _ => return Err(runs(format!("track {} of this run does not go into the job", at.track.get()))),
             }
         }

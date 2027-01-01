@@ -4,6 +4,7 @@ use eventfull_pipeline_api::{OfferedOwned, RequestOwned};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rounding, Ticks};
 use exact_units::units::Second;
 use exact_units::{Bounds, Exact, Fixed, FixedScale, Storage};
+use ww_tape::bank::LevelsDefOwned;
 use ww_tape::{ItemsOwned, Ratio64, SampleShape, TrackKindOwned, TrackNum};
 
 use crate::{Error, Port, Result};
@@ -119,6 +120,18 @@ impl<'a> Track<'a> {
         match (&self.offered.def.kind, &self.offered.def.items) {
             (TrackKindOwned::Series(grid), ItemsOwned::Numbers { element, .. }) => Ok(SampleShape::new(*element, grid.channels.0)),
             _ => Err(self.refuse("It has no samples.")),
+        }
+    }
+
+    /// The signals of a bank: how wide each is, its levels and its names. A signal is named by its place in the list.
+    ///
+    /// # Errors
+    ///
+    /// It is no bank of digital signals.
+    pub fn bank(&self) -> Result<&'a LevelsDefOwned> {
+        match &self.offered.def.kind {
+            TrackKindOwned::Levels(bank) => Ok(bank),
+            _ => Err(self.refuse("It is no bank of digital signals.")),
         }
     }
 

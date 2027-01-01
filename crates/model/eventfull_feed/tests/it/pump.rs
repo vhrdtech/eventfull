@@ -5,8 +5,8 @@ use std::convert::Infallible;
 use std::task::{Context, Poll, Waker};
 
 use eventfull_feed::{
-    ByTime, EventBatch, EventItems, EventRef, FeedSample, News, Pump, SampleBatch, SampleFlags, SampleValues, TrackForm, TrackShape,
-    WriteItems,
+    ByTime, EventBatch, EventItems, EventRef, FeedSample, LevelsBatch, News, Pump, SampleBatch, SampleFlags, SampleValues, TrackForm,
+    TrackShape, WriteItems,
 };
 use eventfull_feed_api::{EndOwned, Gap, GapCause, HowOwned, Late, Mark};
 use eventfull_time::Tick;
@@ -91,6 +91,10 @@ impl WriteItems for Writer {
             Flagged(values.len() / 2, flags)
         });
         Ok(())
+    }
+
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), Infallible> {
+        panic!("these tests have no bank: {batch:?}")
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), Infallible> {

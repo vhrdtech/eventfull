@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use eventfull_feed::{EventRef, FeedSample, RunTrack, Runs, RunsError, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, LevelsBatch, RunTrack, Runs, RunsError, WriteItems};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Input, Late, Position, RunId};
 use eventfull_feed_store::StoreRuns;
 use eventfull_module_kit::{Group, describe, value};
@@ -225,6 +225,10 @@ impl WriteItems for Page {
     }
 
     fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, _: &[T], _: u32) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Self::Error> {
         Ok(())
     }
 

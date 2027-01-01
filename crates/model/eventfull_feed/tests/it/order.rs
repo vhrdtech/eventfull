@@ -405,12 +405,12 @@ impl Source for LiveSource {
         self.ways.iter().filter_map(|w| w.waits_since).min().map(|since| since + self.delay_max)
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        let at = place(track);
+    fn taken(&mut self, next: Next) {
+        let at = place(next.track);
         let line = &mut self.recording.borrow_mut().lines[at];
-        assert!(line.held < next_item.get(), "track {at}: taken up to {} after {}", next_item.get(), line.held);
-        assert!(next_item.get() <= self.ways[at].next, "track {at}: more is taken than was supplied");
-        line.held = next_item.get();
+        assert!(line.held < next.item.get(), "track {at}: taken up to {} after {}", next.item.get(), line.held);
+        assert!(next.item.get() <= self.ways[at].next, "track {at}: more is taken than was supplied");
+        line.held = next.item.get();
     }
 }
 
@@ -453,6 +453,7 @@ impl Got {
             News::Restart(track) => panic!("track {track:?} has one run"),
             News::Events(batch) => self.events(&batch),
             News::Samples(batch) => self.samples(&batch),
+            News::Levels(b) => panic!("these tests have no bank: {b:?}"),
             News::Gap(gap) => {
                 let next = self.follows(gap.track, gap.first_item, gap.items);
                 let lines = &self.recording.borrow().lines;
@@ -590,7 +591,12 @@ impl Feed {
         };
         let recording = Rc::new(RefCell::new(Recording::default()));
         let mut sender = Sender::new(LiveSource::new(Rc::clone(&recording), random.next()));
-        let begin = Begin { go_on: vec![], limits, delay_max: random.micros(0..8000) };
+        let begin = Begin {
+            go_on: vec![],
+            limits,
+            delay_max: random.micros(0..8000),
+            wanted: vec![],
+        };
         sender.begin(&begin).expect("the source begins");
         let (near, far) = link.connect();
         let mut receiver = Receiver::new(limits);
@@ -733,7 +739,7 @@ impl Feed {
             let (near, far) = self.link.connect();
             self.near = near;
             let positions = self.reader.resume_inputs(far, &inputs());
-            self.begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
+            self.begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item, known_to: None }).collect();
             self.sender.begin(&self.begin).expect("the source begins again");
         }
         self.got.attach = Attach::default();
@@ -820,8 +826,8 @@ impl Source for Told {
         None
     }
 
-    fn taken(&mut self, _: TrackNum, next_item: ItemNum) {
-        self.told.push(next_item.get());
+    fn taken(&mut self, next: Next) {
+        self.told.push(next.item.get());
     }
 }
 
@@ -844,6 +850,7 @@ fn supplies(random: &mut Random) -> VecDeque<Supply> {
                     first_item,
                     next_item: ItemNum::new(at),
                     bytes: Arc::from(vec![0; 1 + random.at(50)]),
+                    known_to: None,
                 })
             }
         });
@@ -872,7 +879,9 @@ fn any_acknowledgements_tell_the_source_what_is_whole() {
             })
             .collect();
         let mut sender = Sender::new(source);
-        sender.begin(&Begin { go_on: vec![], limits, delay_max: Duration::ZERO }).expect("begins");
+        sender
+            .begin(&Begin { go_on: vec![], limits, delay_max: Duration::ZERO, wanted: vec![] })
+            .expect("begins");
         let mut most = 0;
         loop {
             if random.chance(60) {

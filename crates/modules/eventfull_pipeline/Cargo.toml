@@ -20,6 +20,7 @@ eventfull_module_api = { workspace = true, features = ["std"] }
 # settings and the module's own description, as every kit has them
 eventfull_module_kit = { workspace = true }
 eventfull_pipeline_api = { workspace = true, features = ["std"] }
+eventfull_signal = { workspace = true }
 eventfull_table_api = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["std", "information", "dimensionless"] }

@@ -103,6 +103,9 @@ impl<C: Carrier> ReadItems for FeedReader<C> {
     type Error = ReadError;
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<News>, ReadError>> {
+        if let Some(news) = self.receiver.waiting() {
+            return Poll::Ready(Ok(Some(news)));
+        }
         if let Some(news) = self.receiver.restarted() {
             return Poll::Ready(Ok(Some(news)));
         }

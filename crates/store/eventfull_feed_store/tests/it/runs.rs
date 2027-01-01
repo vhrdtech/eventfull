@@ -164,6 +164,7 @@ fn at(track: u32, run: RunId, next_item: u64) -> Position {
         track: TrackNum::new(track),
         run: in_feed(run),
         next_item: ItemNum::new(next_item),
+        known_to: None,
     }
 }
 
@@ -591,6 +592,7 @@ fn a_job_over_a_live_copy_goes_on_at_the_item_of_the_first_run() {
         run: sink.writer().id(),
         id: track_def_id(&def),
         first_item: ItemNum::ZERO,
+        known_to: None,
     };
     let runs = jobs(&store, vec![track], &store, "pipeline");
     assert_eq!(runs.inputs().expect("inputs")[0].run, in_feed(FIRST), "whose numbers a position names");

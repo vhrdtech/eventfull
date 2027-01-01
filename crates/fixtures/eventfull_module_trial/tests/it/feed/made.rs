@@ -204,6 +204,7 @@ impl Recording {
             run: self.run,
             id,
             first_item: ItemNum::ZERO,
+            known_to: None,
         };
         vec![track(7, self.can), track(3, self.iq)]
     }

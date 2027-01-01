@@ -191,8 +191,8 @@ pub(crate) mod tests {
     use std::fmt;
     use std::sync::{Mutex, PoisonError};
 
-    use eventfull_feed::{Begin, EventRef, FeedSample, News, ReadItems, RunTrack, Source, Supply, WriteItems};
-    use eventfull_feed_api::{Gap, Input, Late, Position};
+    use eventfull_feed::{Begin, EventRef, FeedSample, LevelsBatch, News, ReadItems, RunTrack, Source, Supply, WriteItems};
+    use eventfull_feed_api::{Gap, Input, Late, Next, Position};
     use eventfull_pipeline::{Info, Look, NoSettings, Pipeline, Planning, Port, Tracks};
     use eventfull_time::Tick;
     use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum, TypeRefOwned};
@@ -265,7 +265,7 @@ pub(crate) mod tests {
         fn wake_at(&self) -> Option<Duration> {
             None
         }
-        fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+        fn taken(&mut self, _: Next) {}
     }
 
     impl ReadItems for NoItems {
@@ -300,6 +300,10 @@ pub(crate) mod tests {
         fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, _: &[T], _: u32) -> Result<(), fmt::Error> {
             Err(fmt::Error)
         }
+        fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), fmt::Error> {
+            Err(fmt::Error)
+        }
+
         fn gap(&mut self, _: Gap) -> Result<(), fmt::Error> {
             Err(fmt::Error)
         }

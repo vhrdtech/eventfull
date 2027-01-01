@@ -879,7 +879,7 @@ mod tests {
                 .await;
             }
             let refuses = lock(&self.refuses).take();
-            refuses.map_or_else(|| Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT }), Err)
+            refuses.map_or_else(|| Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT, wanted: vec![] }), Err)
         }
 
         async fn detach(&self) {

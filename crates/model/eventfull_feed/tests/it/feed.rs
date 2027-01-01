@@ -49,6 +49,7 @@ impl Got {
                 self.next[1] += u64::try_from(values.len() / 2).expect("small");
                 self.samples.extend(values);
             }
+            News::Levels(b) => panic!("these tests have no bank: {b:?}"),
             News::Gap(g) => {
                 assert_eq!((g.first_item.get(), g.items), (LOST.start, 40), "the gap of the source");
                 self.next[0] += g.items;
@@ -71,7 +72,12 @@ fn run(seed: u64) -> u32 {
     };
     let inputs = [input(EVENTS), input(IQ)];
     let limits = Limits { frame: Fixed::new(900), ..Limits::DEFAULT };
-    let mut begin = Begin { go_on: vec![], limits, delay_max: Duration::from_millis(20) };
+    let mut begin = Begin {
+        go_on: vec![],
+        limits,
+        delay_max: Duration::from_millis(20),
+        wanted: vec![],
+    };
     let mut sender = Sender::new(MadeSource::new(1 + seed % 90));
     let mut got = Got::default();
     let (mut near, far) = link.connect();
@@ -111,7 +117,7 @@ fn run(seed: u64) -> u32 {
             let (a, b) = link.connect();
             near = a;
             let positions = reader.resume_inputs(b, &inputs);
-            begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
+            begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item, known_to: None }).collect();
             sender.begin(&begin).expect("the source begins again");
         } else if let Some(at) = link.next_arrival() {
             link.advance_to(at);
@@ -166,7 +172,7 @@ fn every_item_arrives_where_little_may_be_unfinished() {
     };
     let mut sender = Sender::new(MadeSource::new(1000));
     sender
-        .begin(&Begin { go_on: vec![], limits, delay_max: Duration::ZERO })
+        .begin(&Begin { go_on: vec![], limits, delay_max: Duration::ZERO, wanted: vec![] })
         .expect("the source begins");
     let mut receiver = Receiver::new(limits);
     let run = RunId { record: [7; 16], nonce: 1 };

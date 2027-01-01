@@ -69,6 +69,7 @@ fn said(news: &News) -> Vec<Said> {
             assert_eq!(ticks.first(), Some(&b.first_tick), "the tick of the first sample of a part");
             ticks.into_iter().map(|tick| Item(b.track.get(), tick)).collect()
         }
+        News::Levels(b) => panic!("these tests have no bank: {b:?}"),
         News::Gap(g) => vec![Lost(g.track.get(), g.first_item.get())],
         News::Mark(m) => vec![Until(m.track.get(), m.until.0)],
         News::Late(_) => vec![],
@@ -408,7 +409,7 @@ fn over_a_link(seed: u64, want: &[Said]) -> u32 {
         by_module: false,
     });
     let limits = Limits { frame: Fixed::new(900), ..Limits::DEFAULT };
-    let mut begin = Begin { go_on: vec![], limits, delay_max: Duration::ZERO };
+    let mut begin = Begin { go_on: vec![], limits, delay_max: Duration::ZERO, wanted: vec![] };
     let mut sender = Sender::new(MadeSource::new(1 + seed % 90));
     sender.begin(&begin).expect("the source begins");
     let (mut near, far) = link.connect();
@@ -446,7 +447,7 @@ fn over_a_link(seed: u64, want: &[Said]) -> u32 {
             let (a, b) = link.connect();
             near = a;
             let positions = by.reader_mut().resume_inputs(b, &inputs);
-            begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
+            begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item, known_to: None }).collect();
             sender.begin(&begin).expect("the source begins again");
         } else if let Some(at) = link.next_arrival() {
             link.advance_to(at);

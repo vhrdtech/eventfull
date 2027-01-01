@@ -2,7 +2,7 @@
 
 use eventfull_module_kit::Group;
 
-use crate::{Events, Gap, Info, Outputs, Planning, Port, Result, Samples, Tracks};
+use crate::{Events, Gap, Info, Outputs, Planning, Port, Result, Samples, Signals, Tracks};
 
 /// A pipeline: tracks in, tracks out.
 ///
@@ -53,7 +53,19 @@ pub trait Pipeline: Sized + Send + 'static {
         Ok(())
     }
 
-    /// Something of an input is missing here. After it, each output of samples starts a new stretch.
+    /// Takes what the signals of a bank do next. The parts follow each other without a break, and one comes also when nothing
+    /// changed and only time went by. Where a signal is not known the part says so itself, beside [gap](Self::gap).
+    ///
+    /// # Errors
+    ///
+    /// As [events](Self::events).
+    fn levels(&mut self, from: Port, signals: Signals<'_>, out: &mut Outputs) -> Result<()> {
+        let _ = (from, signals, out);
+        Ok(())
+    }
+
+    /// Something of an input is missing here. After it, each output of samples starts a new stretch, and every signal of an
+    /// output that is a bank is unknown until it is put again.
     ///
     /// # Errors
     ///
@@ -92,6 +104,13 @@ pub trait Work: Send {
     /// Anything that ends the work.
     fn samples(&mut self, from: Port, samples: Samples<'_>, out: &mut Outputs) -> Result<()>;
 
+    /// Takes what the signals of a bank do next.
+    ///
+    /// # Errors
+    ///
+    /// Anything that ends the work.
+    fn levels(&mut self, from: Port, signals: Signals<'_>, out: &mut Outputs) -> Result<()>;
+
     /// Something of an input is missing here.
     ///
     /// # Errors
@@ -114,6 +133,10 @@ impl<P: Pipeline> Work for P {
 
     fn samples(&mut self, from: Port, samples: Samples<'_>, out: &mut Outputs) -> Result<()> {
         Pipeline::samples(self, from, samples, out)
+    }
+
+    fn levels(&mut self, from: Port, signals: Signals<'_>, out: &mut Outputs) -> Result<()> {
+        Pipeline::levels(self, from, signals, out)
     }
 
     fn gap(&mut self, gap: Gap, out: &mut Outputs) -> Result<()> {

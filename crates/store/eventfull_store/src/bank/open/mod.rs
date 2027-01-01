@@ -368,6 +368,23 @@ impl OpenBank {
         self.open.iter().flat_map(|o| o.runs()).map(of).sum()
     }
 
+    /// Whether a signal changes, or is not known any more, from `from` up to `to`.
+    pub(crate) fn is_changed(&self, from: i64, to: i64) -> bool {
+        let is_inside = |t: i64| (from..to).contains(&t);
+        let of = |r: &BankRun| {
+            let next = r.ticks.get(r.ticks.partition_point(|t| *t < from));
+            next.is_some_and(|t| is_inside(*t)) || r.gap.is_some_and(|(at, _)| is_inside(at))
+        };
+        self.open.iter().flat_map(|o| o.runs()).any(of)
+    }
+
+    /// How many changes there are from `from` up to [Self::known_to].
+    pub(crate) fn changes_from(&self, from: i64) -> usize {
+        let upto = |r: &BankRun, tick: i64| r.ticks.partition_point(|t| *t < tick);
+        let of = |r: &BankRun| upto(r, self.known_to).saturating_sub(upto(r, from));
+        self.open.iter().flat_map(|o| o.runs()).map(of).sum()
+    }
+
     /// Whether signal `signal` may be told of something at `at`.
     fn in_order(&self, signal: u32, at: i64) -> Result<Signal, BankRefused> {
         let s = self.places.signal(signal).ok_or(BankRefused::Push(LevelsPushError::Signal(signal)))?;

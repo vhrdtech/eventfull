@@ -509,7 +509,7 @@ async fn a_feed_that_fails_breaks_its_link_and_is_let_go() {
     let mut feed = Feed::new((&from, &recording), &into, request, &answer, Halting::new(carrier, u64::MAX));
     assert_eq!(within(feed.go(None)).await, Stopped::Broken, "the app hears of it");
     let mut old = feed.again();
-    old.go_on = vec![Next { track: TrackNum::new(7), item: ItemNum::new(1) }];
+    old.go_on = vec![Next { track: TrackNum::new(7), item: ItemNum::new(1), known_to: None }];
     refuses_unknown(&module, &old).await;
 }
 

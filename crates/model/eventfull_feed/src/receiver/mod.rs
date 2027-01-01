@@ -11,13 +11,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use eventfull_feed_api::{
     Bad, BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, Input, Late, Limits, Mark, Next, Part, Position, RunId,
 };
+use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_self::signature::{SIGNATURE_LEN, api_hash};
 use ww_tape::{ClockOrigin, Definitions, Describe, DescribeError, DescribeOwned, ItemNum, SeriesGrid, Slot, TrackDefOwned, TrackNum};
 
+use crate::bank_place::BankPlace;
 use crate::batch::News;
 use crate::error::{Fault, Place, Wrong};
-use crate::form::TrackForm;
+use crate::form::{TrackForm, TrackShape};
+use crate::levels::LevelsBatch;
 use assemble::{Assembly, Unfinished, size, wide};
 use given::Given;
 use owner::FalseOwner;
@@ -34,6 +37,8 @@ pub struct Receiver {
     tracks: BTreeMap<TrackNum, Track>,
     /// The tracks whose run was left, not said yet
     left: BTreeSet<TrackNum>,
+    /// What the last frame said after what was given of it
+    waiting: Option<News>,
     definitions: Definitions,
     /// The bytes of the definitions of this attach, without maps replaced
     defined: usize,
@@ -89,6 +94,8 @@ struct Track {
     late_said: u64,
     /// The grid of the last samples, kept over a resume
     grid: Option<SeriesGrid>,
+    /// How far a bank is, kept over a resume
+    bank: BankPlace,
     /// None until its first definition came, kept over a resume
     known: Option<Known>,
     /// Whether its definition came in this attach
@@ -124,12 +131,19 @@ impl Track {
             late: 0,
             late_said: 0,
             grid: None,
+            bank: BankPlace::default(),
             known: None,
             defined: false,
             part: None,
             ended: false,
             end_given: false,
         }
+    }
+
+    /// Where it goes on. What was held back at the end of a bank's last block comes again from there.
+    fn goes_on(&mut self) -> (ItemNum, Option<Tick>) {
+        self.next_item = ItemNum::new(self.next_item.get().saturating_sub(self.bank.resume()));
+        (self.next_item, self.bank.known_to())
     }
 
     /// The same track at the start of an attach.
@@ -147,11 +161,18 @@ impl Track {
     /// Starts at `first_item` when that is later and nothing has come yet; whether it does. A track is attached before its
     /// first item is there, so only a later attach knows the number of that item.
     fn start_later(&mut self, first_item: ItemNum) -> bool {
-        let later = self.next_item == self.first_item && !self.end_given && first_item > self.next_item;
+        let nothing = self.next_item == self.first_item && self.bank.known_to().is_none();
+        let later = nothing && !self.end_given && first_item > self.next_item;
         if later {
             (self.first_item, self.next_item) = (first_item, first_item);
         }
         later
+    }
+}
+
+impl Track {
+    fn is_bank(&self) -> bool {
+        self.known.as_ref().is_some_and(|k| matches!(k.form.shape, TrackShape::Levels(_)))
     }
 }
 
@@ -163,6 +184,7 @@ impl Receiver {
             side: Side::Inputs,
             tracks: BTreeMap::new(),
             left: BTreeSet::new(),
+            waiting: None,
             definitions: Definitions::new(),
             defined: 0,
             given: Given::default(),
@@ -212,7 +234,8 @@ impl Receiver {
             if let Some(t) = &mut same
                 && !t.start_later(input.first_item)
             {
-                positions.push(Position { track: input.track, run: input.run, next_item: t.next_item });
+                let (next_item, known_to) = t.goes_on();
+                positions.push(Position { track: input.track, run: input.run, next_item, known_to });
             }
             let track = same.map_or_else(|| Track::new(input.run, input.first_item), Track::again);
             self.tracks.insert(input.track, track);
@@ -240,7 +263,11 @@ impl Receiver {
         let (same, left): (BTreeMap<_, _>, BTreeMap<_, _>) = held.into_iter().partition(|(_, t)| t.run == run);
         self.leave(left);
         self.tracks = same.into_iter().map(|(n, t)| (n, t.again())).collect();
-        self.tracks.iter().map(|(track, t)| Next { track: *track, item: t.next_item }).collect()
+        let next = |(track, t): (&TrackNum, &mut Track)| {
+            let (item, known_to) = t.goes_on();
+            Next { track: *track, item, known_to }
+        };
+        self.tracks.iter_mut().map(next).collect()
     }
 
     /// What is to be said before the news of the next frame: a [News::Restart] for each track whose run was left since it
@@ -259,7 +286,13 @@ impl Receiver {
         self.stage == Stage::Finished
     }
 
-    /// Takes the next frame; what it says, once that is whole. After a begin, [restarted](Self::restarted) is asked first.
+    /// What the last frame said beside what [take](Self::take) gave: asked before each frame, also before one of a new link.
+    pub fn waiting(&mut self) -> Option<News> {
+        self.waiting.take()
+    }
+
+    /// Takes the next frame; what it says, once that is whole. [waiting](Self::waiting) then has what it says beside that. After a
+    /// begin, [restarted](Self::restarted) is asked first.
     pub fn take(&mut self, frame: FrameOwned) -> Result<Option<News>, Fault> {
         let taken = self.taken(frame);
         if taken.is_err() {
@@ -286,7 +319,7 @@ impl Receiver {
         match frame {
             FrameOwned::Define(part) => self.define(part),
             FrameOwned::Block(part) => self.block(part),
-            FrameOwned::Gap(gap) => self.gap(gap).map(Some),
+            FrameOwned::Gap(gap) => self.gap(gap),
             FrameOwned::Mark(mark) => self.mark(mark),
             FrameOwned::Late(late) => self.late(late),
             FrameOwned::End(end) => self.end(end),
@@ -464,6 +497,12 @@ impl Receiver {
             return Ok(None);
         };
         let form = t.known.as_ref().map(|k| &k.form).ok_or_else(|| fault(Wrong::NoTrack))?;
+        if let TrackShape::Levels(_) = form.shape {
+            let batch = check::levels_block(&bytes, form, &self.definitions, first_item, &self.limits).map_err(fault)?;
+            let overflow = || fault(Wrong::Mismatch("the last item number"));
+            t.next_item = t.next_item.checked_add(wide(batch.len())).ok_or_else(overflow)?;
+            return Ok(t.bank.levels(batch).map_err(fault)?.map(News::Levels));
+        }
         let follows = check::Follows { first_item, last_tick: t.last_tick, mark: t.mark, grid: t.grid };
         let items = check::block(&bytes, form, &self.definitions, &follows, &self.limits).map_err(fault)?;
         t.next_item = items.next_item;
@@ -474,7 +513,8 @@ impl Receiver {
         Ok(Some(items.news))
     }
 
-    fn gap(&mut self, gap: Gap) -> Result<News, Fault> {
+    /// None for a gap of a bank that no block follows since one was given.
+    fn gap(&mut self, gap: Gap) -> Result<Option<News>, Fault> {
         let t = going_on(&mut self.tracks, gap.track, Some(gap.first_item))?;
         let fault = |why| Fault::at(gap.track, gap.first_item, why);
         if t.end_given {
@@ -483,9 +523,21 @@ impl Receiver {
         if t.part.is_some() {
             return Err(fault(Wrong::Mismatch("the block that had begun")));
         }
+        if t.is_bank() != (gap.items == 0) {
+            let why = if gap.items == 0 {
+                Wrong::Frame(Bad::Empty(Part::Gap))
+            } else {
+                Wrong::Mismatch("a gap of a bank, which counts no items")
+            };
+            return Err(fault(why));
+        }
+        if t.is_bank() {
+            let (held, is_new) = t.bank.gap(&gap);
+            return Ok(self.in_turn(held, is_new.then_some(News::Gap(gap))));
+        }
         let overflow = Bad::ItemsOverflow(gap.track);
         t.next_item = gap.first_item.checked_add(gap.items).ok_or_else(|| fault(Wrong::Frame(overflow)))?;
-        Ok(News::Gap(gap))
+        Ok(Some(News::Gap(gap)))
     }
 
     /// None for a mark that says no more than one before a resume did, and after an end that was given.
@@ -496,6 +548,10 @@ impl Receiver {
             return Err(Fault::at(mark.track, t.next_item, Wrong::Order));
         }
         t.said = Some(until);
+        if t.is_bank() {
+            let is_over = t.end_given;
+            return Ok(t.bank.mark(mark, t.next_item).filter(|_| !is_over));
+        }
         if t.end_given || t.mark.is_some_and(|m| until <= m) {
             return Ok(None);
         }
@@ -529,7 +585,18 @@ impl Receiver {
         }
         t.ended = true;
         let again = std::mem::replace(&mut t.end_given, true);
-        Ok((!again).then_some(News::End(end)))
+        if again {
+            return Ok(None);
+        }
+        let held = t.bank.end_here(end.track, end.items);
+        Ok(self.in_turn(held, Some(News::End(end))))
+    }
+
+    /// `held` before `news`, which then waits.
+    fn in_turn(&mut self, held: Option<LevelsBatch>, news: Option<News>) -> Option<News> {
+        let Some(held) = held else { return news };
+        self.waiting = news;
+        Some(News::Levels(held))
     }
 }
 

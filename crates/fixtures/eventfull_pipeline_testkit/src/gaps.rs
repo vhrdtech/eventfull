@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::task::{Context, Poll, ready};
 
-use eventfull_feed::{EventBatch, News, ReadItems};
-use eventfull_feed_api::{Gap, GapCause};
+use eventfull_feed::{EventBatch, LevelsBatch, News, ReadItems};
+use eventfull_feed_api::{EndOwned, Gap, GapCause};
+use eventfull_time::Tick;
 use ww_tape::{DescribeOwned, ItemNum, Ratio64, TrackKindOwned, TrackNum};
 
 /// One batch in so many loses items.
@@ -26,6 +27,8 @@ pub(crate) struct Lossy<R> {
     seen: BTreeSet<TrackNum>,
     /// The tracks that lost something
     lost: BTreeSet<TrackNum>,
+    /// The changes lost of each bank: its gaps count none, so what follows is numbered as if they never were
+    changes_lost: BTreeMap<TrackNum, u64>,
 }
 
 impl<R> Lossy<R> {
@@ -37,6 +40,7 @@ impl<R> Lossy<R> {
             periods: BTreeMap::new(),
             seen: BTreeSet::new(),
             lost: BTreeSet::new(),
+            changes_lost: BTreeMap::new(),
         }
     }
 
@@ -48,6 +52,14 @@ impl<R> Lossy<R> {
 
     /// `news`, or what is left of it: its first part, with the others in [rest](Self::rest).
     fn thinned(&mut self, news: News) -> News {
+        if let News::Levels(batch) = news {
+            return self.thinned_levels(batch);
+        }
+        let news = match news {
+            News::Gap(gap) => News::Gap(Gap { first_item: self.renumbered(gap.track, gap.first_item), ..gap }),
+            News::End(end) => News::End(EndOwned { items: self.renumbered(end.track, end.items), ..end }),
+            other => other,
+        };
         let (track, first_item, len) = match &news {
             News::Events(batch) => (batch.track, batch.first_item, batch.items.len()),
             News::Samples(batch) => (batch.track, batch.first_item, batch.len()),
@@ -77,6 +89,33 @@ impl<R> Lossy<R> {
         let part = |range| part(&news, range, period).expect("a part of an even batch");
         self.rest.extend([lost(track, number(first_item, from), until - from), part(until..len)]);
         part(0..from)
+    }
+
+    /// The number of item `of` of a bank without the changes that were lost.
+    fn renumbered(&self, track: TrackNum, of: ItemNum) -> ItemNum {
+        ItemNum::new(of.get() - self.changes_lost.get(&track).copied().unwrap_or_default())
+    }
+
+    /// `batch` of a bank, or what it does before the ticks that are lost.
+    fn thinned_levels(&mut self, mut batch: LevelsBatch) -> News {
+        let (track, from) = (batch.track, batch.from.0);
+        batch.first_item = self.renumbered(track, batch.first_item);
+        let ticks = usize::try_from(batch.to.0.abs_diff(from)).unwrap_or(usize::MAX);
+        // a tick before them, one of them and one after
+        if ticks < 3 || !self.loses(track) {
+            return News::Levels(batch);
+        }
+        let lost = 1 + self.dice.below(ticks - 2);
+        let until = lost + 1 + self.dice.below(ticks - lost - 1);
+        let at = |tick: usize| Tick(from + i64::try_from(tick).expect("inside the batch"));
+        let (before, rest) = batch.split(at(lost));
+        let first_item = rest.first_item;
+        let (gone, mut after) = rest.split(at(until));
+        *self.changes_lost.entry(track).or_default() += wide(gone.len());
+        after.first_item = first_item;
+        let gap = Gap { track, first_item, items: 0, cause: GapCause::FellBehind };
+        self.rest.extend([News::Gap(gap), News::Levels(after)]);
+        News::Levels(before)
     }
 }
 

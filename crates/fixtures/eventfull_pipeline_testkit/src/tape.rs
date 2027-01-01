@@ -9,10 +9,13 @@ use eventfull_feed_api::HowOwned;
 use eventfull_feed_store::{StoreRuns, StoreTrack};
 use eventfull_pipeline::{Item, When};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{CloseAs, EventsOptions, MemoryBound, Pressure, RunOptions, SeriesChain, Store, StoreOptions, StoreWriter};
+use eventfull_store::{
+    BankOptions, BankWriter, CloseAs, EventsOptions, MemoryBound, Pressure, RunOptions, SeriesChain, Store, StoreOptions, StoreWriter,
+};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use futures_lite::future::block_on;
 use shrink_wrap::prelude::*;
+use ww_tape::bank::LevelsDefOwned;
 use ww_tape::{
     ClockNum, ElementDesc, Ends, EventsDef, FullVersionOwned, GridDefOwned, ItemNum, ItemsOwned, Magnitude, Ratio64, Segment,
     TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, track_key,
@@ -128,6 +131,7 @@ impl Tape {
             run: self.writer.id(),
             id: track_def_id(def),
             first_item: ItemNum::ZERO,
+            known_to: None,
         });
     }
 
@@ -203,6 +207,22 @@ impl Tape {
         self
     }
 
+    /// With a bank of digital signals, which `write` writes, its first levels at tick 0. It is known up to where the last
+    /// [advance](BankWriter::advance) says.
+    ///
+    /// # Panics
+    ///
+    /// When the store does not take it.
+    #[must_use]
+    pub fn bank(mut self, name: &str, signals: LevelsDefOwned, write: impl FnOnce(&mut BankWriter)) -> Self {
+        let def = self.def(name, ItemsOwned::RawBytes, TrackKindOwned::Levels(signals));
+        let mut bank = self.writer.add_bank_track(&def, Tick(0), BankOptions::default()).expect("a bank");
+        write(&mut bank);
+        drop(bank);
+        self.add(&def);
+        self
+    }
+
     /// Closes the recording.
     ///
     /// # Panics
@@ -251,6 +271,11 @@ impl Recording {
         let run = stored(run);
         let tracks = self.tracks.iter().map(|track| StoreTrack { run, first_item: ItemNum::ZERO, ..*track }).collect();
         Self { store, tracks, chunks: self.chunks }
+    }
+
+    /// The store that holds it, and each of its tracks.
+    pub fn stored(&self) -> (&Arc<Store>, &[StoreTrack]) {
+        (&self.store, &self.tracks)
     }
 
     /// How many tracks it has.

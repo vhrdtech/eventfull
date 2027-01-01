@@ -101,6 +101,7 @@ pub fn digest(store: &Arc<Store>, stored: &[StoredRecording]) -> Result<String, 
                 run: recording.run,
                 id: track_def_id(def),
                 first_item: ItemNum::ZERO,
+                known_to: None,
             })
             .collect();
         let mut reader = StoreReader::new(store, &tracks, Pressure::Everything).map_err(|error| format!("{error:?}"))?;

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use eventfull_feed_api::WantedOwned;
 use eventfull_module_api::{EntryOwned, GroupValueOwned, NeedsOwned, PermissionKindOwned, ShapeOwned};
 use eventfull_module_kit::{About, Describes, Group, Refused, read};
 use eventfull_pipeline_api::{CONTRACT, PipelineInfoOwned, PipelinesOwned, PlanOwned, RequestOwned};
@@ -230,7 +231,7 @@ impl Module {
     ///
     /// As [check](Self::check).
     pub fn start(&self, request: &RequestOwned) -> Result<Job> {
-        let Planned { info, rules, tracks, plan } = self.planned(request)?;
+        let Planned { info, rules, tracks, plan, wanted } = self.planned(request)?;
         let made = self.find(&request.pipeline)?;
         let work = match &info.info.source {
             Some(source) => Doing::Source(Live::new(made.start_source(&request.settings)?, source.opens.len())),
@@ -242,6 +243,7 @@ impl Module {
             rules,
             tracks,
             plan,
+            wanted,
             on: request.on.clone(),
             wait_max: request.wait_max.map(Duration::from),
         })
@@ -260,11 +262,12 @@ impl Module {
         let tracks = Tracks::of(request);
         let mut planning = Planning::new(info.clone(), &tracks);
         made.plan(&request.settings, &tracks, &mut planning)?;
+        let wanted = planning.wanted();
         let mut plan = planning.finish()?;
         plan.notes.iter_mut().for_each(|note| *note = sentence(note));
         plan.check(&info.info, request)
             .map_err(|breach| failed(format!("The module is faulty: {breach}.")))?;
-        Ok(Planned { info, rules, tracks, plan })
+        Ok(Planned { info, rules, tracks, plan, wanted })
     }
 }
 
@@ -284,6 +287,7 @@ struct Planned {
     rules: Rules,
     tracks: Tracks,
     plan: PlanOwned,
+    wanted: Vec<WantedOwned>,
 }
 
 /// What a job does.
@@ -299,6 +303,7 @@ pub struct Job {
     rules: Rules,
     tracks: Tracks,
     plan: PlanOwned,
+    wanted: Vec<WantedOwned>,
     on: Vec<bool>,
     wait_max: Option<Duration>,
 }
@@ -312,6 +317,11 @@ impl Job {
     /// What comes out.
     pub fn plan(&self) -> &PlanOwned {
         &self.plan
+    }
+
+    /// The signals it takes of the banks that go in, for the answer to the feed's attach. One that is not here it takes whole.
+    pub fn wanted(&self) -> &[WantedOwned] {
+        &self.wanted
     }
 
     /// The pipeline.

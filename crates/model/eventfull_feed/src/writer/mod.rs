@@ -1,5 +1,6 @@
 //! Writes the items of an author into a feed.
 
+mod bank;
 mod error;
 mod halves;
 mod lane;
@@ -14,6 +15,7 @@ use exact_units::Bytes;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use crate::carrier::Carrier;
+use crate::levels::LevelsBatch;
 use crate::sender::Sender;
 use crate::source::Begin;
 use crate::values::FeedSample;
@@ -55,7 +57,12 @@ impl<C: Carrier> FeedWriter<C> {
     fn begin(carrier: C, limits: &Limits, direction: Direction) -> Self {
         let waiting_max = Bytes::new(u64::from(OUTPUT_WINDOW.get()));
         let mut sender = Sender::new(Written::new(waiting_max, direction));
-        let begin = Begin { go_on: Vec::new(), limits: *limits, delay_max: Duration::ZERO };
+        let begin = Begin {
+            go_on: Vec::new(),
+            limits: *limits,
+            delay_max: Duration::ZERO,
+            wanted: Vec::new(),
+        };
         sender.begin(&begin).expect("no position is asked for and nothing is written yet");
         Self { carrier, sender }
     }
@@ -146,6 +153,10 @@ impl<C: Carrier> WriteItems for FeedWriter<C> {
 
     fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), WriteError> {
         self.sender.source_mut().push_flagged(track, values, flags)
+    }
+
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), WriteError> {
+        self.sender.source_mut().push_levels(batch)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), WriteError> {

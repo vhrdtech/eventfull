@@ -1,5 +1,6 @@
 //! What a feed carries and where it goes on.
 
+use eventfull_time::Tick;
 use exact_units::Fixed;
 use exact_units::prefix::Milli;
 use exact_units::units::Second;
@@ -55,6 +56,9 @@ pub struct Next {
     pub track: TrackNum,
     /// The item after the last one that arrived.
     pub item: ItemNum,
+    /// Where a bank of digital signals goes on: every change before this tick arrived. None where nothing did yet, and for
+    /// any other track.
+    pub known_to: Option<Tick>,
 }
 
 /// Where a side goes on with a track of a run it names.
@@ -66,6 +70,21 @@ pub struct Position {
     pub run: RunId,
     /// The item after the last one that arrived.
     pub next_item: ItemNum,
+    /// Where a bank of digital signals goes on: every change before this tick arrived. None where nothing did yet, and for
+    /// any other track.
+    pub known_to: Option<Tick>,
+}
+
+/// The signals that a side takes of a bank.
+///
+/// The track stays as it is defined, and its signals keep their numbers: the levels of those left out are unknown in every
+/// block.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Wanted<'i> {
+    /// The track, a bank that goes in.
+    pub track: TrackNum,
+    /// The numbers of the signals, ascending, one at least.
+    pub signals: RefVec<'i, u32>,
 }
 
 /// How many frames of the other side a program has taken in one attach.
@@ -88,4 +107,7 @@ pub struct Attached<'i> {
     pub go_on: RefVec<'i, Position>,
     /// The most the module takes of what goes in.
     pub limits: Limits,
+    /// The signals it takes of some banks. A bank not named comes whole. At most [WANTED_MAX](crate::WANTED_MAX) signals
+    /// in all.
+    pub wanted: RefVec<'i, Wanted<'i>>,
 }

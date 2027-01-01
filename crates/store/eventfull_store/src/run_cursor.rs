@@ -98,7 +98,7 @@ pub struct RunCursor {
 
 /// Whether the run was written when the cursor looked last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Written {
+pub(crate) enum Written {
     Still,
     /// What the files hold is all there is
     Ended,
@@ -248,6 +248,33 @@ pub enum RunEnd {
     Cut,
 }
 
+impl Written {
+    /// Whether `run` is written now, by `live` where this process does.
+    pub(crate) fn of(inner: &Inner, run: RunId, live: Option<&LiveRun>) -> Self {
+        match live {
+            Some(live) if live.is_left() => Self::Cut,
+            Some(_) => Self::Still,
+            None if inner.shows_as_written(run) => Self::Still,
+            None => Self::Ended,
+        }
+    }
+
+    /// How `run` ended, as the project says it now; None while it is written.
+    pub(crate) fn end(self, inner: &Inner, run: RunId) -> Option<RunEnd> {
+        match self {
+            Self::Still => return None,
+            Self::Cut => return Some(RunEnd::Cut),
+            Self::Ended => {}
+        }
+        let end = inner.with_run_state(run, |r| match &r.abort {
+            Some(why) if r.aborted => RunEnd::Aborted(why.clone()),
+            _ if r.closes > 0 && !r.recovered => RunEnd::Closed,
+            _ => RunEnd::Cut,
+        });
+        Some(end.unwrap_or(RunEnd::Cut))
+    }
+}
+
 impl RunCursor {
     /// A cursor over `tracks` of run `run`, each from the item given, that goes on under `pressure` when it is read slowly.
     ///
@@ -374,17 +401,7 @@ impl RunCursor {
 
     /// How the run ended as the project says it now.
     fn ended_as(&self) -> Option<RunEnd> {
-        match self.written {
-            Written::Still => return None,
-            Written::Cut => return Some(RunEnd::Cut),
-            Written::Ended => {}
-        }
-        let end = self.store.inner.with_run_state(self.run, |r| match &r.abort {
-            Some(why) if r.aborted => RunEnd::Aborted(why.clone()),
-            _ if r.closes > 0 && !r.recovered => RunEnd::Closed,
-            _ => RunEnd::Cut,
-        });
-        Some(end.unwrap_or(RunEnd::Cut))
+        self.written.end(&self.store.inner, self.run)
     }
 
     /// Whether items lie open that a call with [OpenItems::Take] would give.
@@ -518,12 +535,7 @@ impl RunCursor {
         // the open items before the chains, so a seal between leaves none out; the end before both, so none comes after
         let inner = &self.store.inner;
         let live = inner.live_of(self.run);
-        self.written = match &live {
-            Some(live) if live.is_left() => Written::Cut,
-            Some(_) => Written::Still,
-            None if inner.shows_as_written(self.run) => Written::Still,
-            None => Written::Ended,
-        };
+        self.written = Written::of(inner, self.run, live.as_deref());
         self.take_open(live.as_deref());
         self.count_late();
         self.stats.follow(live.as_ref());
@@ -974,6 +986,9 @@ impl Store {
                 };
                 return Ok(start.map(Tick));
             }
+            if let Some(known) = live.bank_ticks(track) {
+                return Ok(Some(Tick(known.end().0.saturating_sub(1))));
+            }
             if let Some(open) = live.series_open_of(track)
                 && let Some(TrackKindOwned::Series(series)) = live.described()?.track_by_id(track).map(|def| &def.kind)
             {
@@ -991,7 +1006,7 @@ impl Store {
 }
 
 /// Refused when `track` of `held`, run `run`, has a stream file of its own that is gone or does not read.
-fn has_file(held: &mut RunReader, run: RunId, track: TrackId) -> Result<(), StoreError> {
+pub(crate) fn has_file(held: &mut RunReader, run: RunId, track: TrackId) -> Result<(), StoreError> {
     let chain = ChainRef::Stream(track);
     if let Some(at) = held.failed.iter().position(|(c, _)| *c == chain) {
         return Err(held.failed.swap_remove(at).1);
@@ -1063,7 +1078,7 @@ impl Backfill {
 }
 
 /// Whether a reader whose next item starts at `start` is further behind an item at `newest` than `max` ticks.
-fn too_long(newest: i64, start: i64, max: i64) -> bool {
+pub(crate) fn too_long(newest: i64, start: i64, max: i64) -> bool {
     newest.saturating_sub(start) > max.max(0)
 }
 

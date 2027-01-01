@@ -11,9 +11,8 @@ use std::time::Duration;
 use eventfull_export_api::{ExportModuleDyn, JobId, LossOwned, RecordedInput, ShapeOwned, TrackOwned, VerdictOwned};
 use eventfull_export_module::{Items, Module};
 use eventfull_feed::{Begin, Source as FeedSource, Supply};
-use eventfull_feed_api::Input;
+use eventfull_feed_api::{Input, Next};
 use wire_weaver::CallContext;
-use ww_tape::{ItemNum, TrackNum};
 
 use crate::job::{Files, Running, Told};
 use crate::{Done, ExportError, Exporter, Order, Output, Pace, SourceError};
@@ -87,8 +86,8 @@ impl FeedSource for Blocks {
         self.0.wake_at()
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.0.taken(track, next_item);
+    fn taken(&mut self, next: Next) {
+        self.0.taken(next);
     }
 }
 

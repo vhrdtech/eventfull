@@ -1,12 +1,12 @@
 //! Runs a job between a reader and a writer.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed::{ByTime, EventBatch, News, ReadItems, SampleBatch, WriteItems};
+use eventfull_feed::{ByTime, EventBatch, LevelsBatch, News, ReadItems, SampleBatch, WriteItems};
 use eventfull_feed_api::{Gap as FeedGap, GapCause, HowOwned, Input, Late, Position};
 use eventfull_pipeline_api::At;
 use eventfull_time::Tick;
@@ -17,9 +17,11 @@ use ww_tape::{ClockNum, DescribeOwned, ItemNum, ItemsOwned, Ratio64, SampleShape
 use crate::control::{Control, Now};
 use crate::input::Refusals;
 use crate::module::{Doing, Job};
-use crate::outputs::{Outputs, Piece};
+use crate::outputs::{OutputTrack, Outputs, Piece};
+use crate::signals::BankInput;
+use crate::signals_out::BankPiece;
 use crate::source::{Going, Opens};
-use crate::{Cause, EVENTS_MAX, Error, Events, Gap, Port, Result, SAMPLES_MAX, Samples, Tracks, failed};
+use crate::{CHANGES_MAX, Cause, EVENTS_MAX, Error, Events, Gap, Port, Result, SAMPLES_MAX, Samples, Signals, Tracks, failed};
 
 /// The most the engine holds while it waits for the other inputs.
 pub const HELD_MAX: Bytes<u64> = Bytes::new(64 << 20);
@@ -50,6 +52,8 @@ pub struct Engine<R, W> {
     inputs: BTreeMap<TrackNum, InputTrack>,
     /// What was read and not yet worked off
     pending: Option<Pending>,
+    /// The parts of a bank that follow it
+    parts: VecDeque<LevelsBatch>,
     refusals: RefCell<Refusals>,
     /// The switches seen
     switched: u64,
@@ -86,6 +90,7 @@ struct Numbers {
 struct Batch {
     events: usize,
     samples: usize,
+    changes: usize,
 }
 
 /// An input track as it goes on.
@@ -99,6 +104,8 @@ struct InputTrack {
     until: Option<Tick>,
     /// The start of the last item worked off
     worked: Option<Tick>,
+    /// What a bank is where it is, of a bank
+    bank: Option<BankInput>,
     /// The grid of its last samples, and the sample after them
     grid: Option<(SeriesGrid, ItemNum)>,
     ended: bool,
@@ -163,6 +170,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
     /// Runs `job` from `reader` into `writer`. `inputs` say which run each track is of, as the feed's attach does.
     pub fn new(job: Job, inputs: &[Input], reader: R, writer: W, now: impl Now) -> Self {
         let wait_max = job.wait_max();
+        let wanted = job.wanted().to_vec();
         let (work, tracks, outputs, control) = job.parts(now);
         let inputs = tracks.all().filter_map(|track| {
             let input = inputs.iter().find(|input| input.track == track.number())?;
@@ -175,9 +183,15 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 from: track.input(),
                 clock: def.clock,
                 period,
-                position: Position { track: input.track, run: input.run, next_item: input.first_item },
+                position: Position {
+                    track: input.track,
+                    run: input.run,
+                    next_item: input.first_item,
+                    known_to: None,
+                },
                 until: None,
                 worked: None,
+                bank: BankInput::of(&track, wanted.iter().find(|w| w.track == track.number()).map(|w| w.signals.clone())),
                 grid: None,
                 ended: false,
             };
@@ -192,9 +206,10 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
             inputs: inputs.collect(),
             tracks,
             pending: None,
+            parts: VecDeque::new(),
             refusals: RefCell::default(),
             switched: 0,
-            batch: Batch { events: EVENTS_MAX, samples: SAMPLES_MAX },
+            batch: Batch { events: EVENTS_MAX, samples: SAMPLES_MAX, changes: CHANGES_MAX },
             wait_max,
             wake_at: None,
             numbers: Vec::new(),
@@ -203,13 +218,14 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         }
     }
 
-    /// The same with batches of at most `events` items or `samples` samples: a shorter step on a thread that draws. The
+    /// The same with batches of at most `events` items, `samples` samples or as many changes of signals: a shorter step on a thread that draws. The
     /// result is the same.
     #[must_use]
     pub fn with_batch_max(mut self, events: usize, samples: usize) -> Self {
         self.batch = Batch {
             events: events.clamp(1, EVENTS_MAX),
             samples: samples.clamp(1, SAMPLES_MAX),
+            changes: samples.clamp(1, CHANGES_MAX),
         };
         self
     }
@@ -271,6 +287,11 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         if let Some(on) = self.control.switches(&mut self.switched) {
             self.outputs.switch(on);
         }
+        if self.pending.is_none()
+            && let Some(batch) = self.parts.pop_front()
+        {
+            self.pending = Some(Pending { news: News::Levels(batch), done: 0, payload: 0 });
+        }
         if self.pending.is_none() {
             match ready!(self.poll_news(cx)).map_err(EngineError::Read)? {
                 Some(news) => {
@@ -278,6 +299,13 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                         self.define(definition).map_err(EngineError::Write)?;
                         return Poll::Ready(Ok(Step::Worked));
                     }
+                    let news = match news {
+                        News::Levels(batch) => {
+                            self.parts.extend(batch.in_parts(self.batch.changes));
+                            return Poll::Ready(Ok(Step::Worked));
+                        }
+                        news => news,
+                    };
                     self.pending = Some(Pending { news, done: 0, payload: 0 });
                 }
                 None => return Poll::Ready(self.finish().map_err(EngineError::Write)),
@@ -391,6 +419,8 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         };
         let gap = |cause, items, input: &InputTrack| Gap { from: input.from, track: input.position.track, items, cause };
         let control = &self.control;
+        // why the outputs that are banks are not known after it
+        let mut breaks = None;
         match &pending.news {
             News::Events(batch) => {
                 let (events, payload) = events(&pending, batch, self.batch.events, &self.refusals)?;
@@ -412,6 +442,12 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                     control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
                     // what it put there belongs to the stretch before
                     out.break_samples();
+                    input.grid = None;
+                    self.pending = Some(pending);
+                    let at = (input.clock, input.reached());
+                    // the samples after it are the next step
+                    self.break_banks(at, GapCause::NotRecorded);
+                    return Ok(());
                 }
                 let end = pending.done.saturating_add(self.batch.samples).min(batch.len());
                 let samples = Samples::of(batch, period, &(pending.done..end));
@@ -425,12 +461,20 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                     self.pending = Some(pending);
                 }
             }
+            News::Levels(batch) => {
+                out.out_of_order = is_disordered || input.until > Some(batch.from);
+                input.levels(batch, |from, signals| control.batch(|| work.levels(from, signals, out)))?;
+            }
             News::Gap(lost) => {
                 input.grid = None;
                 self.lost = Some(*lost);
                 let gap = gap(Cause::Lost(lost.cause), Some(lost.items), input);
                 control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
                 out.break_samples();
+                if let Some(bank) = &mut input.bank {
+                    bank.lost(lost.cause);
+                }
+                breaks = Some(lost.cause);
                 let next = lost.first_item.checked_add(lost.items).unwrap_or(lost.first_item);
                 input.position.next_item = input.position.next_item.max(next);
             }
@@ -439,11 +483,29 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 let gap = gap(Cause::Restarted, None, input);
                 control.batch(|| work.gap(gap, out)).map_err(|e| e.at(input.first()))?;
                 out.break_samples();
+                if let Some(bank) = &mut input.bank {
+                    bank.restart();
+                }
+                breaks = Some(GapCause::SourceLostUncounted);
             }
-            News::Mark(mark) => input.until = input.until.max(Some(mark.until)),
+            News::Mark(mark) => {
+                // a signal that does not change is news all the same: time went by
+                let first_item = input.position.next_item;
+                let quiet = input.bank.as_ref().and_then(|bank| bank.quiet(mark.track, first_item, mark.until));
+                if let Some(batch) = quiet {
+                    out.out_of_order = is_disordered;
+                    input.levels(&batch, |from, signals| control.batch(|| work.levels(from, signals, out)))?;
+                }
+                input.until = input.until.max(Some(mark.until));
+            }
             News::End(_) => input.ended = true,
             // they lie in another run, which nobody asked for
             News::Late(_) | News::Define(_) => {}
+        }
+        let position = input.position;
+        let at = (input.clock, input.reached());
+        if let Some(cause) = breaks {
+            self.break_banks(at, cause);
         }
         self.control.tell(None, |status| {
             status.out_of_order = out_of_order;
@@ -452,7 +514,6 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
                 status.refused = refusals.count;
                 status.last_refused.clone_from(&refusals.last);
             }
-            let position = input.position;
             match status.done.iter_mut().find(|done| done.track == position.track) {
                 Some(done) => *done = position,
                 None => status.done.push(position),
@@ -463,6 +524,7 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
 
     /// Writes what the pipeline put out, and says up to where the outputs are complete.
     fn flush(&mut self) -> Written<W> {
+        self.take_banks(false);
         self.define_outputs()?;
         self.outputs.flushed();
         self.numbers.resize_with(self.outputs.tracks.len(), Numbers::default);
@@ -510,6 +572,29 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
         Ok(())
     }
 
+    /// Something of an input is missing from tick `at` of `clock` on: nothing is known of the outputs that are banks.
+    fn break_banks(&mut self, (clock, at): (ClockNum, Option<Tick>), cause: GapCause) {
+        let inputs = &self.inputs;
+        let until = |of: ClockNum| if of == clock { at } else { inputs_until(inputs, of) };
+        self.outputs.break_banks(until, cause);
+    }
+
+    /// Takes what the outputs that are banks do up to where they are complete; at the `end` all of it.
+    fn take_banks(&mut self, end: bool) {
+        let (is_source, inputs) = (self.outputs.is_source, &self.inputs);
+        let until = |track: &OutputTrack| {
+            let clock = track.def.clock;
+            let inputs = match (is_source, end) {
+                (true, _) => track.passed(),
+                // the last items of the inputs, and the time that went by after them
+                (false, true) => inputs.values().filter(|input| input.clock == clock).filter_map(|input| input.until).max(),
+                (false, false) => inputs_until(inputs, clock),
+            };
+            if end { inputs } else { inputs.map(|inputs| track.held(inputs)) }
+        };
+        self.outputs.take_banks(until, end);
+    }
+
     /// Defines the tracks that come out and are not known yet: after the clocks they are on.
     fn define_outputs(&mut self) -> Written<W> {
         for definition in self.outputs.definitions.drain(..) {
@@ -550,6 +635,9 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
     fn end(&mut self, ended: Result<()>) -> core::result::Result<Step, W::Error> {
         self.work = None;
         self.pending = None;
+        self.parts.clear();
+        self.flush()?;
+        self.take_banks(true);
         self.flush()?;
         // an error that the stop brought about is none
         let how = match ended {
@@ -582,7 +670,9 @@ impl<R: ReadItems, W: WriteItems> Engine<R, W> {
 /// Notes for each output that is on what an input `lost`.
 fn owe(numbers: &mut Vec<Numbers>, out: &Outputs, lost: &FeedGap) {
     numbers.resize_with(out.tracks.len(), Numbers::default);
-    let tracks = out.tracks.iter().zip(numbers).filter(|(track, _)| out.on(track.output));
+    // a bank counts nothing that it lacks
+    let counts = |track: &OutputTrack| out.on(track.output) && !matches!(track.def.kind, TrackKindOwned::Levels(_));
+    let tracks = out.tracks.iter().zip(numbers).filter(|(track, _)| counts(track));
     tracks.for_each(|(_, numbers)| numbers.owe(lost.cause, lost.items));
 }
 
@@ -669,6 +759,13 @@ impl Numbers {
                     self.write_gaps(track, GAPS_MAX, writer)?;
                 }
             }
+            Piece::Bank(BankPiece::Levels(batch)) => {
+                writer.push_levels(&LevelsBatch { first_item: self.next, ..batch.clone() })?;
+                self.advance(batch.len());
+            }
+            Piece::Bank(BankPiece::Gap(cause)) => {
+                writer.gap(FeedGap { track, first_item: self.next, items: 0, cause })?;
+            }
             Piece::Samples(values) => {
                 writer.push_values(track, &values)?;
                 let lanes = series.map_or(1, |(_, lanes)| lanes);
@@ -702,6 +799,26 @@ fn inputs_until(inputs: &BTreeMap<TrackNum, InputTrack>, clock: ClockNum) -> Opt
 }
 
 impl InputTrack {
+    /// How far what came of it goes: of a bank the time it is known up to, else its last item.
+    fn reached(&self) -> Option<Tick> {
+        if self.bank.is_some() { self.position.known_to } else { self.worked }
+    }
+
+    /// Lets `work` work on the signals in `batch`, which comes next.
+    fn levels(&mut self, batch: &LevelsBatch, work: impl FnOnce(Port, Signals<'_>) -> Result<()>) -> Result<()> {
+        let first = self.first();
+        let bank = self.bank.as_mut().ok_or_else(|| Error::BadCall {
+            reason: "The app sends digital signals of a track that is no bank.".to_owned(),
+        })?;
+        bank.check(batch)?;
+        work(self.from, bank.part(batch)).map_err(|e| e.at(first))?;
+        bank.went(batch);
+        self.advance(batch.first_item, batch.len(), Some(batch.from));
+        self.until = self.until.max(Some(batch.to));
+        self.position.known_to = Some(batch.to);
+        Ok(())
+    }
+
     /// Items of a batch from `first` on are worked off up to `done` of them, the last of which starts at `last`.
     fn advance(&mut self, first: ItemNum, done: usize, last: Option<Tick>) {
         let done = u64::try_from(done).unwrap_or(u64::MAX);

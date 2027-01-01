@@ -128,6 +128,7 @@ fn track(run: RunId, number: u32, def: &TrackDefOwned) -> StoreTrack {
         run,
         id: track_def_id(def),
         first_item: ItemNum::ZERO,
+        known_to: None,
     }
 }
 
@@ -214,7 +215,11 @@ fn a_feed_goes_on_at_any_number_of_the_first_run() {
         reads.inputs = vec![input_of(1, FIRST, asked)];
         reads.receiver = Receiver::new(Limits::DEFAULT);
         reads.receiver.begin_inputs(&reads.inputs);
-        reads.begin.go_on = vec![Next { track: TrackNum::new(1), item: ItemNum::new(asked) }];
+        reads.begin.go_on = vec![Next {
+            track: TrackNum::new(1),
+            item: ItemNum::new(asked),
+            known_to: None,
+        }];
         reads.sender.begin(&reads.begin).expect("begins there");
         let news = reads.all(Duration::ZERO);
         let from = i64::try_from(asked).expect("small");
@@ -229,7 +234,7 @@ fn a_feed_goes_on_at_any_number_of_the_first_run() {
     }
     let mut source = StoreSource::new(Arc::clone(&store), vec![track(run, 1, &def)], Pressure::Everything);
     let mut begin = Reads::new(&store, vec![track(run, 1, &def)]).begin;
-    begin.go_on = vec![Next { track: TrackNum::new(1), item: ItemNum::new(136) }];
+    begin.go_on = vec![Next { track: TrackNum::new(1), item: ItemNum::new(136), known_to: None }];
     let refused = source.begin(&begin).expect_err("an item that no feed gave");
     let there = ItemNum::ZERO..ItemNum::new(135);
     assert!(
@@ -422,6 +427,7 @@ fn a_copy_of_a_modules_run_is_a_modules_run() {
                 run,
                 id: track_def_id(&def),
                 first_item: ItemNum::ZERO,
+                known_to: None,
             };
             let inputs = StoreSource::new(Arc::clone(&store), vec![track], Pressure::Everything)
                 .inputs()

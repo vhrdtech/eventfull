@@ -112,7 +112,12 @@ fn a_resume_goes_on_at_the_next_whole_item() {
     r.take(FrameOwned::Block(events(0, 40))).expect("a good block");
     let [a, _] = halves(&samples(0, 10, grid_of(0)));
     r.take(FrameOwned::Block(a)).expect("the first half");
-    let at = |n, item| Position { track: track(n), run: RUN, next_item: ItemNum::new(item) };
+    let at = |n, item| Position {
+        track: track(n),
+        run: RUN,
+        next_item: ItemNum::new(item),
+        known_to: None,
+    };
     assert_eq!(resume(&mut r), [at(EVENTS, 40), at(IQ, 0)], "the half block does not count");
     let whole = r.take(FrameOwned::Block(samples(0, 10, grid_of(0)))).expect("the block from its start");
     assert!(whole.is_some(), "the half before the break is gone");
@@ -126,7 +131,12 @@ fn from_item(first: u64) -> [Input; 2] {
 
 #[test]
 fn a_track_without_items_starts_where_a_later_attach_says() {
-    let at = |n, item| Position { track: track(n), run: RUN, next_item: ItemNum::new(item) };
+    let at = |n, item| Position {
+        track: track(n),
+        run: RUN,
+        next_item: ItemNum::new(item),
+        known_to: None,
+    };
     let mut r = receiver(Limits::DEFAULT);
     // a mark is no item, and holds on
     r.take(FrameOwned::Mark(mark(0))).expect("a mark");
@@ -348,7 +358,7 @@ fn another_run_of_an_input_starts_from_its_beginning() {
 #[test]
 fn an_output_goes_on_in_the_same_run_only() {
     let mut r = output();
-    let at = |n, item| Next { track: track(n), item: ItemNum::new(item) };
+    let at = |n, item| Next { track: track(n), item: ItemNum::new(item), known_to: None };
     assert_eq!(r.begin_output(RUN, &[]), [at(EVENTS, 40), at(IQ, 0)], "the same run goes on");
     assert_eq!(left(&mut r), [0_u32; 0], "no run is over");
     assert!(r.begin_output(RunId { nonce: 2, ..RUN }, &[]).is_empty(), "another run has no position");

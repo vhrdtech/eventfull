@@ -3,6 +3,7 @@
 
 pub mod hostile;
 mod judge;
+mod logic;
 pub mod source;
 
 use eventfull_pipeline::{
@@ -13,6 +14,7 @@ use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
 pub use judge::{Judge, NO_ITEM};
+pub use logic::{Did, Logged, Logic, PICKED, steps};
 
 /// A number.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
@@ -124,7 +126,11 @@ impl Pipeline for Trial {
 
 /// The module.
 pub fn module() -> Module {
-    Module::new("org.example.trial", "Trial", "1.0.0", "MIT").pipeline::<Trial>().pipeline::<Judge>()
+    Module::new("org.example.trial", "Trial", "1.0.0", "MIT")
+        .pipeline::<Trial>()
+        .pipeline::<Judge>()
+        .pipeline::<Logic<false>>()
+        .pipeline::<Logic<true>>()
 }
 
 /// The start and the number of each item of the output `label`.

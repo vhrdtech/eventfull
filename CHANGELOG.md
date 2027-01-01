@@ -14,6 +14,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
+- `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
+- A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
+- `Planning::only` picks signals of a bank, `Planning::bank` plans one; `Outputs::change` and `lose` write it (FEED-11).
+- `check_pipeline` covers banks: `Tape::bank` makes one, and gaps are put into it (FEED-11).
+- `BankCursor` of `eventfull_store` reads a bank from a tick on, sealed and open, and goes on as it grows (FEED-11).
 - `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
 - `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
 - `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).
@@ -91,6 +97,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).
+- **Breaking:** `Attached` and `Begin` have `wanted`; literals add an empty list, hosts pass `eventfull_feed::wanted` (FEED-11).
+- **Breaking:** `GapCause::NotRecorded`, `News::Levels` and `TrackShape::Levels` are new; exhaustive matches add them (FEED-11).
+- **Breaking:** a `Gap` of a bank has 0 items; code that counts items must not refuse it (FEED-11).
+- **Breaking:** `WriteItems::push_levels` is new and required; a writer without banks returns an error (FEED-11).
+- **Breaking:** `Source::taken` takes a `Next`; `SupplyBlock` has `known_to` (FEED-11).
+- **Breaking:** who calls `Receiver::take` asks `Receiver::waiting` after each frame for a second news (FEED-11).
+- **Breaking:** `Takes::Signals` and `Gives::Signals` are new; exhaustive matches add them (FEED-11).
+- **Breaking:** `Work::levels` of `eventfull_pipeline` is new and required; `Pipeline::levels` does nothing by default (FEED-11).
+- **Breaking:** `Held` of `eventfull_pipeline_testkit` has `signals` and `known_to`; literals add them (FEED-11).
+- **Breaking:** `StoreTrack` has `known_to`, `SourceError` has `Levels`; literals and exhaustive matches add them (FEED-11).
 - **Breaking:** `IconLaneInput::map` and `SeriesLaneError::OneWay` are new; `IconLane::layout_states` and `layout_events` return `EventLaneError` (TL-391).
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).

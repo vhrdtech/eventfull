@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use eventfull_feed_api::{EndOwned, Gap, Late, Limits, Mark, Next};
+use eventfull_feed_api::{EndOwned, Gap, Late, Limits, Mark, Next, WantedOwned};
+use eventfull_time::Tick;
 use ww_tape::{ItemNum, TrackNum};
 
 /// Where a feed starts or goes on.
@@ -19,6 +20,9 @@ pub struct Begin {
     pub limits: Limits,
     /// How long a live item may wait for others before it is supplied.
     pub delay_max: Duration,
+    /// The signals the other side takes of some banks; a bank not named goes whole. One that the source cannot pick is an
+    /// error of [begin](Source::begin).
+    pub wanted: Vec<WantedOwned>,
 }
 
 /// Definitions and blocks to send, of a store or of a program that makes them.
@@ -44,8 +48,8 @@ pub trait Source {
     /// When to poll again though no task is woken: a live item has then waited long enough.
     fn wake_at(&self) -> Option<Duration>;
 
-    /// The other side has every item of `track` before `next_item`: none of them is asked for again.
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum);
+    /// The other side has all of a track before `next`, a bank by its tick where that says one: none of it is asked for again.
+    fn taken(&mut self, next: Next);
 }
 
 /// One thing to send.
@@ -65,7 +69,7 @@ pub enum Supply {
     End(EndOwned),
 }
 
-/// A block to send: an events or a series chunk, numbered as the feed numbers its track.
+/// A block to send: an events, a series or a levels chunk, numbered as the feed numbers its track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupplyBlock {
     /// The track.
@@ -74,6 +78,8 @@ pub struct SupplyBlock {
     pub first_item: ItemNum,
     /// The item after its last one.
     pub next_item: ItemNum,
+    /// Of a bank, the tick where it ends; None for any other track.
+    pub known_to: Option<Tick>,
     /// The block.
     pub bytes: Arc<[u8]>,
 }

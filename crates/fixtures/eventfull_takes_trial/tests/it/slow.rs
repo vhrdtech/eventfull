@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::{Context, Poll};
 use std::sync::Arc;
 
-use eventfull_feed::{EventRef, FeedSample, RunsError, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, LevelsBatch, RunsError, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Late, RunId};
 use eventfull_reader_module::Module;
 use eventfull_reader_module::api::{FileHeadOwned, ReaderModule, RecognisedOwned, RecordingOwned, RequestOwned, StepOwned, WantedOwned};
@@ -159,6 +159,11 @@ impl<W: WriteItems> WriteItems for SlowWriter<W> {
     fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), Self::Error> {
         self.clock.pass(WRITE);
         self.writer.push_flagged(track, values, flags)
+    }
+
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), Self::Error> {
+        self.clock.pass(WRITE);
+        self.writer.push_levels(batch)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), Self::Error> {

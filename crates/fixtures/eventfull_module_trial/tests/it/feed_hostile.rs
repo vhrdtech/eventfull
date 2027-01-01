@@ -185,7 +185,11 @@ async fn gone_on(module: &mut Module, lie: FeedLie) -> (HostCarrier, Receiver) {
     drop(carrier);
 
     let go_on = receiver.begin_output(lie.output(), &[]);
-    let next = Next { track: TrackNum::new(EVENTS), item: ItemNum::new(32) };
+    let next = Next {
+        track: TrackNum::new(EVENTS),
+        item: ItemNum::new(32),
+        known_to: None,
+    };
     assert!(go_on.contains(&next), "it goes on after the first block: {go_on:?}");
     let (_, carrier) = module.attach(lie, go_on).await.expect("the module takes the feed");
     (carrier, receiver)
@@ -423,7 +427,7 @@ async fn a_position_of_a_track_not_attached_is_refused() {
     let answer = module.answer(FeedLie::PositionNotAttached).await;
     let error = go_on(&[INPUT], &answer).expect_err("a track that was never attached");
     assert_eq!(error, AnswerError::NotAttached(TrackNum::new(9)));
-    assert_eq!(said(&error), "track 9: goes on and was not attached");
+    assert_eq!(said(&error), "track 9: named in the answer and was not attached");
     module.assert_serves().await;
 }
 
@@ -432,10 +436,15 @@ async fn a_position_past_what_was_sent_is_refused_by_the_writer() {
     let mut module = Module::start().await;
     let answer = module.answer(FeedLie::PositionPast).await;
     let go_on = go_on(&[INPUT], &answer).expect("only the source knows its last item");
-    let past = Next { track: INPUT.track, item: ItemNum::new(u64::MAX) };
+    let past = Next { track: INPUT.track, item: ItemNum::new(u64::MAX), known_to: None };
     assert_eq!(go_on, [past], "the lie is passed on");
     let mut writer = four_items(Nowhere, &answer.limits);
-    let begin = Begin { go_on, limits: answer.limits, delay_max: DELAY_MAX.into() };
+    let begin = Begin {
+        go_on,
+        limits: answer.limits,
+        delay_max: DELAY_MAX.into(),
+        wanted: vec![],
+    };
     let error = writer.resume(Nowhere, &begin).expect_err("an item that was never sent");
     assert!(matches!(error, WriteError::Ahead { .. }), "{error:?}");
     assert_eq!(said(&error), "track 1: item 18446744073709551615 was asked for and never sent");
