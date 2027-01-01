@@ -4084,9 +4084,11 @@ checked against the code on 3 Dec 2026.
   - A pin's line leads to the item where the group draws it, and Go to brings it back. A flag or marker put on an item there is anchored to the item, its tick where the item is drawn on the view's clock.
   - Where: `eventfull_timeline/src/widget/list/mod.rs` (`OwnClock`, `DrawList::own_clock`), `widget/mod.rs` (`hover_card`, `edit_target`), `widget/hover.rs`, `widget/pinned/mod.rs` (`own_of`).
   - Tested: timeline `tests/ui/own_clock.rs`.
-- 🐛 **TL-393 refine-budget-test-flake**
-  - `the_budget_of_a_view_bounds_what_is_made_exact` (TL-378) fails at times on a busy PC: 565,248 bytes are fetched where the view's budget is 400,000. Eight copies at once fail about 1 run in 40. The cause is not known: either the budget is passed, or the test counts bytes of the first picture that were not in the cache.
-  - Where: `eventfull_timeline/tests/ui/remote.rs`, `src/lane/refine.rs`.
+- ✅ **TL-393 refine-budget-test-flake**
+  - The budget of a view (TL-378) was never passed: 348,160 of 400,000 bytes. The test also counted chunks that the lane had asked for in the harness' first window, 0 to 2 s, before the test set its own. A view that jumps drops such an ask, but a busy PC had already sent it.
+  - `a_coarse_block_says_so_and_becomes_exact` had the same fault, and a busy PC could make its blocks exact before its first look.
+  - Now the tests open in their own window (`Both::far_in`), and the link stands still until the coarse picture was looked at.
+  - Where: `eventfull_timeline/tests/ui/remote.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
