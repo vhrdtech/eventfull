@@ -894,15 +894,8 @@ async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult
         }
         match letter {
             b'S' => {
-                let sample = take.channels * 2;
-                let there = number.min((take.end - at) / sample);
-                for from in (0..there).step_by(usize::try_from(batch).unwrap_or(usize::MAX)) {
-                    let bytes = out.bytes(at + from * sample, (there - from).min(batch) * sample).await?;
-                    let values: Vec<i16> = bytes.as_chunks().0.iter().map(|two| i16::from_le_bytes(*two)).collect();
-                    out.samples(SOUND, &values).await?;
-                }
-                written += there;
-                at += number * sample;
+                written += write_samples(out, take, (at, number), batch).await?;
+                at += number * take.channels * 2;
             }
             b'L' => {
                 out.gap(SOUND, number).await?;
@@ -930,6 +923,18 @@ async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult
         }
     }
     Ok(written)
+}
+
+/// Writes the `number` samples that lie from byte `at` on, `batch` of them at a time. How many of them the file has.
+async fn write_samples(out: &mut Recording<'_>, take: &Pieces, (at, number): (u64, u64), batch: u64) -> ReadResult<u64> {
+    let sample = take.channels * 2;
+    let there = number.min((take.end - at) / sample);
+    for from in (0..there).step_by(usize::try_from(batch).unwrap_or(usize::MAX)) {
+        let bytes = out.bytes(at + from * sample, (there - from).min(batch) * sample).await?;
+        let values: Vec<i16> = bytes.as_chunks().0.iter().map(|two| i16::from_le_bytes(*two)).collect();
+        out.samples(SOUND, &values).await?;
+    }
+    Ok(there)
 }
 ```
 

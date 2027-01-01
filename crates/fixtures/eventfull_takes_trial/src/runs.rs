@@ -145,8 +145,10 @@ fn read_back(
     Recorded::of(&mut reader)
 }
 
-/// A digest of what the digital signals of `recorded` did: a line for each stretch of time that is known, for each signal and for
-/// each of its levels, in hexadecimal. Why a signal is not known is not in it, as a store keeps fewer reasons than a feed.
+/// A digest of what the digital signals of `recorded` did.
+///
+/// It is taken over a line for each stretch of time that is known, for each signal and for each of its levels, in hexadecimal.
+/// Why a signal is not known is not in it, as a store keeps fewer reasons than a feed.
 ///
 /// # Errors
 ///
