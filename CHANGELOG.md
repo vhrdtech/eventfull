@@ -118,6 +118,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- VCD export takes up to 1024 signals instead of 64 (CORE-232).
 - Breaking: `ViewInfo` gains `path` and `own_group`, `ViewCx` gains `clock`, `own`, `cursor` and `signals`; literals set them (TL-394).
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
 - **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).

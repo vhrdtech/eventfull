@@ -184,10 +184,48 @@ fn a_negative_tick_moves_time_zero_and_says_so() {
 }
 
 #[test]
+fn signals_past_the_94th_have_codes_of_two_characters() {
+    let names: Vec<String> = (0..96).map(|n| format!("d{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let changes = [
+        (0, 0, Level::High),
+        (0, 93, Level::High),
+        (5, 94, Level::High),
+        (5, 95, Level::Low),
+        (7, 93, Level::Low),
+    ];
+    let file = written(levels((1_000_000, 1), &names, &changes, 10));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join("many.vcd");
+    eventfull_export_testkit::golden(path, file.as_bytes());
+
+    let (changes, last) = read_back(&file);
+    let after: Vec<_> = changes.into_iter().filter(|(time, ..)| *time > 0).collect();
+    let change = |time: u64, name: &str, value: Value| (time, name.to_owned(), value);
+    assert_eq!(
+        after,
+        [
+            change(5, "d94", Value::V1),
+            change(5, "d95", Value::V0),
+            change(7, "d93", Value::V0)
+        ]
+    );
+    assert_eq!(last, 10);
+}
+
+#[test]
+fn many_equal_names_are_numbered_in_their_order() {
+    let names = vec!["pin"; 200];
+    let file = written(levels((1_000, 1), &names, &[], 1));
+    assert!(file.contains("$var wire 1 ! pin $end\n"), "{file}");
+    assert!(file.contains(" pin_200 $end\n"), "{file}");
+    assert!(!file.contains(" pin_201 $end\n"), "{file}");
+}
+
+#[test]
 fn more_signals_than_a_dump_holds_are_refused() {
     let names = vec!["pin"; LEVEL_SIGNALS_MAX + 1];
     let order = order(&module(), "vcd", "Test");
     let refused = check(&module(), &order, levels((1_000, 1), &names, &[], 1));
     let said = format!("{:?}", refused.expect_err("too many signals"));
-    assert!(said.contains("at most 64 signals"), "{said}");
+    assert!(said.contains("1 to 1024"), "{said}");
 }

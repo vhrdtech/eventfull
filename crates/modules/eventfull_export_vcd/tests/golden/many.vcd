@@ -1,0 +1,207 @@
+$date 2025-11-15T09:46:40Z $end
+$version eventfull_export_testkit $end
+$timescale 1 us $end
+$scope module bench $end
+$var wire 1 ! d0 $end
+$var wire 1 " d1 $end
+$var wire 1 # d2 $end
+$var wire 1 $ d3 $end
+$var wire 1 % d4 $end
+$var wire 1 & d5 $end
+$var wire 1 ' d6 $end
+$var wire 1 ( d7 $end
+$var wire 1 ) d8 $end
+$var wire 1 * d9 $end
+$var wire 1 + d10 $end
+$var wire 1 , d11 $end
+$var wire 1 - d12 $end
+$var wire 1 . d13 $end
+$var wire 1 / d14 $end
+$var wire 1 0 d15 $end
+$var wire 1 1 d16 $end
+$var wire 1 2 d17 $end
+$var wire 1 3 d18 $end
+$var wire 1 4 d19 $end
+$var wire 1 5 d20 $end
+$var wire 1 6 d21 $end
+$var wire 1 7 d22 $end
+$var wire 1 8 d23 $end
+$var wire 1 9 d24 $end
+$var wire 1 : d25 $end
+$var wire 1 ; d26 $end
+$var wire 1 < d27 $end
+$var wire 1 = d28 $end
+$var wire 1 > d29 $end
+$var wire 1 ? d30 $end
+$var wire 1 @ d31 $end
+$var wire 1 A d32 $end
+$var wire 1 B d33 $end
+$var wire 1 C d34 $end
+$var wire 1 D d35 $end
+$var wire 1 E d36 $end
+$var wire 1 F d37 $end
+$var wire 1 G d38 $end
+$var wire 1 H d39 $end
+$var wire 1 I d40 $end
+$var wire 1 J d41 $end
+$var wire 1 K d42 $end
+$var wire 1 L d43 $end
+$var wire 1 M d44 $end
+$var wire 1 N d45 $end
+$var wire 1 O d46 $end
+$var wire 1 P d47 $end
+$var wire 1 Q d48 $end
+$var wire 1 R d49 $end
+$var wire 1 S d50 $end
+$var wire 1 T d51 $end
+$var wire 1 U d52 $end
+$var wire 1 V d53 $end
+$var wire 1 W d54 $end
+$var wire 1 X d55 $end
+$var wire 1 Y d56 $end
+$var wire 1 Z d57 $end
+$var wire 1 [ d58 $end
+$var wire 1 \ d59 $end
+$var wire 1 ] d60 $end
+$var wire 1 ^ d61 $end
+$var wire 1 _ d62 $end
+$var wire 1 ` d63 $end
+$var wire 1 a d64 $end
+$var wire 1 b d65 $end
+$var wire 1 c d66 $end
+$var wire 1 d d67 $end
+$var wire 1 e d68 $end
+$var wire 1 f d69 $end
+$var wire 1 g d70 $end
+$var wire 1 h d71 $end
+$var wire 1 i d72 $end
+$var wire 1 j d73 $end
+$var wire 1 k d74 $end
+$var wire 1 l d75 $end
+$var wire 1 m d76 $end
+$var wire 1 n d77 $end
+$var wire 1 o d78 $end
+$var wire 1 p d79 $end
+$var wire 1 q d80 $end
+$var wire 1 r d81 $end
+$var wire 1 s d82 $end
+$var wire 1 t d83 $end
+$var wire 1 u d84 $end
+$var wire 1 v d85 $end
+$var wire 1 w d86 $end
+$var wire 1 x d87 $end
+$var wire 1 y d88 $end
+$var wire 1 z d89 $end
+$var wire 1 { d90 $end
+$var wire 1 | d91 $end
+$var wire 1 } d92 $end
+$var wire 1 ~ d93 $end
+$var wire 1 !! d94 $end
+$var wire 1 "! d95 $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+1!
+x"
+x#
+x$
+x%
+x&
+x'
+x(
+x)
+x*
+x+
+x,
+x-
+x.
+x/
+x0
+x1
+x2
+x3
+x4
+x5
+x6
+x7
+x8
+x9
+x:
+x;
+x<
+x=
+x>
+x?
+x@
+xA
+xB
+xC
+xD
+xE
+xF
+xG
+xH
+xI
+xJ
+xK
+xL
+xM
+xN
+xO
+xP
+xQ
+xR
+xS
+xT
+xU
+xV
+xW
+xX
+xY
+xZ
+x[
+x\
+x]
+x^
+x_
+x`
+xa
+xb
+xc
+xd
+xe
+xf
+xg
+xh
+xi
+xj
+xk
+xl
+xm
+xn
+xo
+xp
+xq
+xr
+xs
+xt
+xu
+xv
+xw
+xx
+xy
+xz
+x{
+x|
+x}
+1~
+x!!
+x"!
+$end
+#5
+1!!
+0"!
+#7
+0~
+#10
