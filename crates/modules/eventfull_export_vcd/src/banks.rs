@@ -340,7 +340,8 @@ impl<'a> BankDump<'a> {
                 self.restate(&batch.start, from)?;
             }
         }
-        for event in events.into_iter().take_while(|(tick, ..)| *tick <= self.end) {
+        let end = self.end;
+        for event in events.into_iter().take_while(|(tick, ..)| *tick <= end) {
             self.event(batch, event)?;
         }
         if let Some(opened) = &mut self.opened {
