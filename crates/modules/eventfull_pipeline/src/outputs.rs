@@ -3,7 +3,7 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
-use eventfull_feed::{EventItems, FeedSample, SampleValues};
+use eventfull_feed::{BankMisuse, BankOut, BankPiece, EventItems, FeedSample, SampleValues};
 use eventfull_feed_api::GapCause;
 use eventfull_look::{FLAG_ERROR, FLAG_WARNING, Severity, Shower, find_stored};
 use eventfull_pipeline_api::{GivesOwned, Lost, OutputPortOwned, PlanOwned, TRACKS_OUT_MAX};
@@ -18,7 +18,6 @@ use ww_tape::{
 
 use crate::control::Control;
 use crate::plan::{definition, events, shape_of};
-use crate::signals_out::{BankMisuse, BankOut, BankPiece};
 use crate::{Error, Info, Item, Port, Result, When, failed};
 
 /// The most bytes one batch puts out. More ends the work.

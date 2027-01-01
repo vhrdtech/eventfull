@@ -5,12 +5,13 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use eventfull_feed::{BankLevels, LevelsBatch, LevelsRun};
 use eventfull_feed_api::GapCause as FeedCause;
 use eventfull_signal::{Alphabet, GapCause, Levels, LevelsBuf};
 use eventfull_time::Tick;
 use ww_tape::levels::{Alphabet as TapeAlphabet, BankShape, LevelBuf};
 use ww_tape::{ItemNum, TrackNum};
+
+use crate::levels::{BankLevels, LevelsBatch, LevelsRun};
 
 /// A bank that comes out: what was put and is not complete yet.
 #[derive(Debug)]

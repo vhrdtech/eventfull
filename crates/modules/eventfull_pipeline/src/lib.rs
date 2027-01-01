@@ -22,7 +22,6 @@ mod outputs;
 mod pipeline;
 mod plan;
 mod signals;
-mod signals_out;
 mod source;
 mod tracks;
 mod windows;

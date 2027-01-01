@@ -6976,8 +6976,8 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - A pipeline takes a bank in parts that tile time, each signal a `SignalRead` (`Takes::Signals`), and gives banks (`Gives::Signals`).
     After a gap of an input every signal of its output banks is unknown until the pipeline says it again.
   - Open: a recording that a reader module makes has no banks.
-  - Where: `eventfull_feed_api/src/{attach,frame}.rs`, `eventfull_feed/src/{levels,bank_place}.rs`, `eventfull_feed/src/writer/bank.rs`,
-    `eventfull_store/src/bank_cursor.rs`, `eventfull_feed_store/src/{banks,bank_sink}.rs`, `eventfull_pipeline/src/{signals,signals_out}.rs`.
+  - Where: `eventfull_feed_api/src/{attach,frame}.rs`, `eventfull_feed/src/{levels,bank_place,bank_out}.rs`, `eventfull_feed/src/writer/bank.rs`,
+    `eventfull_store/src/bank_cursor.rs`, `eventfull_feed_store/src/{banks,bank_sink}.rs`, `eventfull_pipeline/src/signals.rs`.
   - Tested: `eventfull_feed/tests/it/bank.rs`, `eventfull_feed_store/tests/it/bank.rs`: random banks over links that break, against a naive model;
     `eventfull_pipeline_trial/tests/it/logic.rs`: a decoder in a program gives the steps that a read in the process gives.
 
