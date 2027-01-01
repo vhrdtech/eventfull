@@ -425,7 +425,8 @@ impl AroundJudge {
         let Some(Some(route)) = self.routes.get(&of) else {
             return Ok((tick, 0));
         };
-        let clock = self.clock_of(&self.inner()?, of).unwrap_or(own);
+        let inner = self.inner()?;
+        let clock = self.clock_of(&inner, of).unwrap_or(own);
         let to = route.convert(At { clock, tick }, rounding);
         let to = to.map_err(|e| StoreError::NoRoute(crate::RouteRefused::Convert(e)))?;
         Ok((to.mapped.at.tick, to.mapped.error))

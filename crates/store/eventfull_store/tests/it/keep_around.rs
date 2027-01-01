@@ -235,7 +235,7 @@ fn a_late_error_says_what_is_gone() {
 
 /// A decoder on a clock of its own: its stretches and its mark are brought to the data's clock, widened by the error of the map.
 #[test]
-fn a_decoder_on_another_clock_is_brought_to_the_datas() {
+fn a_decoder_on_another_clock_is_brought_to_the_clock_of_the_data() {
     let (store, w) = ruled(Some(errors()));
     let run = w.id();
     let mut d = decoder(&store, 8, common::DEV);

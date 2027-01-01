@@ -319,7 +319,7 @@ impl ParsedChunk {
     /// The items from number `from` on that have a flag of `bits`: number, start, end and flags of each. None where the times do
     /// not read.
     pub(crate) fn flagged(&self, from: u64, bits: u32) -> Option<Vec<(u64, i64, i64, u32)>> {
-        let first_item = self.head()?.first_item;
+        let first_item = self.head()?.first_item.get();
         let times = self.times()?.ok()?;
         let mut out = Vec::new();
         let Some(all_flags) = times.flags() else { return Some(out) };
@@ -1015,7 +1015,7 @@ mod tests {
     #[test]
     fn flagged_items_are_those_with_a_bit_asked_for() {
         let chunk = chunk();
-        let first = chunk.head().expect("a chunk").first_item;
+        let first = chunk.head().expect("a chunk").first_item.get();
         for (from, bits) in [(0u64, 1u32), (0, 3), (130, 2), (999, 1), (1000, 3), (0, 4)] {
             let expect: Vec<_> = (from..1000)
                 .map(|n| (n, n as i64))

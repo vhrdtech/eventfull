@@ -19,7 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
 - VCD export of banks of digital signals: format `vcd-signals` with scopes, buses, `x`, `z` (CORE-232).
 - Export modules take banks as recorded blocks; exhaustive matches add `ShapeKind::SignalBlocks` and `Shape::SignalBlocks` arms (CORE-232).
-- `KeepRule::around`: a keep rule says to keep the data around errors or warnings, and how much; empty by default (CORE-277).
+- `KeepRule::around`: a keep rule keeps the data around errors or warnings, by margins; empty by default (CORE-277).
 - `Store::around_judge` and `AroundItems` keep the data around a decoder's flagged items, by the margins of the rule (CORE-277).
 - `KeepNow::around` counts stretches named, cut and refused, and items not looked at; literals add it (CORE-277).
 - A pipeline job is a judge of its live inputs, over restarts: the data around its errors stays (CORE-277).
