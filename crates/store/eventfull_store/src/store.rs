@@ -20,8 +20,8 @@ use std::sync::{Arc, MutexGuard, Weak};
 use std::time::Duration;
 
 use eventfull_core::{
-    CallOwned, ClockSpan, EntryRef, FactRef, Layer, ProjectId, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, Undo,
-    WithdrawOwned,
+    CallOwned, ClockSpan, EntryRef, FactRef, Layer, ProjectId, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TouchedTracks,
+    TrackId, Undo, WithdrawOwned,
 };
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use ww_tape::TrackHash;
@@ -2137,8 +2137,10 @@ impl Inner {
         let range = range.map(|r| self.clock_names().save_span(run, r)).transpose()?;
         if let Some(store) = self.unsaved_store(run).filter(|_| from.is_none()) {
             // an unsaved run is put in its own memory project, until a save puts it here
+            let project = store.project().inner();
+            let before = project.version();
             let at = store.inner.put_unchecked(run, tracks, range, None)?;
-            self.unsaved.moved();
+            self.unsaved.moved(project.touched_since(before, project.version()));
             self.raise();
             return Ok(at);
         }
@@ -2810,7 +2812,7 @@ impl StoreSnapshot {
     }
 }
 /// What changed since a [Subscription] last looked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     /// A run seen for the first time, or a writer took it or let it go: `writer` says whether one holds it now. Also a
     /// closed run of another PC whose files were listed longer than it was opened from: it is read again.
@@ -2821,9 +2823,13 @@ pub enum Change {
     /// The writer of a run said that it has written further ([RunWriter::cover_to]), or added a clock, a map or a
     /// bundle.
     Covered { run: RunId },
-    /// The project took a call: a put, a withdrawal, a run begun or closed; `version` counts these changes. An
+    /// The project took calls: a put, a withdrawal, a run begun or closed; `version` counts these changes. An
     /// unsaved run put, or discarded and its puts gone, is heard so too, `version` as it was (CORE-188, CORE-203).
-    Project { version: u64 },
+    ///
+    /// `tracks` are those that any of these calls touched, as [TouchedTracks] says what that means: another track shows what it
+    /// showed, and a reader of it has nothing to read again. None where only the version moved. A subscription that did not
+    /// look for more than [TOUCHED_ENTRIES_MAX](crate::TOUCHED_ENTRIES_MAX) calls is told all.
+    Project { version: u64, tracks: TouchedTracks },
 }
 
 impl Drop for Subscription {
@@ -3062,10 +3068,13 @@ impl Subscription {
     fn changes(&mut self) -> Vec<Change> {
         let Some(inner) = self.inner.upgrade() else { return Vec::new() };
         let mut out = Vec::new();
-        let version = inner.project.inner().version();
-        let seen = (version, inner.unsaved.moves());
-        if std::mem::replace(&mut self.project, seen) != seen {
-            out.push(Change::Project { version });
+        let project = inner.project.inner();
+        let seen = (project.version(), inner.unsaved.moves());
+        let last = std::mem::replace(&mut self.project, seen);
+        if last != seen {
+            let mut tracks = project.touched_since(last.0, seen.0);
+            tracks.join(&inner.unsaved.touched_since(last.1, seen.1));
+            out.push(Change::Project { version: seen.0, tracks });
         }
         inner.short.look(&*inner.options.files);
         let renewed = inner.short.renewed();

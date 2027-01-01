@@ -232,7 +232,7 @@ impl BankCursor {
             let here = changes.iter().any(|c| match c {
                 Change::Track { run, track, .. } => *run == self.run && *track == self.track,
                 Change::Run { run, .. } | Change::Covered { run } => *run == self.run,
-                Change::Project { .. } => true,
+                Change::Project { tracks, .. } => tracks.has(self.track),
             });
             if here {
                 return Poll::Ready(());

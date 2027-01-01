@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- **Breaking:** `Change::Project` has `tracks`, those its calls touched; code that builds or compares one states them (CORE-286).
+- **Breaking:** `Change` is no longer `Copy`: match on a reference or clone it (CORE-286).
+- `TouchedTracks` names up to `TOUCHED_TRACKS_MAX` tracks, else all; `ProjectModel::touched` gives those of an entry (CORE-286).
+- A subscription more than `TOUCHED_ENTRIES_MAX` calls behind is told that any track may have changed (CORE-286).
+- Cursors, packet readers, lanes and the storage page read again only when a call touched their tracks (CORE-286).
 - Keep rules in a project file: a track's pieces are files in a folder, the oldest deleted (CORE-277).
 - A project with a track in `Pieces` needs core wire `w4.27`; an older build refuses it (CORE-277).
 - `KeepRuleSet::writes_window`: with `KeptWhileRecording` the whole window lies on disk so far (CORE-277).

@@ -405,7 +405,7 @@ impl ProjectModel {
         }
         let (actor, wall) = self.turned_by_now();
         let keep = &mut self.run_with_data(k.run, k.spans.iter().map(|s| s.track))?.keep;
-        let mut place = None;
+        let (mut place, mut instead) = (None, None);
         if keep.kept.len() >= KEPT_STRETCHES_MAX {
             place = match k.instead_of {
                 Some(of) => keep.kept.get(&of).filter(|k| keep.is_gone(k)).map(|_| of),
@@ -414,7 +414,7 @@ impl ProjectModel {
             let Some(of) = place else {
                 return Err(no(KeepRefusal::TooManyKept));
             };
-            keep.kept.remove(&of);
+            instead = keep.kept.remove(&of);
         }
         let now = KeptNowOwned {
             actor,
@@ -427,6 +427,7 @@ impl ProjectModel {
         };
         keep.kept.insert(at, now);
         self.keep_slots.extend(place.map(SlotKey::KeptStretch));
+        self.tracks_aside.add(instead.iter().flat_map(|k| &k.spans).map(|s| s.track));
         Ok(vec![CallOwned::HoldKept(HoldKept { of: at, held: false })])
     }
 

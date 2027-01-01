@@ -128,8 +128,12 @@ impl SignalRuns {
                         r.is_old = true;
                     }
                 }
-                // what a project keeps of its runs may have changed
-                Change::Project { .. } => runs.values_mut().for_each(|r| r.is_old = true),
+                // what a project keeps of a track read may have changed, or why its run did not open
+                Change::Project { tracks, .. } => {
+                    for r in runs.values_mut() {
+                        r.is_old |= r.failed.is_some() || r.dropped.keys().any(|t| tracks.has(*t));
+                    }
+                }
                 Change::Covered { .. } => {}
             }
         }

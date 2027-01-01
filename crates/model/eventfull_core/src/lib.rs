@@ -38,6 +38,8 @@ mod slots;
 #[cfg(feature = "std")]
 mod stretches;
 #[cfg(feature = "std")]
+mod touched;
+#[cfg(feature = "std")]
 mod undo_bytes;
 #[cfg(feature = "std")]
 mod undo_kinds;
@@ -163,6 +165,8 @@ pub use slots::{
     MirrorsSlotOwned, NotKeptSlotOwned, PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned,
     TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
 };
+#[cfg(feature = "std")]
+pub use touched::{TOUCHED_TRACKS_MAX, Touched, TouchedTracks};
 #[cfg(feature = "std")]
 pub use undo_kinds::{UndoKind, UndoKinds, UndoStep};
 #[cfg(feature = "std")]

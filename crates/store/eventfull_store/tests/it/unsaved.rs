@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use eventfull_core::{EventsDef, RunId};
+use eventfull_core::{EventsDef, RunId, TouchedTracks};
 use eventfull_store::{
     Aborted, Change, CloseAs, HoleWhy, MEMORY_BYTES_MIN, RunOptions, RunRefused, Storage, Store, StoreError, StoreOptions, StoreWriter,
     UNSAVED_BYTES_DEFAULT,
@@ -126,7 +126,8 @@ fn a_put_of_a_run_still_written_is_heard() {
     let version = store.project().version();
     store.set_current(w.id()).expect("shown");
     let heard = sub.take();
-    assert_eq!(heard, [Change::Project { version }], "the put, the project file's version as it was");
+    let tracks: TouchedTracks = [track_id()].into_iter().collect();
+    assert_eq!(heard, [Change::Project { version, tracks }], "the put, the project file's version as it was");
     assert_eq!(sub.take(), [], "heard once");
     drop(w);
     store.close().expect("close");
@@ -147,7 +148,8 @@ fn a_discarded_run_leaves_nothing() {
     let version = store.project().version();
     w.discard().expect("discard");
     let heard = sub.take();
-    assert!(heard.contains(&Change::Project { version }), "a subscription hears the discard: {heard:?}");
+    let tracks: TouchedTracks = [track_id()].into_iter().collect();
+    assert!(heard.contains(&Change::Project { version, tracks }), "a subscription hears the discard: {heard:?}");
     assert!(!store.is_unsaved(run));
     assert!(store.unsaved_runs().is_empty());
     assert_eq!(shown(&store), (vec![], vec![]));

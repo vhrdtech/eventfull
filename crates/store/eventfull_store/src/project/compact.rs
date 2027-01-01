@@ -531,7 +531,7 @@ impl ProjectInner {
         // the new writer defines a run's facts track again at its next entry, under the same number
         w.facts.clear();
         drop(w);
-        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.note_touched(eventfull_core::Touched::all());
         self.compacts.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
@@ -675,7 +675,7 @@ impl ProjectInner {
         self.path_watches.start_over(&w.model);
         w.model = ProjectModel::new(self.id);
         drop(w);
-        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.note_touched(eventfull_core::Touched::all());
         self.compacts.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 

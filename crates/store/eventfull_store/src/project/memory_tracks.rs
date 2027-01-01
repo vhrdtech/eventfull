@@ -200,6 +200,11 @@ impl MemoryTracks {
             .collect()
     }
 
+    /// The memory-only tracks of run `run`, those that hold no piece too.
+    pub(crate) fn tracks_of(&self, run: RunId) -> impl Iterator<Item = TrackId> + '_ {
+        self.chains.range((run, TrackId(0))..=(run, TrackId(u64::MAX))).map(|((_, track), _)| *track)
+    }
+
     /// The runs whose memory-only track each is that hold a piece of it, by track.
     pub(crate) fn runs_by_track(&self) -> BTreeMap<TrackId, BTreeSet<RunId>> {
         let mut out: BTreeMap<TrackId, BTreeSet<RunId>> = BTreeMap::new();

@@ -265,13 +265,14 @@ impl Catalogue {
         &self.failed
     }
 
-    /// Whether `changes` may change the facts or the clock graph: a run or project change, a track not seen in its
-    /// run, or a map track's items.
+    /// Whether `changes` may change the facts or the clock graph: a run's change, one of the project that touched a track, a
+    /// track not seen in its run, or a map track's items. While a run's definitions don't read, any change of the project.
     pub fn structural(&self, changes: &[Change]) -> bool {
-        changes.iter().any(|c| match *c {
-            Change::Run { .. } | Change::Project { .. } => true,
+        changes.iter().any(|c| match c {
+            Change::Run { .. } => true,
+            Change::Project { tracks, .. } => !tracks.is_none() || !self.failed.is_empty(),
             Change::Covered { .. } => false,
-            Change::Track { run, track, .. } => !self.seen.contains(&(run, track)) || self.map_tracks.contains(&track),
+            Change::Track { run, track, .. } => !self.seen.contains(&(*run, *track)) || self.map_tracks.contains(track),
         })
     }
 

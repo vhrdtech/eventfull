@@ -1342,6 +1342,19 @@ checked against the code on 3 Dec 2026.
     that looked between the run's begin and its put takes the new layer at once, not only when the run closes.
   - Where: `eventfull_store/src/store.rs` (`put_unchecked`), `unsaved.rs` (`Unsaved::moved`).
   - Tested: `eventfull_store/tests/it/unsaved.rs` (`a_put_of_a_run_still_written_is_heard`).
+- ✅ **CORE-286 touched-tracks-told**
+  - `Change::Project` names the tracks that the project's calls touched since the subscription's last look (`TouchedTracks`):
+    a reader of a track that is not named has nothing to read again. None where only the version moved.
+  - An entry touches the tracks of its puts, runs, cuts, holes, keep rules, kept stretches, pins and files, those its user items
+    are on, were on or lead to, and the track whose id is in a path below `settings/`. Its undo and redo touch the same.
+  - All are told for a clock map, a reference or a prune of runs, past `TOUCHED_TRACKS_MAX` (1024) tracks, and to a
+    subscription more than `TOUCHED_ENTRIES_MAX` (4096) calls behind, or fewer where they name many tracks.
+  - Cursors, the packet reader, the lanes, signal lanes and the storage page read again only for tracks of theirs; the catalogue
+    skips changes of no track. Comments, source names and lineage still go by the project's version.
+  - Why: an app's window read 8 kinds of whole small tracks again at every entry.
+  - Where: `eventfull_core/src/touched.rs`, `eventfull_store/src/project/touched.rs`, `store.rs` (`Change`), `unsaved.rs`.
+  - Tested: `eventfull_core/tests/it/touched.rs` (random calls against what the project says of each track),
+    `eventfull_store/tests/it/touched.rs`, unit tests in `project/touched.rs`.
 - ✅ **CORE-204 runs-share-piece**
   - Runs of one series track identity that lie in one closed piece, such as short takes of one sound card in memory,
     each read their own samples. The piece's index states stretches by track id alone, so they are taken only where
