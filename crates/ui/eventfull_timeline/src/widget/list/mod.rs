@@ -182,7 +182,7 @@ impl Request {
     }
 
     /// Those of the lane under the pointer.
-    fn hover_digits(&self) -> Digits {
+    pub(crate) fn hover_digits(&self) -> Digits {
         self.hover.as_ref().map_or(Digits::DEFAULT, |h| self.digits_of(h.track))
     }
 

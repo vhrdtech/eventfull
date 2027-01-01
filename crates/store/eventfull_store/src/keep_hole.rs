@@ -172,6 +172,7 @@ impl Store {
     /// [Refused::NoKeepRule](crate::Refused::NoKeepRule) with why: for a track of a memory store without a chain of its own, and in
     /// a store of a file for a rule that wants nothing on the disk.
     pub fn set_keep_rule(&self, actor: Option<Actor>, (run, track): (RunId, TrackId), rule: KeepRule) -> Result<KeepRuleSet, StoreError> {
+        let disk = rule.disk;
         let call = CallOwned::SetKeepRule(SetKeepRule { run, track, rule: Some(rule) });
         let entry = match actor {
             Some(actor) => self.call_as(actor, call),
@@ -179,7 +180,7 @@ impl Store {
         }?;
         let project = self.inner.project.inner();
         let kept_by = project.kept_from_rules(run, track);
-        let writes_window = rule.disk == KeepOnDisk::KeptWhileRecording && !project.lies_in_memory();
+        let writes_window = disk == KeepOnDisk::KeptWhileRecording && !project.lies_in_memory();
         Ok(KeepRuleSet { entry, kept_by, writes_window })
     }
 

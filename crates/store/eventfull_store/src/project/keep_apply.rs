@@ -94,7 +94,7 @@ impl ProjectInner {
     pub(super) fn check_keep_call(&self, w: &Written, call: &CallOwned) -> Result<(), StoreError> {
         let own = |run: RunId, track: TrackId| self.own_chains().get((run, track.0)).is_some();
         match call {
-            CallOwned::SetKeepRule(s) if s.rule.is_some_and(|r| r.disk == KeepOnDisk::Nothing) && !self.lies_in_memory() => {
+            CallOwned::SetKeepRule(s) if s.rule.as_ref().is_some_and(|r| r.disk == KeepOnDisk::Nothing) && !self.lies_in_memory() => {
                 Err(StoreError::Refused(Refused::NoKeepRule { track: s.track, why: NoKeepRule::NothingOnDisk }))
             }
             // a rule turned off is always taken; one of a run or track that is not there is the model's to refuse
