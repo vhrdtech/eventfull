@@ -20,7 +20,9 @@ use eventfull_core::{
 };
 use shrink_wrap::prelude::*;
 use ww_tape::bytes_track::{BytesError, BytesOptions, ValueId};
-use ww_tape::{BlockKind, ClockNum, Dimension, Items, TapeReader, TrackDefOwned, TrackId, TrackKind, TrackRepeat, TrackSpec};
+use ww_tape::{
+    BlockKind, ClockNum, Dimension, ItemNum, Items, TapeReader, TrackDefOwned, TrackId, TrackKind, TrackNum, TrackRepeat, TrackSpec,
+};
 use ww_tape_mux::{BytesHandle, CallError, MuxError, TapeMux};
 
 use super::blob_parts::{BLOB_PART_BYTES, BLOB_TURN_BYTES, BlobReader, ValueReader};
@@ -47,6 +49,9 @@ pub(crate) const BLOB_PUTS_MAX: u16 = BLOB_LANES_MAX - 1;
 
 /// Part numbers the longest value takes, its seal included: what a lane has left when one begins.
 const BLOB_PARTS_MAX: u64 = u64::MAX / BLOB_PART_BYTES.get() as u64 + 2;
+
+/// Parts that lost bytes of a file may have held, at most: each took more than one byte, and no file is 2^48 bytes long.
+const PARTS_LOST_MAX: u64 = 1 << 48;
 
 /// The dimensions of lane `lane`, whose number in decimal is `number`.
 fn lane_dimensions(lane: u16, number: &str) -> Vec<Dimension<'_>> {
@@ -90,6 +95,25 @@ fn lane_values(mux: &TapeMux<RunTapes>, clock: ClockNum, lane: u16) -> Result<By
     let number = lane.to_string();
     let dimensions = lane_dimensions(lane, &number);
     let track = mux.define_track(attachments_track(clock, &dimensions))?;
+    project_values(mux, track, options)
+}
+
+/// The handle that writes the values of `track`, one of the project's own bytes tracks. Where bytes lost in the file may have held
+/// parts of it, the next part's number passes over as many as they could hold ([PARTS_LOST_MAX]): nothing says how many there
+/// were, and an entry may name any of them.
+pub(crate) fn project_values(
+    mux: &TapeMux<RunTapes>,
+    track: TrackNum,
+    options: BytesOptions,
+) -> Result<BytesHandle<RunTapes>, MuxError<SinkError>> {
+    let values = mux.bytes(track, options)?;
+    if mux.next_item_proven(track)? {
+        return Ok(values);
+    }
+    let next = ItemNum::new(values.next_part().get().saturating_add(PARTS_LOST_MAX));
+    // a handle has its numbers from its start on
+    drop(values);
+    mux.accept_next_item(track, next)?;
     mux.bytes(track, options)
 }
 

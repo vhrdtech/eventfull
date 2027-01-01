@@ -48,6 +48,8 @@ pub(crate) struct Chain {
     /// Tracks a block of the chain names, so their definitions are in its files: those written this session and
     /// those its files held when it was reopened
     named: BTreeSet<u32>,
+    /// Bytes lost in the file may have held items of its track, so the writer waits for the number of the next
+    is_unproven: bool,
 }
 
 /// A closed piece of a run's chain: its file and how it ended.
@@ -115,6 +117,7 @@ impl Chain {
             items: Vec::new(),
             state_entries_max: usize::try_from(options.index.state_entries_max.get()).unwrap_or(usize::MAX),
             named: BTreeSet::new(),
+            is_unproven: false,
         }
     }
 
@@ -165,8 +168,24 @@ impl Chain {
         options: &RunOptions,
     ) -> Result<Self, StoreError> {
         let tapes = RunTapes::file(path, marks);
-        let (pieces, _) = PieceChain::resume_on(tapes, id.to_tape(), number, chain_options(scope, options, producer))?;
-        Ok(Self::with((scope, track), Some(pieces), options))
+        let (pieces, resumed) = PieceChain::resume_on(tapes, id.to_tape(), number, chain_options(scope, options, producer))?;
+        let is_unproven = resumed.items_unproven.contains(&track);
+        Ok(Self { is_unproven, ..Self::with((scope, track), Some(pieces), options) })
+    }
+
+    /// Whether the chain's writer waits for the number of its track's next item ([Self::go_on_at]).
+    pub(crate) fn is_unproven(&self) -> bool {
+        self.is_unproven
+    }
+
+    /// Go on at item `next` of the chain's track, which the caller knows to be proven. The chain holds the track's definition.
+    pub(crate) fn go_on_at(&mut self, next: u64) -> Result<(), StoreError> {
+        let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
+        if !w.next_item_proven(&self.defs, self.track) {
+            w.accept_next_item(&self.defs, self.track, ww_tape::ItemNum::new(next))?;
+        }
+        self.is_unproven = false;
+        Ok(())
     }
 
     /// The number the chain's files give its track: its chunks and summaries are written under it.

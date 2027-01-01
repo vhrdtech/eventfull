@@ -68,6 +68,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Takes ww_tape 855c4941, which goes on past a lost older end and names tracks with unproven numbers (CORE-273).
 - **Breaking:** ww_tape 0.37.0, wire `w2.2`; matches over `TrackKind` and `BlockKind` need an arm for `Levels` (CORE-63).
 - wire_weaver 0.33.2 (bd5c79be94), exact_units 0.3.4 and ww_base 818ca930: an app locks the same (CORE-63).
 - **Breaking:** `Call`, `SlotKey`, `Slot` and `UserRefusal` have variants for keep rules, `RunState` a field; exhaustive matches add them (CORE-277).
@@ -101,6 +102,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A project or stream file whose older end was lost with a sector opens to write again (CORE-273).
+- A run reopened after such a loss goes on where its item numbers are proven, else `RunRefused::EndLost` (CORE-273).
+- An entry written after a lost sector no longer takes the place of a lost entry (CORE-19).
+- An edit that the project's writer refuses is told as an error; it was called written (CORE-273).
 - A module's report that arrives together with the answer of its call is shown, not dropped (MOD-10).
 - ww_tape 0.37.0: a file whose close or index a crash or lost sector damaged reads and resumes (CORE-63).
 - A clip without a colour has its track's, not the accent, so it looks selected only when it is (TL-163).

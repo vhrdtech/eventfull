@@ -7,9 +7,13 @@
 //! - a run's close states the end of each track. It holds only for a run closed once, whose later sessions, if any, are
 //!   not lost with the damage: a reopen writes its entry and more, so with one block lost there was none.
 //!
+//! ww_tape's writer refuses a chunk whose number it can't prove ([ProjectInner::is_unproven]): bytes lost before it may have
+//! held items of the track. There a tree block is no proof, for one written while the run went on ends before the newest
+//! items. The number is stated only where no data was lost after the track's last chunk, or where the close says it.
+//!
 //! Where nothing names the end, the reopen is refused ([RunRefused::EndLost]); the run still reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{ChainRef, RunId, TrackEndOwned, TrackId};
 use ww_tape::series::{SeriesGrid, SeriesStretch};
@@ -28,6 +32,10 @@ pub(super) struct Ends {
     items: BTreeMap<TrackId, u64>,
     /// The last stretch of each series' samples, those lost with it included
     stretches: BTreeMap<TrackId, SeriesStretch>,
+    /// The tracks whose number a block names that may be older than lost items: no proof for a writer that asks for one
+    unproven: BTreeSet<TrackId>,
+    /// No block of data was lost, so the run has no track but those known
+    pub(super) is_whole: bool,
 }
 
 impl Ends {
@@ -48,14 +56,18 @@ impl Ends {
         if !reader.streams.values().all(last) {
             return Err(StoreError::Runs(RunRefused::Unreadable { run }));
         }
-        let mut ends = Self::default();
+        let mut ends = Self {
+            is_whole: reader.events.blocks_lost() == Some(0),
+            ..Self::default()
+        };
         for def in defs {
             let track = track_def_id(def);
             let lost = || StoreError::Runs(RunRefused::EndLost { run, track });
             match &def.kind {
                 TrackKindOwned::Events(_) if def.repeat.state().is_none() => {
-                    let next = asked.next_item(track, asked.listed(track)?)?;
-                    ends.items.insert(track, next.ok_or_else(lost)?);
+                    let next = asked.next_item(track, asked.listed(track)?)?.ok_or_else(lost)?;
+                    ends.items.insert(track, next.item);
+                    ends.unproven.extend((!next.is_proven).then_some(track));
                 }
                 TrackKindOwned::Series(s) if s.axes.is_empty() => {
                     let last = match reader.streams.get(&track) {
@@ -65,17 +77,30 @@ impl Ends {
                     let held = last.map_or(0, |l| l.end_item.get());
                     // a last chunk listed that doesn't read has no grid to go on with, and its samples keep their numbers
                     let next = asked.next_item(track, asked.listed(track)?.max(held))?.ok_or_else(lost)?;
-                    let last = if next == held {
+                    ends.unproven.extend((!next.is_proven).then_some(track));
+                    let last = if next.item == held {
                         last
                     } else {
-                        Some(asked.stated_stretch(track, next).ok_or_else(lost)?)
+                        Some(asked.stated_stretch(track, next.item).ok_or_else(lost)?)
                     };
                     ends.stretches.extend(last.map(|l| (track, l)));
                 }
                 _ => {}
             }
+            if !reader.streams.contains_key(&track) && project.is_unproven(run, track) {
+                ends.prove(run, track)?;
+            }
         }
         Ok(ends)
+    }
+
+    /// Refused ([RunRefused::EndLost]) where the number of `track`'s next item is not proven, asked for a track whose writer
+    /// waits for it.
+    pub(super) fn prove(&self, run: RunId, track: TrackId) -> Result<(), StoreError> {
+        if self.unproven.contains(&track) {
+            return Err(StoreError::Runs(RunRefused::EndLost { run, track }));
+        }
+        Ok(())
     }
 
     /// The number of the next item of events track `track`; None for a state track.
@@ -87,6 +112,13 @@ impl Ends {
     pub(super) fn last_stretch(&self, track: TrackId) -> Option<SeriesStretch> {
         self.stretches.get(&track).copied()
     }
+}
+
+/// The number of a track's next item.
+struct Next {
+    item: u64,
+    /// No item lost can have it
+    is_proven: bool,
 }
 
 /// What the files of a run are asked.
@@ -107,8 +139,8 @@ impl Asked<'_> {
     }
 
     /// The number of the item after the last of `track`, whose chunks that read end at `held`; None when it can't be known.
-    fn next_item(&self, track: TrackId, held: u64) -> Result<Option<u64>, StoreError> {
-        let EndTold { named, is_lost } = match self.reader.streams.get(&track) {
+    fn next_item(&self, track: TrackId, held: u64) -> Result<Option<Next>, StoreError> {
+        let EndTold { named, is_lost, is_lost_after_chunk } = match self.reader.streams.get(&track) {
             Some(chain) => chain.end_told(track)?,
             None => self.reader.events.end_told(track)?,
         };
@@ -116,7 +148,10 @@ impl Asked<'_> {
         if is_lost && stated.is_none() {
             return Ok(None);
         }
-        Ok(Some(held.max(named.unwrap_or(0)).max(stated.map_or(0, |s| s.end_item))))
+        Ok(Some(Next {
+            item: held.max(named.unwrap_or(0)).max(stated.map_or(0, |s| s.end_item)),
+            is_proven: !is_lost_after_chunk || stated.is_some(),
+        }))
     }
 
     /// The end the one close of the run states of `track`.

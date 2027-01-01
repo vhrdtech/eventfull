@@ -122,14 +122,16 @@ checked against the code on 3 Dec 2026.
     read them, `ReadMode::Salvage` past damage.
   - A sector lost anywhere but in the file's first lets the project be read. An index or a close that doesn't read loses
     nothing: a scan finds its blocks, and `EntriesLost::indexes` tells of it. The first sector names the project, so
-    without it an open is refused (`NotAProject`). An open to write is refused where a sector took the end of an older
-    writer (CORE-273).
+    without it an open is refused (`NotAProject`). An open to write goes on past the lost end of an older writer
+    (CORE-273).
   - A reopened run goes on after the last item written, also when that one is damaged: a tree block, an index page or
     the run's close names the end. Where none does, the reopen is refused (`RunRefused::EndLost`), and the run still
     reads.
   - Blank bytes at a file's end held records that never reached the disk: a state's value before them is told as unsure
     (`whole` is false) until the next writer cuts them off.
   - Entries lost at the very end of the file look as after a crash: no damage is told, and their places are taken again.
+    Of those lost before a later close or index, no place is given again: the next entry passes over as many as the lost
+    bytes could hold.
   - Where: `eventfull_store/src/write.rs`, `layout.rs`, `read/mod.rs`, `gaps.rs`, `project/next_item.rs`.
   - Tested: `tests/it/cut.rs`, `salvage.rs`, `determinism.rs`, `round_trip.rs`, `lost_sector.rs` (each sector of a
     project's files lost in turn).
@@ -1994,11 +1996,21 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/src/series/mod.rs` (`fold_tails`); ww_tape's MUX-8.
   - Tested: store `tests/it/summary_sizes.rs`; view `tests/it/series_lengths.rs`, runs in the project file and in stream files just
     before and after each level's first block.
-- 🐛 **CORE-273 older-end-lost**
-  - Bug: a project file closed, opened to write and closed again keeps the first close and its tail in the middle. One lost
-    sector that takes both lets the project be read, all of it, but an open to write is refused (`GoodBlockAfterCut`).
-  - Cause: ww_tape's resume goes on behind a lost close only where its tail reads. The fix belongs there.
-  - Tested: `eventfull_store/tests/it/lost_sector.rs` (`a_project_whose_older_end_is_lost_opens_to_write`, ignored).
+- ✅ **CORE-273 older-end-lost**
+  - A project file closed, opened to write and closed again keeps the first close and its tail in the middle. With both lost
+    in one sector, the project opens to write, and so does a stream file.
+  - A track goes on only where its next item number is proven: no data was lost after its last chunk, or the run's close states
+    the end. Else the reopen is refused (`RunRefused::EndLost`), and the run still reads. Attachments pass over the numbers
+    the lost bytes could hold.
+  - In a folder an open after a lost end, the last one included, starts a new piece that holds the whole state, on the disk
+    before the open returns: the hurt piece may not prove its state once the next close names the lost bytes.
+  - Still refused: a newer writer that was killed, whose file reads only up to the loss, and entries
+    that may be lost with the end when nothing behind them states a place (`Refused::Hole`).
+  - A second end lost in the same project leaves its state unproven: a trim is refused (`StateNotHeld`) and keeps every piece.
+    With the older pieces trimmed before, such a project no longer opens.
+  - Where: `eventfull_store/src/project/mod.rs` (`open`), `next_item.rs`, `lost_places.rs`; ww_tape's WRITE-2.
+  - Tested: `eventfull_store/tests/it/lost_sector.rs` (each sector of an older end, in a file, a folder and a stream file),
+    `state_kills.rs` (`OlderEndLost` among every short sequence of acts).
 - ✅ **CORE-274 signal-read**
   - One interface to read digital signals of 1 to 65535 wires, `SignalRead`: level changes in batches of columns, the level at
     a tick, the next and the last change, columns for drawing. Levels of 2, 4 or 9 kinds; the clean case is one bit a wire.

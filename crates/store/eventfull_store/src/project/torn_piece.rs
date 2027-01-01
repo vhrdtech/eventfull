@@ -50,6 +50,11 @@ pub(super) fn is_torn(resumed: &Resumed) -> bool {
     resumed.entries.iter().any(|e| is_chunk(e.kind))
 }
 
+/// Whether the piece `resumed` tells of was left without its end before any data: what its cut carried may be torn.
+pub(super) fn may_lack_slots(resumed: &Resumed) -> bool {
+    resumed.after_close.is_none() && resumed.entries.iter().all(|e| !is_chunk(e.kind) && e.kind != BlockKind::Records)
+}
+
 /// Whether the last piece of `src` holds chunks written after its last end: their last summary blocks are not in it.
 pub(super) fn lacks_end<S: ByteSource>(src: S) -> Result<bool, StoreError>
 where

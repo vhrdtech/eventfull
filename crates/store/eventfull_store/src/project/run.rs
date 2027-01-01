@@ -23,7 +23,7 @@ use ww_tape_summary::{EventFields, EventRuns, Scalar};
 use super::held::HeldClocks;
 use super::{Home, ProjectInner};
 use crate::describe::track_def_id;
-use crate::error::{CodecError, KeyedRefused, Refused, StoreError};
+use crate::error::{CodecError, KeyedRefused, Refused, RunRefused, StoreError};
 use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::LogOut;
 use crate::sink::{RunTapes, SinkError};
@@ -60,6 +60,8 @@ pub(crate) struct ProjectRun {
     home: PieceHome,
     /// Its tracks in stream files that the project file defines too; None where it is to define none
     streams: Option<BTreeSet<TrackId>>,
+    /// Whether a track added has no item in the file for certain: that of a run begun, and of one taken again with no data lost
+    adds_new: bool,
 }
 
 /// Where one track's chunks go: its sender, and the runs of its item tree's leaves (None for a track whose chunks
@@ -148,6 +150,8 @@ impl ProjectRun {
             in_file: Vec::new(),
             items: Vec::new(),
             streams: Some(BTreeSet::new()),
+            // its id is its own: nothing of another run has it
+            adds_new: true,
         };
         let bundles = bundles
             .map(|b| Describe::from_ww_bytes(b).map_err(StoreError::Encode))
@@ -162,11 +166,12 @@ impl ProjectRun {
     }
 
     /// Take run `run` of `project` again to write on, readers in the process reading it through `live`: `entry`
-    /// written first when given, its describe items (`items`) put again as at [Self::begin].
+    /// written first when given, its describe items (`items`) put again as at [Self::begin]. A track added later has no item in
+    /// the file where `adds_new` says so.
     pub(crate) fn resume<'b>(
         project: Arc<ProjectInner>,
         (run, summary_blocks, live): (RunId, Bytes<u32>, &Arc<LiveRun>),
-        (entry, bundles): (Option<CallOwned>, impl Iterator<Item = &'b [u8]>),
+        (entry, bundles, adds_new): (Option<CallOwned>, impl Iterator<Item = &'b [u8]>, bool),
         items: &[Vec<u8>],
     ) -> Result<Self, StoreError> {
         let records = project.mux()?.records();
@@ -187,6 +192,7 @@ impl ProjectRun {
             in_file: Vec::new(),
             items: Vec::new(),
             streams: Some(BTreeSet::new()),
+            adds_new,
         };
         // a reopen refused writes nothing
         if let Some(call) = entry {
@@ -293,6 +299,11 @@ impl ProjectRun {
             return Ok(Vec::new());
         }
         let numbers = defs.iter().map(|(def, ..)| self.define_only(def)).collect::<Result<Vec<_>, _>>()?;
+        for ((_, id, sends), number) in defs.iter().zip(&numbers) {
+            if !matches!(sends, Sends::State) {
+                self.begin_items(*number, TrackId(*id))?;
+            }
+        }
         self.project.mux()?.put_definitions(&numbers).map_err(StoreError::Mux)?;
         for ((def, ..), number) in defs.iter().zip(&numbers) {
             self.note_clock(def, *number)?;
@@ -317,6 +328,7 @@ impl ProjectRun {
         options: GridOptions,
     ) -> Result<GridHandle<RunTapes, S>, StoreError> {
         let number = self.define(def)?;
+        self.begin_items(number, TrackId(id))?;
         let handle = self.project.mux()?.grid::<S>(number, options).map_err(StoreError::Mux)?;
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
@@ -327,6 +339,7 @@ impl ProjectRun {
     /// in the project file.
     pub(crate) fn define_grid(&mut self, def: &TrackDefOwned, id: u64) -> Result<TrackNum, StoreError> {
         let number = self.define(def)?;
+        self.begin_items(number, TrackId(id))?;
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
         Ok(number)
@@ -367,10 +380,34 @@ impl ProjectRun {
         })
     }
 
+    /// Have the mux take the items of track `id`, new to the run and `number` in the mux, from 0 on. Refused
+    /// ([RunRefused::EndLost]) where bytes lost may have held items of it.
+    fn begin_items(&self, number: TrackNum, id: TrackId) -> Result<(), StoreError> {
+        if self.adds_new {
+            return self.go_on_at(number, 0);
+        }
+        if self.project.mux()?.next_item_proven(number).map_err(StoreError::Mux)? {
+            return Ok(());
+        }
+        Err(StoreError::Runs(RunRefused::EndLost { run: self.run, track: id }))
+    }
+
+    /// Have the mux go on with track `number` at item `next`, known to be proven, where it waits for the number.
+    fn go_on_at(&self, number: TrackNum, next: u64) -> Result<(), StoreError> {
+        let mux = self.project.mux()?;
+        if mux.next_item_proven(number).map_err(StoreError::Mux)? {
+            return Ok(());
+        }
+        mux.accept_next_item(number, ItemNum::new(next)).map_err(StoreError::Mux)
+    }
+
     /// Take track `def` of the run, in the project file already, again: defined as before (the mux gives it the number
-    /// it has), no entry written, its chunks sent as `sends` says from item `next_item` on.
+    /// it has), no entry written, its chunks sent as `sends` says from item `next_item` on, which no lost item can have.
     pub(crate) fn retake_track(&mut self, def: &TrackDefOwned, sends: Sends, next_item: u64) -> Result<TrackOut, StoreError> {
         let number = self.define(def)?;
+        if !matches!(sends, Sends::State) {
+            self.go_on_at(number, next_item)?;
+        }
         let to = self.to(number, sends, next_item)?;
         Ok(self.out(to))
     }

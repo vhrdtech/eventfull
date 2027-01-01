@@ -18,13 +18,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_core::RunId;
-use ww_tape::{Block, BlockId, BlockKind, ByteSource, IndexPage, ReadError, SessionTag, TapeReader};
-use ww_tape_mux::{RelayMode, TapeMux};
+use ww_tape::{Block, BlockId, BlockKind, ByteSource, DescribeError, IndexPage, ReadError, SessionTag, TapeReader, WriteError};
+use ww_tape_mux::{MuxError, RelayMode, TapeMux};
 
 use super::gather::GatherOptions;
 use crate::error::StoreError;
 use crate::read::{ChunkRef, chunk_ref, one_per_first_item, read_err, source_err};
-use crate::sink::RunTapes;
+use crate::sink::{RunTapes, SinkError};
 use crate::sources::PieceFile;
 
 /// Bytes a window on another PC fetches at once (CORE-247): what a track's spread is counted in.
@@ -236,7 +236,8 @@ impl Scattered {
     }
 
     /// Write each track's chunks again through `mux`, read from `file`, a track after the other and each in item order:
-    /// a track with a chunk that doesn't read as its entry says stays as it is. The chunks written.
+    /// a track with a chunk that doesn't read as its entry says stays as it is, as does one whose next item number the writer
+    /// waits for: copies of older chunks don't tell it. The chunks written.
     pub(super) fn put(&self, file: &Arc<PieceFile>, mux: &TapeMux<RunTapes>) -> Result<u64, StoreError> {
         let relay = mux.relay(RelayMode::Adopt);
         // numbered in a row, so the writer sees no block lost between them
@@ -247,14 +248,29 @@ impl Scattered {
             let Some(blocks) = read_blocks(file, &track.chunks)? else {
                 continue;
             };
+            let first = seq;
             for mut block in blocks {
                 ww_tape::set_id(&mut block, BlockId::new(session, seq)).map_err(StoreError::Block)?;
                 seq += 1;
-                relay.send(block).map_err(StoreError::Mux)?;
+                if !taken(relay.send(block))? {
+                    break;
+                }
+            }
+            if !taken(relay.flush())? {
+                seq = first;
             }
         }
         mux.flush().map_err(StoreError::Mux)?;
         Ok(seq)
+    }
+}
+
+/// Whether the writer took the copies `sent` tells of; false where it waits for the number of their track's next item.
+fn taken<T>(sent: Result<T, MuxError<SinkError>>) -> Result<bool, StoreError> {
+    match sent {
+        Ok(_) => Ok(true),
+        Err(MuxError::Refused(WriteError::Describe(DescribeError::ItemsUnproven { .. }))) => Ok(false),
+        Err(e) => Err(StoreError::Mux(e)),
     }
 }
 
