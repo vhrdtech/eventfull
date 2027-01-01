@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The bench `remote-look` takes `RUNS=`: a gathered project of many runs, each step measured apart (CORE-247).
 - `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
 - `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
 - `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).
@@ -100,6 +101,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Takes ww_tape 81f8a5a1, which goes on past a lost older end and names tracks with unproven numbers (CORE-273).
+- Opening a gathered project of many runs over a link fetches a third less, in half the round trips (CORE-248).
 - **Breaking:** `IconLaneInput::map` and `SeriesLaneError::OneWay` are new; `IconLane::layout_states` and `layout_events` return `EventLaneError` (TL-391).
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).

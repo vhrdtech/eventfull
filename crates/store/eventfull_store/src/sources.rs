@@ -802,7 +802,11 @@ impl PieceFile {
     /// keep or doesn't read.
     fn read_long(&self, offset: u64, buf: &mut [u8]) -> bool {
         let place = offset..offset.saturating_add(buf.len() as u64);
-        if buf.len() as u64 > file_hold::AHEAD_READ_MAX || away::unsaid(|| self.read_file(offset, buf)).is_err() {
+        if buf.len() as u64 > file_hold::AHEAD_READ_MAX {
+            return false;
+        }
+        let _asked = self.bring_exact(std::slice::from_ref(&place));
+        if away::unsaid(|| self.read_file(offset, buf)).is_err() {
             return false;
         }
         self.held_bytes().keep_read(place, buf);
@@ -816,8 +820,13 @@ impl PieceFile {
             return false;
         };
         let skip = (at - window) as usize;
+        if len < skip + part.len() {
+            return false;
+        }
         let mut bytes = vec![0; len];
-        if len < skip + part.len() || away::unsaid(|| self.read_file(window, &mut bytes)).is_err() {
+        // no more than the window: an opening reads few places, far from each other
+        let _asked = self.bring_exact(std::slice::from_ref(&(window..window.saturating_add(len as u64))));
+        if away::unsaid(|| self.read_file(window, &mut bytes)).is_err() {
             return false;
         }
         if let Some(from) = bytes.get(skip..skip + part.len()) {

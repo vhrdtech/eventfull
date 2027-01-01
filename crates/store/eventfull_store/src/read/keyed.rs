@@ -20,6 +20,7 @@ use eventfull_time::Tick;
 use ww_tape::{ItemHash, KeyId, KeyedItem, TrackKindOwned};
 
 use super::ChainReader;
+use super::state_puts::PutList;
 use crate::error::StoreError;
 use crate::sources::PieceSources;
 
@@ -72,11 +73,59 @@ impl<P: PieceSources> ChainReader<P> {
         let Some(number) = keyed_number(self, track) else {
             return Ok(None);
         };
+        self.keys_of(number, (at.0, prefix), &self.all_puts(number)?, self.pieces.first()).map(Some)
+    }
+
+    /// [Self::keys_at] of every key of a track whose puts are written in order of their ticks. The newest piece tells them alone
+    /// where it carries every live key and no put before it is past `at`; the pieces before it are read where it doesn't, or
+    /// where a put of it doesn't read.
+    pub(crate) fn keys_at_in_order(&self, track: TrackId, at: Tick) -> Result<Option<KeysAt>, StoreError> {
+        let Some(number) = keyed_number(self, track) else {
+            return Ok(None);
+        };
+        if let Some((piece, puts)) = self.carried_puts(number, at.0)? {
+            let keys = self.keys_of(number, (at.0, &[]), &puts, piece)?;
+            if keys.whole {
+                return Ok(Some(keys));
+            }
+        }
+        self.keys_at(track, at, &[])
+    }
+
+    /// [Self::key_at] of a track whose puts are written in order of their ticks, as [Self::keys_at_in_order] reads it.
+    pub(crate) fn key_at_in_order(&self, track: TrackId, key: &[u8], at: Tick) -> Result<Option<KeyAt>, StoreError> {
+        let (Some(number), Some(id)) = (keyed_number(self, track), KeyId::of(key)) else {
+            return Ok(None);
+        };
+        if let Some((piece, puts)) = self.carried_puts(number, at.0)? {
+            let found = self.key_of(number, (at.0, key, id), &puts, piece)?;
+            if found.whole {
+                return Ok(Some(found));
+            }
+        }
+        self.key_at(track, key, at)
+    }
+
+    /// The newest piece and the puts of keyed state track `number` in it, where it carries every live key from the pieces
+    /// before it, none of whose puts is past tick `at`. None for a chain of one piece.
+    fn carried_puts(&self, number: u32, at: i64) -> Result<Option<(usize, PutList)>, StoreError> {
+        let Some((piece, _)) = self.pieces.last().filter(|(piece, _)| *piece > self.pieces.first()) else {
+            return Ok(None);
+        };
+        if self.unknown() || !self.keys_carried(number, piece) {
+            return Ok(None);
+        }
+        Ok(self.puts_since(number, piece, at)?.map(|puts| (piece, puts)))
+    }
+
+    /// Every key of keyed state track `number` that starts with `prefix`, in force at tick `at` by `puts`, its puts from piece
+    /// `first` on.
+    fn keys_of(&self, number: u32, (at, prefix): (i64, &[u8]), puts: &PutList, first: usize) -> Result<KeysAt, StoreError> {
         let wants = |id: &KeyId| id.has_prefix(prefix) != Some(false);
-        let (by_key, mut whole) = self.keyed_puts(number, at.0, wants)?;
+        let (by_key, mut whole) = self.keyed_puts(number, (at, puts, first), wants);
         let mut keys = BTreeMap::new();
         for (id, cands) in &by_key {
-            let newest = self.newest(number, cands)?;
+            let newest = self.newest(number, puts, cands)?;
             whole &= !newest.lost && newest.put.is_some();
             let Some((start, item)) = newest.put else { continue };
             let Some(rec) = read_keyed(&item, *id) else {
@@ -87,7 +136,7 @@ impl<P: PieceSources> ChainReader<P> {
                 keys.insert(rec.key.to_vec(), KeyValue { start, value: value.to_vec() });
             }
         }
-        Ok(Some(KeysAt { keys, whole }))
+        Ok(KeysAt { keys, whole })
     }
 
     /// The value of key `key` of keyed state track `track` in force at `at`. None when the track is not a keyed state
@@ -100,11 +149,17 @@ impl<P: PieceSources> ChainReader<P> {
         let (Some(number), Some(id)) = (keyed_number(self, track), KeyId::of(key)) else {
             return Ok(None);
         };
-        let (by_key, mut whole) = self.keyed_puts(number, at.0, |k| *k == id)?;
+        self.key_of(number, (at.0, key, id), &self.all_puts(number)?, self.pieces.first()).map(Some)
+    }
+
+    /// The value of key `key` of id `id` of keyed state track `number` in force at tick `at` by `puts`, its puts from piece
+    /// `first` on.
+    fn key_of(&self, number: u32, (at, key, id): (i64, &[u8], KeyId), puts: &PutList, first: usize) -> Result<KeyAt, StoreError> {
+        let (by_key, mut whole) = self.keyed_puts(number, (at, puts, first), |k| *k == id);
         let Some(cands) = by_key.get(&id) else {
-            return Ok(Some(KeyAt { value: None, whole }));
+            return Ok(KeyAt { value: None, whole });
         };
-        let newest = self.newest(number, cands)?;
+        let newest = self.newest(number, puts, cands)?;
         whole &= !newest.lost && newest.put.is_some();
         let mut value = None;
         if let Some((start, item)) = newest.put {
@@ -115,14 +170,18 @@ impl<P: PieceSources> ChainReader<P> {
                 None => whole = false,
             }
         }
-        Ok(Some(KeyAt { value, whole }))
+        Ok(KeyAt { value, whole })
     }
 
-    /// The puts of keyed state track `number` at or before tick `at` of each key `wants` takes, newest first, and
-    /// whether the chain lacks no record that may be one of them.
-    fn keyed_puts(&self, number: u32, at: i64, wants: impl Fn(&KeyId) -> bool) -> Result<(BTreeMap<KeyId, Vec<usize>>, bool), StoreError> {
-        let puts = self.all_puts(number)?;
-        let mut whole = !self.unknown() && self.keys_carried(number);
+    /// The puts of `puts`, keyed state track `number`'s from piece `first` on, at or before tick `at` of each key `wants`
+    /// takes, newest first, and whether the chain lacks no record that may be one of them.
+    fn keyed_puts(
+        &self,
+        number: u32,
+        (at, puts, first): (i64, &PutList, usize),
+        wants: impl Fn(&KeyId) -> bool,
+    ) -> (BTreeMap<KeyId, Vec<usize>>, bool) {
+        let mut whole = !self.unknown() && self.keys_carried(number, first);
         let mut by_key: BTreeMap<KeyId, Vec<(i64, usize)>> = BTreeMap::new();
         for (k, p) in puts.iter_from(0).enumerate().filter(|(_, p)| p.tick <= at) {
             match p.key {
@@ -139,12 +198,11 @@ impl<P: PieceSources> ChainReader<P> {
                 (id, cands.into_iter().map(|(_, k)| k).collect())
             })
             .collect();
-        Ok((newest_first, whole))
+        (newest_first, whole)
     }
 
-    /// The newest put of `cands` (puts of track `number`, newest first) that reads.
-    fn newest(&self, number: u32, cands: &[usize]) -> Result<Newest, StoreError> {
-        let puts = self.all_puts(number)?;
+    /// The newest put of `cands` (places in `puts`, track `number`'s, newest first) that reads.
+    fn newest(&self, number: u32, puts: &PutList, cands: &[usize]) -> Result<Newest, StoreError> {
         let mut gone: Option<(i64, ItemHash)> = None;
         for &k in cands {
             let Some(p) = puts.get(k) else { continue };
@@ -160,10 +218,10 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(Newest { put: None, lost: gone.is_some() })
     }
 
-    /// Whether the first piece held carries every live key of keyed state track `number` from the pieces before it:
-    /// true for a chain's first piece; false where its head doesn't read.
-    fn keys_carried(&self, number: u32) -> bool {
-        let Some((head, starts)) = self.piece_info(self.pieces.first()).and_then(|p| p.head_read()?.head.as_ref()) else {
+    /// Whether piece `piece` carries every live key of keyed state track `number` from the pieces before it: true for a
+    /// chain's first piece; false where its head doesn't read.
+    fn keys_carried(&self, number: u32, piece: usize) -> bool {
+        let Some((head, starts)) = self.piece_info(piece).and_then(|p| p.head_read()?.head.as_ref()) else {
             return false;
         };
         if head.prev.is_none() {

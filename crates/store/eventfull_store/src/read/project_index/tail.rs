@@ -18,7 +18,7 @@ use ww_tape::index::{IndexEntry, STATE_TRACK_ID};
 use ww_tape::{BlockKind, ItemHash, OwnerId, PieceInfo, TapeReader};
 use ww_tape_fs::FsError;
 
-use super::{Filed, Numbers, ProjectIndex, WalkStart, Whose, file, in_order, start_of};
+use super::{Filed, Numbers, ProjectIndex, WalkStart, Whose, file, in_order, index_ahead, start_of};
 use crate::describe::Logged;
 use crate::error::StoreError;
 use crate::livelog::Stepped;
@@ -137,9 +137,11 @@ impl ProjectIndex {
         if !t.pieces().iter().take(last).all(is_closed) {
             return Ok(None);
         }
-        let (mut known, mut damage, mut stretches) = (KnownDefinitions::default(), Vec::new(), Vec::new());
+        let (mut known, mut damage, mut stretches) = (KnownDefinitions::by_last(), Vec::new(), Vec::new());
         let mut passed = PassedOver { damage: &mut damage, stretches: &mut stretches };
-        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| src.read_ahead(opened_blocks(info, entries, crate::read::CopiesRead::All));
+        // the follower's start takes the last copies, so they are the ones read
+        let ahead = |info: &PieceInfo, entries: &[IndexEntry]| src.read_ahead(opened_blocks(info, entries, crate::read::CopiesRead::Last));
+        index_ahead::read(src, &t);
         // the newest first: it holds the definitions the others name
         let Some(newest) = piece_found(&mut t, (last, 0), true, &ahead, (&mut known, &mut passed))? else {
             return Ok(None);
@@ -224,6 +226,14 @@ impl ProjectIndex {
         let whole = Arc::clone(self.whole.get_or_init(|| Arc::new(read)));
         super::count_again(self);
         Ok(whole)
+    }
+
+    /// Every definition in force at the end of the file's pieces, each once: those of the older pieces that the newest does
+    /// not hold, then the newest's.
+    pub(crate) fn held_definitions(&self) -> Vec<Arc<[u8]>> {
+        let newest = self.pieces.last().and_then(Option::as_ref);
+        let newest = newest.into_iter().flat_map(|f| f.found.definitions.iter().cloned());
+        self.older_definitions().into_iter().chain(newest).collect()
     }
 
     /// The definitions in force at the ends of the pieces before the newest that the newest doesn't hold, in their order.

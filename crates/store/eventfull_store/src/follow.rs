@@ -1164,8 +1164,8 @@ impl ProjectFollower {
     /// those of the runs not closed there.
     fn take_seed(&mut self, seed: &mut Seed, at: u64, out: &mut Refreshed) -> Result<(), StoreError> {
         if !seed.shared_taken {
-            // the older pieces' blocks of definitions are left out of such an index, which holds them
-            for item in seed.index.is_tail().then(|| seed.index.older_definitions()).into_iter().flatten() {
+            // the blocks of definitions are left out of such an index, which holds them
+            for item in seed.index.is_tail().then(|| seed.index.held_definitions()).into_iter().flatten() {
                 self.definition(&item, false, out);
             }
             let shared = seed.index.shared_before(at);
