@@ -100,6 +100,11 @@ impl MemorySignal {
         })
     }
 
+    /// A signal not known from the beginning on because of `cause`, for a part that begins inside a gap.
+    pub fn lost(info: SignalInfo, cause: GapCause) -> Result<Self, MemoryError> {
+        Ok(Self { lost: Some(cause), ..Self::new(info)? })
+    }
+
     /// Go on to `at`.
     fn go_to(&mut self, at: Tick) -> Result<(), MemoryError> {
         if self.is_ended {

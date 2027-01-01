@@ -6666,6 +6666,7 @@ trusts, starts, confines and ends them all; what differs is a contract's own.
   - Tested: `eventfull_pipeline_api/tests/it/`.
 - ✅ **MOD-18 pipeline-kit**
   - A pipeline is one plain struct with `info`, `plan`, `start`, `events`, `samples`, `gap` and `finish`; items and samples of several inputs come in order of time.
+  - Banks of digital signals come to `levels` and go out through `Outputs::change` and `lose` (FEED-11).
   - `Outputs` writes items and samples; `hold` says from when on more may come, so what is complete is known while a job is live. `on` says whether an output is asked for.
   - `Windows::new(len, step)` cuts samples into windows across batches, the same for every batch size, and begins anew after a gap.
   - A gap of an input becomes a gap of the outputs, with its number and cause. An input that says nothing holds the others back for a bounded time.
@@ -6927,7 +6928,8 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - Fuzz targets `feed-frames`, `feed-blocks` and `feed-store`; their seeds are replayed as tests.
   - `feed-store` sends well-formed random news into the sink of a store with recordings, copies the run twice, reopens, and compares all.
     `just fuzz-feed-store` runs for breadth, without a sanitizer; `just fuzz-feed-store-deep` with one, from a part of the same corpus.
-  - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
+  - All three cover banks of digital signals too, with seeds of honest and hostile ones (FEED-11).
+  - Where: `eventfull_module_trial/src/{untrusted_feed.rs,untrusted_bank.rs,untrusted_store/}`, `eventfull_module_trial/src/bin/module_feed_hostile.rs`, `fuzz/`.
   - Tested: `eventfull_module_trial/tests/it/{feed_hostile,feed_lies,feed_store}.rs`.
 - ✅ **FEED-10 feed-whole-path**
   - `module_feed` takes raw IQ and CAN frames, live and recorded, and gives them back, compared item by item.
@@ -6936,6 +6938,28 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
     beside a stuck reader. A live item is there and back within 22.6 ms, 25 wanted; on a PC busy with other work the slowest took longer.
   - Where: `eventfull_module_trial/src/bin/module_feed.rs`, `eventfull_benchmarks/src/block_feed.rs`.
   - Tested: `eventfull_module_trial/tests/it/feed/`.
+
+- ✅ **FEED-11 feed-banks**
+  - A bank of digital signals (CORE-284) goes as its levels chunks, as the store holds them. Each says the level of every signal at its start,
+    so a receiver knows every signal from the first tick it gets.
+  - It goes on by time: `Next::known_to` and `Position::known_to` say up to which tick everything came. A gap of a bank counts no items; nothing
+    is known from there to the next block. A mark says that the levels hold.
+  - A time nobody has yet, one that goes back, and a hole that no gap tells of are refused by name.
+  - What happens at the last tick of a block waits for the next block or mark, as more of that tick may come. Before a gap or an end it comes alone.
+    So one frame can give two news: `Receiver::take` returns them as `Taken`, which the compiler warns about when it is dropped.
+  - The changes a receiver gives are numbered without a hole, also where a source sends a tick again behind a gap after a new link.
+  - A bank whose start went, by the memory limit or a keep rule, begins with a gap and then the levels in force.
+  - A module that does not name `Takes::Signals` gets no bank: the request is refused before anything starts.
+  - `Attached::wanted` picks signals of a bank; the source sends only those, the others are not known. At most `WANTED_MAX` over all banks.
+  - A bank being written gives its open changes once they waited `delay_max`. `BankCursor` of the store reads it, sealed and open.
+  - `StoreSink` writes a bank by its time and keeps no list of its numbers; `StoreReader` gives the same batches in the process.
+  - A pipeline takes a bank in parts that tile time, each signal a `SignalRead` (`Takes::Signals`), and gives banks (`Gives::Signals`).
+    After a gap of an input every signal of its output banks is unknown until the pipeline says it again.
+  - Open: a recording that a reader module makes has no banks.
+  - Where: `eventfull_feed_api/src/{attach,frame}.rs`, `eventfull_feed/src/{levels,bank_place}.rs`, `eventfull_feed/src/writer/bank.rs`,
+    `eventfull_store/src/bank_cursor.rs`, `eventfull_feed_store/src/{banks,bank_sink}.rs`, `eventfull_pipeline/src/{signals,signals_out}.rs`.
+  - Tested: `eventfull_feed/tests/it/bank.rs`, `eventfull_feed_store/tests/it/bank.rs`: random banks over links that break, against a naive model;
+    `eventfull_pipeline_trial/tests/it/logic.rs`: a decoder in a program gives the steps that a read in the process gives.
 
 ## Datasets (`DATA`)
 

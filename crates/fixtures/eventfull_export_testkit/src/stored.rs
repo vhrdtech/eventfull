@@ -184,6 +184,7 @@ impl Take {
             run: writer.id(),
             id: track_def_id(def),
             first_item: ItemNum::ZERO,
+            known_to: None,
         };
         writer.close(CloseAs::Closed).expect("the run closes");
         let numbers: usize = run.iter().map(|(_, values)| values.len()).sum();

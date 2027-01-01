@@ -7,6 +7,7 @@ use eventfull_feed::{EventItems, FeedSample, SampleValues};
 use eventfull_feed_api::GapCause;
 use eventfull_look::{FLAG_ERROR, FLAG_WARNING, Severity, Shower, find_stored};
 use eventfull_pipeline_api::{GivesOwned, Lost, OutputPortOwned, PlanOwned, TRACKS_OUT_MAX};
+use eventfull_signal::Levels;
 use eventfull_time::Tick;
 use shrink_wrap::UNib32;
 use ww_self::TypeOwned;
@@ -17,6 +18,7 @@ use ww_tape::{
 
 use crate::control::Control;
 use crate::plan::{definition, events};
+use crate::signals_out::{BankOut, BankPiece, shape_of};
 use crate::{Error, Info, Item, Port, Result, When, failed};
 
 /// The most bytes one batch puts out. More ends the work.
@@ -139,6 +141,8 @@ pub(crate) struct OutputTrack {
     grid: Option<SeriesGrid>,
     /// The grid of its last sample
     last_grid: Option<SeriesGrid>,
+    /// Of a bank of digital signals
+    bank: Option<BankOut>,
 }
 
 /// A part of what a track is to be written.
@@ -147,6 +151,7 @@ pub(crate) enum Piece {
     Events(EventItems),
     Grid(SeriesGrid),
     Samples(SampleValues),
+    Bank(BankPiece),
     /// Items that the source lost here
     Lost(GapCause, u64),
 }
@@ -274,6 +279,65 @@ impl Outputs {
         }
     }
 
+    /// The level of signal `signal` of a bank is `level` from `at` on. Before the first change, and after a gap of an input,
+    /// nobody knows it. The level that it has already is no change. Of an output that is off the level is kept, not told.
+    ///
+    /// # Errors
+    ///
+    /// The changes of a signal come in order, those of a [source](crate::Source) in order over all signals, and none before
+    /// the time the output was already complete up to: [hold](Self::hold) keeps that back. Also where the output is no bank,
+    /// has no such signal, or `level` is none of it, and after the job was told to stop.
+    pub fn change(&mut self, target: impl Target, signal: u32, at: Tick, level: Levels<'_>) -> Result<()> {
+        // a plane of each kind at most, and the tick
+        let words = level.value.len().saturating_mul(4).saturating_add(1);
+        self.signal(target, (signal, at), words, |bank| bank.change(signal, at, level))
+    }
+
+    /// Nobody knows the level of signal `signal` of a bank from `at` on, until the next [change](Self::change) of it.
+    ///
+    /// # Errors
+    ///
+    /// As [change](Self::change).
+    pub fn lose(&mut self, target: impl Target, signal: u32, at: Tick, cause: eventfull_signal::GapCause) -> Result<()> {
+        self.signal(target, (signal, at), 2, |bank| bank.lose(signal, at, cause))
+    }
+
+    /// Puts something that a signal does at a tick, `words` long, into a bank.
+    fn signal(
+        &mut self,
+        target: impl Target,
+        (signal, at): (u32, Tick),
+        words: usize,
+        put: impl FnOnce(&mut BankOut) -> Result<bool>,
+    ) -> Result<()> {
+        let index = self.target(target)?;
+        self.count(words.saturating_mul(size_of::<u64>()))?;
+        let (out_of_order, is_source) = (self.out_of_order, self.is_source);
+        let track = self.track_mut(index)?;
+        if track.hold.is_some_and(|hold| at >= hold) {
+            track.hold = None;
+        }
+        let Some(bank) = &mut track.bank else {
+            return Err(failed("The module is faulty: it puts digital signals into an output of another kind."));
+        };
+        let earliest = track.until.max(bank.last((!is_source).then_some(signal)));
+        if let Some(earliest) = earliest.filter(|earliest| at < *earliest) {
+            if out_of_order {
+                track.late.0 = track.late.0.saturating_add(1);
+                return Ok(());
+            }
+            return Err(failed(format!(
+                "The module is faulty: signal {signal} of `{}` changes at tick {}, after it was complete up to {}. \
+                 `Outputs::hold` says that a change is still to come.",
+                track.def.label, at.0, earliest.0
+            )));
+        }
+        if put(bank)? {
+            track.last_start = track.last_start.max(Some(at));
+        }
+        Ok(())
+    }
+
     /// Makes a further track of `output`, told apart by `name` = `value`: `address` = `0x68`. The same again gives the
     /// same track. The output was planned with [Planning::opens](crate::Planning::opens).
     ///
@@ -341,6 +405,12 @@ impl Outputs {
             None => (GapCause::SourceLostUncounted, 1),
         };
         let track = self.track_mut(index)?;
+        if track.bank.is_some() {
+            let until = track.passed();
+            track.break_bank(until, cause);
+            self.count_lost(items, count);
+            return Ok(());
+        }
         let taken = track.lost.checked_add(count);
         let next = taken.and_then(|taken| taken.checked_add(track.next_item)).filter(|next| *next < u64::MAX);
         let (Some(taken), Some(_)) = (taken, next) else {
@@ -357,11 +427,16 @@ impl Outputs {
                 _ => track.pieces.push(Piece::Lost(cause, count)),
             }
         }
+        self.count_lost(items, count);
+        Ok(())
+    }
+
+    /// Counts what a source lost: `items` of it, or `count` times that nobody knows.
+    fn count_lost(&mut self, items: Option<u64>, count: u64) {
         let sum = if items.is_some() { &mut self.lost.0 } else { &mut self.lost.1 };
         *sum = sum.saturating_add(count);
         let (items, uncounted) = self.lost;
         self.control.tell(None, |status| status.lost = Lost { items, uncounted });
-        Ok(())
     }
 
     /// Says that nothing of this output follows that starts before `until`: a source says it also while nothing happens, so
@@ -418,6 +493,48 @@ impl Outputs {
         self.tracks.iter_mut().for_each(|track| track.grid = None);
     }
 
+    /// A gap of an input, or its end, at which an output on `clock` is complete up to `until`: nothing is known of a bank
+    /// after it until the pipeline says it again.
+    pub(crate) fn break_banks(&mut self, until: impl Fn(ClockNum) -> Option<Tick>, cause: GapCause) {
+        for index in 0..self.tracks.len() {
+            let is_on = self.is_wanted(index);
+            let Some(track) = self.tracks.get_mut(index).filter(|track| track.bank.is_some()) else {
+                continue;
+            };
+            let until = until(track.def.clock);
+            if is_on {
+                track.break_bank(until, cause);
+            } else {
+                track.pass_bank(until);
+            }
+        }
+    }
+
+    /// Takes from each bank what it does up to where it is complete: `until` says it of a track. At the `end` all of it.
+    pub(crate) fn take_banks(&mut self, until: impl Fn(&OutputTrack) -> Option<Tick>, end: bool) {
+        for index in 0..self.tracks.len() {
+            let is_on = self.is_wanted(index);
+            let Some(track) = self.tracks.get_mut(index).filter(|track| track.bank.is_some()) else {
+                continue;
+            };
+            let until = until(track);
+            if !is_on {
+                track.pass_bank(until);
+                continue;
+            }
+            let Some(bank) = &mut track.bank else { continue };
+            let taken = if end {
+                bank.take_all(until)
+            } else {
+                until.and_then(|until| bank.take(until))
+            };
+            if end {
+                track.until = track.until.max(taken.as_ref().map(|batch| batch.to));
+            }
+            track.pieces.extend(taken.map(|batch| Piece::Bank(BankPiece::Levels(batch))));
+        }
+    }
+
     /// Whether anything waits to be written, beside how far it is complete.
     pub(crate) fn has_news(&self) -> bool {
         self.tracks.iter().any(|track| !track.pieces.is_empty() || track.late.0 != track.late.1)
@@ -468,7 +585,7 @@ impl Outputs {
         let out_of_order = self.out_of_order;
         let track = self.track_mut(index)?;
         if track.item_type().is_none() {
-            return Err(failed("The module is faulty: it puts an item into an output of samples."));
+            return Err(failed("The module is faulty: it puts an item into an output of another kind."));
         }
         if track.hold.is_some_and(|hold| when.start >= hold) {
             track.hold = None;
@@ -510,7 +627,10 @@ impl Outputs {
 
 impl OutputTrack {
     fn new(output: Port, def: TrackDefOwned) -> Self {
+        // the plan was checked: what is a bank has signals that make one
+        let bank = shape_of(&def).ok().flatten().map(|shape| BankOut::new(def.number, shape));
         Self {
+            bank,
             output,
             def,
             defined: false,
@@ -524,6 +644,27 @@ impl OutputTrack {
             hold: None,
             grid: None,
             last_grid: None,
+        }
+    }
+
+    /// Takes all that its bank does up to `until`, and says that nothing is known after it.
+    fn break_bank(&mut self, until: Option<Tick>, cause: GapCause) {
+        let Some(bank) = &mut self.bank else { return };
+        for piece in bank.stop(until, cause).into_iter().flatten() {
+            if let BankPiece::Levels(batch) = &piece {
+                self.until = self.until.max(Some(batch.to));
+            }
+            self.pieces.push(Piece::Bank(piece));
+        }
+    }
+
+    /// Leaves out what its bank does up to `until`: the output is off.
+    fn pass_bank(&mut self, until: Option<Tick>) {
+        let Some((bank, until)) = self.bank.as_mut().zip(until) else {
+            return;
+        };
+        if bank.pass(until) {
+            self.pieces.push(Piece::Bank(BankPiece::Gap(GapCause::NotRecorded)));
         }
     }
 
@@ -568,9 +709,14 @@ impl OutputTrack {
         self.reached.max(self.last_start)
     }
 
+    /// `inputs`, or the earliest item that is still to come before that.
+    pub(crate) fn held(&self, inputs: Tick) -> Tick {
+        self.hold.map_or(inputs, |hold| hold.min(inputs))
+    }
+
     /// Up to where it is complete once the inputs are worked off up to `inputs`, where that is news.
     pub(crate) fn complete(&mut self, inputs: Tick) -> Option<Tick> {
-        let mut until = self.hold.map_or(inputs, |hold| hold.min(inputs));
+        let mut until = self.held(inputs);
         if let TrackKindOwned::Series(def) = &self.def.kind {
             // the next sample lies on the grid; nobody knows where a new grid begins
             let next = self.grid?.tick(def.period, ItemNum::new(self.next_item))?;

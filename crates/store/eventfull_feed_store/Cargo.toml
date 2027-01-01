@@ -16,6 +16,7 @@ eventfull_feed = { workspace = true }
 eventfull_feed_api = { workspace = true, features = ["std"] }
 eventfull_look = { workspace = true, features = ["std"] }
 eventfull_reader_api = { workspace = true, features = ["sink"] }
+eventfull_signal = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true, features = ["information", "std"] }

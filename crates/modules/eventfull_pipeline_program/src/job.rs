@@ -9,7 +9,7 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
 use eventfull_feed::{Broken, Carrier, CarrierHalf, FeedReader, FeedWriter, Receiver, WriteItems as _, halves};
-use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Input, Limits, Position};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, FeedErrorOwned, FrameOwned, Input, Limits, Position, WantedOwned};
 use eventfull_module::feed::{FeedModule, ModuleCarrier};
 use eventfull_pipeline::private::said;
 use eventfull_pipeline::{Control, Engine, Error, Job, Now, Opens, Step};
@@ -134,7 +134,7 @@ impl Work {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn begin(&self, request: &AttachOwned, carrier: ModuleCarrier) -> Result<Running, FeedErrorOwned> {
+    fn begin(&self, request: &AttachOwned, carrier: ModuleCarrier) -> Result<(Running, Vec<WantedOwned>), FeedErrorOwned> {
         let mut state = self.lock();
         let (job, way_out) = match std::mem::take(&mut *state) {
             State::Ready(job, way_out) => (*job, way_out),
@@ -143,6 +143,7 @@ impl Work {
                 return Err(FeedErrorOwned::UnknownRun);
             }
         };
+        let wanted = job.wanted().to_vec();
         let carrier = Counted::new(carrier);
         let progress = Arc::new(Progress::new(&carrier));
         let (near, far) = halves(carrier);
@@ -160,7 +161,7 @@ impl Work {
         *state = State::Begun(engine.control().clone(), Arc::clone(&progress));
         drop(state);
         self.changed.send_modify(|changes| *changes = changes.wrapping_add(1));
-        Ok(Running { engine, progress, started, inputs: request.inputs.clone() })
+        Ok((Running { engine, progress, started, inputs: request.inputs.clone() }, wanted))
     }
 }
 
@@ -182,7 +183,7 @@ impl FeedModule for JobFeed {
 impl JobFeed {
     /// Starts the thread of the job.
     fn start(&self, request: &AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
-        let running = self.0.begin(request, carrier)?;
+        let (running, wanted) = self.0.begin(request, carrier)?;
         let thread = thread::Builder::new().name("pipeline".to_owned());
         let spawned = thread.spawn(move || {
             if let Err(error) = running.run() {
@@ -190,7 +191,7 @@ impl JobFeed {
             }
         });
         spawned.map_err(|e| FeedErrorOwned::Refused(format!("no thread for the job: {e}")))?;
-        Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT })
+        Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT, wanted })
     }
 }
 
@@ -556,6 +557,7 @@ mod tests {
             track: TrackNum::new(11),
             run: RunId { record: [1; 16], nonce: 1 },
             next_item: ItemNum::new(item),
+            known_to: None,
         };
         StatusOwned {
             done: vec![done],

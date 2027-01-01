@@ -92,7 +92,7 @@ impl TakeLie {
         (Self::WorksForEver, "answers in a row gave nothing"),
         (Self::RowsInFeed, "was not due"),
         (Self::NoAttach, "refuses the feed"),
-        (Self::GoesOn, "goes on and was not attached"),
+        (Self::GoesOn, "named in the answer and was not attached"),
         (Self::BadBlock, "a bad block"),
         (Self::HalfBlock, "no frame came for too long"),
     ];
@@ -138,7 +138,12 @@ impl LyingTakes {
         }
         let mut answer = self.honest.attach(request, Box::new(Bent { inner: carrier, lie: self.lie, is_mute: false }))?;
         if self.lie == TakeLie::GoesOn {
-            answer.go_on = vec![Position { track: SOUND, run: request.output, next_item: ItemNum::new(3) }];
+            answer.go_on = vec![Position {
+                track: SOUND,
+                run: request.output,
+                next_item: ItemNum::new(3),
+                known_to: None,
+            }];
         }
         self.attached.store(true, Ordering::Relaxed);
         Ok(answer)

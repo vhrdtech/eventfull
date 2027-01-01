@@ -8,9 +8,9 @@ use std::fmt;
 use exact_units::Bytes;
 use ww_tape::TrackNum;
 
-use crate::attach::{AttachOwned, AttachedOwned};
+use crate::attach::{AttachOwned, AttachedOwned, WantedOwned};
 use crate::frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, Gap, GapCause, HowOwned};
-use crate::limits::{BLOCK_MIN, FRAME_MIN, Limits, REASON_MAX, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN};
+use crate::limits::{BLOCK_MIN, FRAME_MIN, Limits, REASON_MAX, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN, WANTED_MAX};
 
 /// What a message says that it may not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +43,13 @@ pub enum Bad {
     Twice(TrackNum),
     /// Item numbers go past the last number.
     ItemsOverflow(TrackNum),
+    /// The signals wanted of a bank do not ascend, or one is named twice.
+    SignalOrder {
+        /// The bank.
+        track: TrackNum,
+        /// The signal that is not above the one before it.
+        signal: u32,
+    },
 }
 
 /// A part of a message.
@@ -66,6 +73,8 @@ pub enum Part {
     Unpacked,
     /// The blocks and definitions that have begun and are not whole yet.
     Unfinished,
+    /// The signals wanted of banks.
+    Wanted,
 }
 
 impl fmt::Display for Part {
@@ -80,6 +89,7 @@ impl fmt::Display for Part {
             Self::Tracks => "tracks",
             Self::Unpacked => "unpacked columns",
             Self::Unfinished => "unfinished blocks and definitions",
+            Self::Wanted => "signals wanted",
         })
     }
 }
@@ -94,6 +104,7 @@ impl fmt::Display for Bad {
             Self::PastEnd(part) => write!(f, "{part}: bytes past its length"),
             Self::Twice(track) => write!(f, "track {} named twice", track.get()),
             Self::ItemsOverflow(track) => write!(f, "track {}: item numbers past the last one", track.get()),
+            Self::SignalOrder { track, signal } => write!(f, "track {}: signal {signal} wanted out of order or twice", track.get()),
         }
     }
 }
@@ -120,7 +131,7 @@ impl Limits {
 
 impl FrameOwned {
     /// Checks the frame by itself against the limits of the side it came to: its bytes, the length it says, the reason.
-    /// Nothing is copied.
+    /// Nothing is copied. Whether a gap has to count items depends on its track, so that is not checked here.
     pub fn check(&self, limits: &Limits) -> Result<(), Bad> {
         match self {
             Self::Define(DefinePartOwned { at, len, bytes }) => {
@@ -130,8 +141,8 @@ impl FrameOwned {
                 part(Part::Block, bytes.len(), (*at, *len), (limits.frame, limits.block))
             }
             Self::Gap(Gap { track, first_item, items, cause }) => {
-                if *items == 0 {
-                    return Err(Bad::Empty(Part::Gap));
+                if (*cause == GapCause::NotRecorded) && *items != 0 {
+                    return Err(Bad::TooLarge { part: Part::Gap, len: *items, at_most: 0 });
                 }
                 if matches!(cause, GapCause::Unknown(_)) {
                     return Err(Bad::Unknown(Part::Gap));
@@ -169,8 +180,25 @@ impl AttachedOwned {
     /// Checks the answer by itself: its limits, the number of its tracks, and each named once.
     pub fn check(&self) -> Result<(), Bad> {
         self.limits.check()?;
-        tracks(self.go_on.iter().map(|p| p.track))
+        tracks(self.go_on.iter().map(|p| p.track))?;
+        wanted(&self.wanted)
     }
+}
+
+/// The signals `wanted`: each track once, its signals ascending, at most [WANTED_MAX] in all.
+fn wanted(wanted: &[WantedOwned]) -> Result<(), Bad> {
+    tracks(wanted.iter().map(|w| w.track))?;
+    let all = wanted.iter().map(|w| w.signals.len()).fold(0, usize::saturating_add);
+    at_most(Part::Wanted, all, WANTED_MAX)?;
+    for WantedOwned { track, signals } in wanted {
+        if signals.is_empty() {
+            return Err(Bad::Empty(Part::Wanted));
+        }
+        if let Some((_, signal)) = signals.iter().zip(signals.iter().skip(1)).find(|(before, signal)| before >= signal) {
+            return Err(Bad::SignalOrder { track: *track, signal: *signal });
+        }
+    }
+    Ok(())
 }
 
 /// The tracks `numbers`, at most [TRACKS_MAX], each there once.

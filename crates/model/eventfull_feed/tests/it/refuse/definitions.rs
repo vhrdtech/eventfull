@@ -1,5 +1,6 @@
 //! Definitions that a feed does not carry, or not then.
 
+use crate::TakeOne as _;
 use std::error::Error;
 
 use eventfull_feed::{News, Place, Receiver, Wrong};
@@ -136,7 +137,7 @@ fn a_text_of_an_output_that_misleads_is_refused() {
     for (definition, text) in misleading() {
         let mut r = output(Limits::DEFAULT);
         if matches!(definition, DescribeOwned::Track(_)) {
-            r.take(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
+            r.take_one(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
         }
         let fault = refused(&mut r, define(record(&definition)));
         assert!(matches!(fault.why, Wrong::Content(_)), "{text}: {fault}");
@@ -181,13 +182,13 @@ fn at_the_limit(more: usize) -> Vec<(DescribeOwned, &'static str, usize)> {
 fn a_text_of_an_output_has_a_most_that_it_may_have() {
     let with_clock = |definition: &DescribeOwned, mut r: Receiver| -> Receiver {
         if matches!(definition, DescribeOwned::Track(_)) {
-            r.take(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
+            r.take_one(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
         }
         r
     };
     for (definition, text, at_most) in at_the_limit(0) {
         let mut r = with_clock(&definition, output(Limits::DEFAULT));
-        assert!(r.take(define(record(&definition))).expect(text).is_some(), "{text} of {at_most} bytes is taken");
+        assert!(r.take_one(define(record(&definition))).expect(text).is_some(), "{text} of {at_most} bytes is taken");
     }
     for (definition, text, at_most) in at_the_limit(1) {
         let fault = refused(&mut with_clock(&definition, output(Limits::DEFAULT)), define(record(&definition)));
@@ -199,16 +200,19 @@ fn a_text_of_an_output_has_a_most_that_it_may_have() {
     let label = "a".repeat(5000);
     let mut r = defined(Limits::DEFAULT, &[]);
     for definition in [labelled(&label), changed(|def| def.label = label.clone())] {
-        assert!(r.take(define(record(&definition))).expect("a recording may hold any text").is_some(), "it is taken");
+        assert!(
+            r.take_one(define(record(&definition))).expect("a recording may hold any text").is_some(),
+            "it is taken"
+        );
     }
 }
 
 #[test]
 fn a_text_of_an_output_in_any_script_is_taken() {
     let mut r = output(Limits::DEFAULT);
-    r.take(define(record(&labelled("часы 時計")))).expect("a clock");
+    r.take_one(define(record(&labelled("часы 時計")))).expect("a clock");
     let ohms = changed(|def| def.label = "Widerstand (kΩ)".into());
-    r.take(define(record(&ohms))).expect("a track");
+    r.take_one(define(record(&ohms))).expect("a track");
 }
 
 #[test]
@@ -216,7 +220,7 @@ fn a_text_of_an_input_is_taken_as_it_is() {
     let bad = "a\u{202e}b";
     let mut r = defined(Limits::DEFAULT, &[]);
     for definition in [labelled(bad), changed(|def| def.label = bad.into())] {
-        let news = r.take(define(record(&definition))).expect("a recording may hold any text");
+        let news = r.take_one(define(record(&definition))).expect("a recording may hold any text");
         assert_eq!(news, Some(News::Define(Box::new(definition))), "unchanged");
     }
 }
@@ -289,8 +293,8 @@ fn a_track_that_was_not_attached_is_refused() {
 fn an_output_defines_no_more_tracks_than_the_limit() {
     let mut r = output(Limits { tracks: Count::new(1), ..Limits::DEFAULT });
     let definitions = made().definitions;
-    r.take(define(record(&definitions[CLOCK_DEF]))).expect("the clock");
-    r.take(define(record(&definitions[EVENTS_DEF]))).expect("the first track");
+    r.take_one(define(record(&definitions[CLOCK_DEF]))).expect("the clock");
+    r.take_one(define(record(&definitions[EVENTS_DEF]))).expect("the first track");
     let fault = refused(&mut r, define(record(&definitions[IQ_DEF])));
     assert!(matches!(fault.why, Wrong::TooMuch { part: Part::Tracks, at_most: 1 }), "{fault}");
 }
@@ -309,9 +313,9 @@ fn all_definitions_together_stay_within_their_limit() {
     let clock = record(&made().definitions[CLOCK_DEF]);
     let len = u32::try_from(clock.len()).expect("small");
     let mut r = output(Limits { definitions: Fixed::new(2 * len), ..Limits::DEFAULT });
-    r.take(define(clock.clone())).expect("the first");
+    r.take_one(define(clock.clone())).expect("the first");
     // the same again takes no memory, but the time to read it
-    r.take(define(clock.clone())).expect("up to the limit");
+    r.take_one(define(clock.clone())).expect("up to the limit");
     let fault = refused(&mut r, define(clock));
     let too_much = matches!(fault.why, Wrong::TooMuch { part: Part::Definition, at_most } if at_most == u64::from(2 * len));
     assert!(too_much, "{fault}");
@@ -323,7 +327,7 @@ fn the_number_of_definitions_is_bounded() {
     let most = 16_384;
     let mut r = output(Limits::DEFAULT);
     for number in 1..=most {
-        r.take(define(record(&clock(number, ClockOrigin::Boot)))).expect("within the bound");
+        r.take_one(define(record(&clock(number, ClockOrigin::Boot)))).expect("within the bound");
     }
     let fault = refused(&mut r, define(record(&clock(most + 1, ClockOrigin::Boot))));
     assert!(matches!(fault.why, Wrong::TooMuch { part: Part::Definition, at_most: 16_384 }), "{fault}");
@@ -335,7 +339,7 @@ fn a_definition_in_parts_is_given_once() {
     let clock = &made().definitions[CLOCK_DEF];
     let mut news = Vec::new();
     for part in parts(&record(clock), 3) {
-        news.extend(r.take(part).expect("a part in its place"));
+        news.extend(r.take_one(part).expect("a part in its place"));
     }
     assert_eq!(news, [News::Define(Box::new(clock.clone()))], "the clock, once");
 }
@@ -344,7 +348,7 @@ fn a_definition_in_parts_is_given_once() {
 fn a_definition_inside_another_is_refused() {
     let definitions = made().definitions;
     let mut r = output(Limits::DEFAULT);
-    r.take(parts(&record(&definitions[CLOCK_DEF]), 3).remove(0)).expect("the first part");
+    r.take_one(parts(&record(&definitions[CLOCK_DEF]), 3).remove(0)).expect("the first part");
     let fault = refused(&mut r, define(record(&definitions[EVENTS_DEF])));
     assert!(matches!(fault.why, Wrong::OutOfPlace { what: Place::Byte, expected: 3, got: 0 }), "{fault}");
 }
@@ -352,7 +356,7 @@ fn a_definition_inside_another_is_refused() {
 #[test]
 fn a_feed_does_not_finish_inside_a_definition() {
     let mut r = output(Limits::DEFAULT);
-    r.take(parts(&record(&made().definitions[CLOCK_DEF]), 3).remove(0)).expect("the first part");
+    r.take_one(parts(&record(&made().definitions[CLOCK_DEF]), 3).remove(0)).expect("the first part");
     let fault = refused(&mut r, FrameOwned::Finish);
     assert!(matches!(fault.why, Wrong::Mismatch("the definition that had begun")), "{fault}");
 }
@@ -373,8 +377,8 @@ fn the_same_definition_again_is_no_news() {
     ];
     for (definition, otherwise) in other {
         let mut r = receiver(Limits::DEFAULT);
-        r.take(define(record(&definition))).expect("a good definition");
-        assert_eq!(r.take(define(record(&definition))).expect("the same again"), None, "nothing new");
+        r.take_one(define(record(&definition))).expect("a good definition");
+        assert_eq!(r.take_one(define(record(&definition))).expect("the same again"), None, "nothing new");
         let fault = refused(&mut r, define(record(&otherwise)));
         assert!(matches!(fault.why, Wrong::Redefined), "{otherwise:?}: {fault}");
     }
@@ -397,7 +401,7 @@ fn a_bundle_whose_bytes_do_not_have_its_hash_is_refused() {
     bad.extend([&[][..], &hash[..4], &[hash.as_slice(), &[0]].concat()].map(|hash| bundle(hash, &honest)));
     let sides: [fn() -> Receiver; 2] = [|| receiver(Limits::DEFAULT), || output(Limits::DEFAULT)];
     for side in sides {
-        let news = side().take(define(record(&good))).expect("an honest bundle");
+        let news = side().take_one(define(record(&good))).expect("an honest bundle");
         assert_eq!(news, Some(News::Define(Box::new(good.clone()))), "it is given");
         for bad in &bad {
             let mut r = side();
@@ -424,7 +428,7 @@ fn a_schema_whose_bytes_do_not_have_its_hash_is_refused() {
     };
     let sides: [fn() -> Receiver; 2] = [|| receiver(Limits::DEFAULT), || output(Limits::DEFAULT)];
     for side in sides {
-        let news = side().take(define(record(&schema(b"{}")))).expect("an honest schema");
+        let news = side().take_one(define(record(&schema(b"{}")))).expect("an honest schema");
         assert_eq!(news, Some(News::Define(Box::new(schema(b"{}")))), "it is given");
         let fault = refused(&mut side(), define(record(&schema(b"[]"))));
         assert!(matches!(&fault.why, Wrong::Definition(e) if matches!(**e, DescribeError::Schema)), "{fault}");
@@ -441,13 +445,13 @@ fn a_map_that_comes_again_replaces_the_one_before() {
     };
     let mut r = output(limits);
     for clock in [clock, other] {
-        r.take(define(clock)).expect("a clock");
+        r.take_one(define(clock)).expect("a clock");
     }
     for b0 in [10, 11, 10] {
         let map = link(b0);
-        let news = r.take(define(record(&map))).expect("the clocks run apart, and the maps count as one");
+        let news = r.take_one(define(record(&map))).expect("the clocks run apart, and the maps count as one");
         assert_eq!(news, Some(News::Define(Box::new(map.clone()))), "each is news");
-        assert_eq!(r.take(define(record(&map))).expect("the same again"), None, "nothing new");
+        assert_eq!(r.take_one(define(record(&map))).expect("the same again"), None, "nothing new");
         let held = r.definitions().get(&Slot::Map { from: ClockNum::new(2), to: ClockNum::new(1) });
         assert_eq!(held, Some(record(&map).as_slice()), "the last one is held");
     }
@@ -458,11 +462,11 @@ fn a_track_written_twice_is_held_as_one_written_once() {
     // held as it came, it would make every later definition walk all that the track needs
     let twice = changed(|def| def.defined_twice = true);
     let mut r = defined(Limits::DEFAULT, &made().definitions[..1]);
-    let news = r.take(define(record(&twice))).expect("a good definition");
+    let news = r.take_one(define(record(&twice))).expect("a good definition");
     assert_eq!(news, Some(News::Define(Box::new(twice.clone()))), "the news keeps the wish");
     let held = r.definitions().get(&Slot::Track { number: track(EVENTS) }).expect("the track is held");
     assert_eq!(held, record(&changed(|_| {})), "what is held does not");
-    assert_eq!(r.take(define(record(&twice))).expect("the same again"), None, "nothing new");
+    assert_eq!(r.take_one(define(record(&twice))).expect("the same again"), None, "nothing new");
     let fault = refused(&mut r, define(record(&changed(|_| {}))));
     assert!(matches!(fault.why, Wrong::Redefined), "without the wish it is another: {fault}");
 }
@@ -472,12 +476,12 @@ fn a_clock_of_an_epoch_comes_with_its_link() {
     let mut r = defined(Limits::DEFAULT, &made().definitions[..1]);
     let epoch = clock(2, ClockOrigin::Epoch);
     for definition in [epoch, link(1000)] {
-        let news = r.take(define(record(&definition))).expect("the clock, then its link");
+        let news = r.take_one(define(record(&definition))).expect("the clock, then its link");
         assert_eq!(news, Some(News::Define(Box::new(definition))), "each at once");
     }
     assert!(r.definitions().has_clock(ClockNum::new(2)), "the clock is held");
     let on_epoch = changed(|def| def.clock = ClockNum::new(2));
-    r.take(define(record(&on_epoch))).expect("a track on that clock");
+    r.take_one(define(record(&on_epoch))).expect("a track on that clock");
 }
 
 #[test]
@@ -487,18 +491,18 @@ fn a_clock_of_an_epoch_without_its_link_is_refused() {
     // another clock, a map that is no link, and a track
     for next in [clock(3, ClockOrigin::Boot), link(0), made().definitions.remove(EVENTS_DEF)] {
         let mut r = defined(Limits::DEFAULT, first);
-        r.take(epoch.clone()).expect("the clock");
+        r.take_one(epoch.clone()).expect("the clock");
         let fault = refused(&mut r, define(record(&next)));
         let unmapped = matches!(&fault.why, Wrong::Definition(e) if matches!(**e, DescribeError::EpochUnmapped { .. }));
         assert!(unmapped, "{next:?}: {fault}");
     }
     let mut r = defined(Limits::DEFAULT, first);
-    r.take(epoch.clone()).expect("the clock");
+    r.take_one(epoch.clone()).expect("the clock");
     let fault = refused(&mut r, define(record(&first[0])));
     assert!(matches!(fault.why, Wrong::Mismatch("the link of the clock before it")), "one that is held: {fault}");
     let mut r = output(Limits::DEFAULT);
-    r.take(define(record(&first[0]))).expect("the first clock");
-    r.take(epoch).expect("the clock");
+    r.take_one(define(record(&first[0]))).expect("the first clock");
+    r.take_one(epoch).expect("the clock");
     let fault = refused(&mut r, FrameOwned::Finish);
     assert!(matches!(fault.why, Wrong::Mismatch("the link of the clock before it")), "at the end: {fault}");
 }

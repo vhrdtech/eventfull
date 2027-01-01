@@ -31,6 +31,17 @@ fn right_messages_pass() {
 fn a_request_names_what_the_pipeline_takes() {
     let other = asked(|r| r.tracks[0].def.items = ww_tape::ItemsOwned::ShrinkWrap(ty("Frame")));
     assert_eq!(other, Err(Breach::Unfit(What::Track)), "items of another type");
+    let signals = ww_tape::bank::LevelsDefOwned {
+        signals: vec![],
+        scopes: vec![],
+        names: vec![],
+        value_names: vec![],
+        early: 0,
+    };
+    let bank = asked(|r| r.tracks[0].def.kind = ww_tape::TrackKindOwned::Levels(signals));
+    let refused = bank.expect_err("a module that does not know of banks does not name them, and gets none");
+    assert_eq!(refused, Breach::Unfit(What::Track), "before anything starts");
+    assert!(refused.to_string().contains("not of the kind they must be"), "{refused}");
     assert_eq!(asked(|r| r.tracks.clear()), Err(Breach::TooFew(What::Track)));
     assert_eq!(asked(|r| r.tracks[0].input = 1), Err(Breach::NoPlace(What::Track)));
     assert_eq!(asked(|r| r.on = vec![false]), Err(Breach::Unfit(What::Switch)), "an output that cannot be off");
@@ -63,6 +74,7 @@ fn a_status_speaks_of_the_tracks_that_went_in() {
         track: TrackNum::new(8),
         run: RunId { record: [1; 16], nonce: 1 },
         next_item: ItemNum::new(1),
+        known_to: None,
     };
     let status = StatusOwned { done: vec![done], ..StatusOwned::idle() };
     assert_eq!(status.check(&request()), Err(Breach::NoPlace(What::Position)));

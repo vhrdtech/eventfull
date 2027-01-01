@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed::{Alarm, Begin, FeedReader, Pump, PumpError, Receiver, Runs, SendError, Sender, Source, Supply, Timer, go_on};
-use eventfull_feed_api::{AttachOwned, AttachedOwned, HowOwned, Input, Limits, RunId};
+use eventfull_feed::{Alarm, Begin, FeedReader, Pump, PumpError, Receiver, Runs, SendError, Sender, Source, Supply, Timer, go_on, wanted};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, HowOwned, Input, Limits, Next, Position, RunId};
 use eventfull_module_host::TokioTimer;
 use eventfull_module_host::feed::HostCarrier;
 use eventfull_pipeline_api::{
@@ -15,6 +15,7 @@ use eventfull_pipeline_api::{
     TRACKS_OUT_MAX, What,
 };
 use eventfull_pipeline_client::PipelineProgram;
+use eventfull_time::Tick;
 use exact_units::Millis;
 use wire_weaver::CallContext;
 use wire_weaver::call::CallError;
@@ -69,12 +70,14 @@ struct Counted<S> {
     source: S,
     /// The item after the last one, or after the last gap
     next: BTreeMap<TrackNum, ItemNum>,
+    /// Of a bank of digital signals, up to where it is known
+    known_to: BTreeMap<TrackNum, Tick>,
 }
 
 impl<S> Counted<S> {
     fn new(source: S, inputs: &[Input]) -> Self {
         let next = inputs.iter().map(|input| (input.track, input.first_item)).collect();
-        Self { source, next }
+        Self { source, next, known_to: BTreeMap::new() }
     }
 
     fn reach(&mut self, track: TrackNum, item: ItemNum) {
@@ -82,10 +85,17 @@ impl<S> Counted<S> {
         *next = item.max(*next);
     }
 
+    fn is_known(&mut self, track: TrackNum, until: Tick) {
+        let known_to = self.known_to.entry(track).or_insert(until);
+        *known_to = until.max(*known_to);
+    }
+
     /// Whether `status` tells only of items that were supplied.
     fn check(&self, status: &StatusOwned) -> Result<(), Breach> {
         let was_there = |track, item| self.next.get(&track).is_some_and(|next| item <= *next);
-        let right = status.done.iter().all(|done| was_there(done.track, done.next_item));
+        let was_known = |track, until: Tick| self.known_to.get(&track).is_some_and(|known_to| until <= *known_to);
+        let right = |done: &Position| was_there(done.track, done.next_item) && done.known_to.is_none_or(|to| was_known(done.track, to));
+        let right = status.done.iter().all(right);
         if right { Ok(()) } else { Err(Breach::NoPlace(What::Position)) }
     }
 }
@@ -100,10 +110,16 @@ impl<S: Source> Source for Counted<S> {
     fn poll_next(&mut self, cx: &mut Context<'_>, now: Duration) -> Poll<Result<Option<Supply>, S::Error>> {
         let supplied = ready!(self.source.poll_next(cx, now))?;
         match &supplied {
-            Some(Supply::Block(block)) => self.reach(block.track, block.next_item),
+            Some(Supply::Block(block)) => {
+                self.reach(block.track, block.next_item);
+                if let Some(known_to) = block.known_to {
+                    self.is_known(block.track, known_to);
+                }
+            }
             Some(Supply::Gap(gap)) => self.reach(gap.track, gap.first_item.checked_add(gap.items).unwrap_or(gap.first_item)),
             Some(Supply::End(end)) => self.reach(end.track, end.items),
-            Some(Supply::Define(_) | Supply::Mark(_) | Supply::Late(_)) | None => {}
+            Some(Supply::Mark(mark)) => self.is_known(mark.track, mark.until),
+            Some(Supply::Define(_) | Supply::Late(_)) | None => {}
         }
         Poll::Ready(Ok(supplied))
     }
@@ -112,8 +128,8 @@ impl<S: Source> Source for Counted<S> {
         self.source.wake_at()
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.source.taken(track, next_item);
+    fn taken(&mut self, next: Next) {
+        self.source.taken(next);
     }
 }
 
@@ -219,6 +235,7 @@ fn begin_of(inputs: &[Input], answer: &AttachedOwned, delay_max: Duration) -> Re
         go_on: go_on(inputs, answer).map_err(|e| HostError::Program(Box::new(e)))?,
         limits: answer.limits,
         delay_max,
+        wanted: wanted(inputs, answer).map_err(|e| HostError::Program(Box::new(e)))?,
     })
 }
 
@@ -451,13 +468,18 @@ mod tests {
         fn wake_at(&self) -> Option<Duration> {
             None
         }
-        fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+        fn taken(&mut self, _: Next) {}
     }
 
     #[test]
     fn a_status_past_what_was_supplied_breaks_the_contract() {
         let done = |item| StatusOwned {
-            done: vec![Position { track: TRACK, run: RUN, next_item: ItemNum::new(item) }],
+            done: vec![Position {
+                track: TRACK,
+                run: RUN,
+                next_item: ItemNum::new(item),
+                known_to: None,
+            }],
             ..StatusOwned::idle()
         };
         let input = Input {
@@ -527,7 +549,7 @@ mod tests {
     fn both_sides_of_the_feed_get_the_delay_of_the_policy() {
         let output = RunId { record: [1; 16], nonce: 1 };
         let delay_max = Duration::from_micros(7_900);
-        let answer = AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT };
+        let answer = AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT, wanted: vec![] };
         assert_eq!(attach_of(Vec::new(), output, delay_max).delay_max, Millis::new(7), "the module waits no longer");
         assert_eq!(begin_of(&[], &answer, delay_max).expect("it begins").delay_max, delay_max);
     }

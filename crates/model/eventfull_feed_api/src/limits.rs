@@ -16,6 +16,9 @@ pub const OUTPUT_WINDOW: Bytes<u32> = Fixed::new(1 << 20);
 pub const DELAY_MAX: Millis<u32> = Fixed::new(20);
 /// The tracks of one direction, whatever [Limits::tracks] says: an attach names each, and it must fit one message.
 pub const TRACKS_MAX: usize = 4096;
+/// The signals that one answer names of all its banks together: 64 Ki take at most 320 KiB of its message. Who needs more of a
+/// bank takes it whole.
+pub const WANTED_MAX: usize = 64 << 10;
 /// The definitions of one attach: a clock, a map, a type and the track itself for each track.
 ///
 /// Without it many tiny ones

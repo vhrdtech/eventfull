@@ -101,6 +101,7 @@ impl Frames {
                 _ => Err(failed("the recording was stopped before its end")),
             },
             News::Events(_) => Err(bad_block("Events where samples were to come.")),
+            News::Levels(_) => Err(bad_block("Digital signals where samples were to come.")),
             News::Restart(_) | News::Mark(_) | News::Late(_) => Ok(None),
         }
     }

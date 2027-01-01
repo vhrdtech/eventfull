@@ -9,6 +9,7 @@ use ww_tape::{DescribeOwned, ItemNum, SampleShape, SeriesGrid, TrackNum};
 use crate::error::Wrong;
 use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
+use crate::levels::LevelsBatch;
 use crate::receiver::check;
 use crate::values::SampleValues;
 
@@ -24,6 +25,8 @@ pub enum News {
     Events(EventBatch),
     /// Samples of a series track.
     Samples(SampleBatch),
+    /// What a bank of digital signals does over a stretch of time.
+    Levels(LevelsBatch),
     /// Items that do not come.
     Gap(Gap),
     /// A track is complete up to a time.
@@ -35,11 +38,12 @@ pub enum News {
 }
 
 impl News {
-    /// How many items or samples it brings.
+    /// How many items, samples or changes it brings.
     pub fn items_len(&self) -> u64 {
         let count = match self {
             Self::Events(batch) => batch.items.len(),
             Self::Samples(batch) => batch.len(),
+            Self::Levels(batch) => batch.len(),
             _ => 0,
         };
         u64::try_from(count).unwrap_or(u64::MAX)
@@ -50,6 +54,7 @@ impl News {
         let more = match self {
             Self::Events(batch) => batch.items.size(),
             Self::Samples(batch) => batch.values.size(),
+            Self::Levels(batch) => batch.size(),
             Self::Define(definition) => match definition.as_ref() {
                 DescribeOwned::Bundle { bytes, .. } => bytes.len(),
                 _ => 0,
@@ -101,6 +106,7 @@ impl News {
             Self::Restart(track) => Some(*track),
             Self::Events(batch) => Some(batch.track),
             Self::Samples(batch) => Some(batch.track),
+            Self::Levels(batch) => Some(batch.track),
             Self::Gap(gap) => Some(gap.track),
             Self::Mark(mark) => Some(mark.track),
             Self::Late(late) => Some(late.track),

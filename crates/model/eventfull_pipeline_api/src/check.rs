@@ -128,7 +128,7 @@ impl InputPort<'_> {
             right = right
                 && match takes? {
                     Takes::Events(ty) => is_type(&ty),
-                    Takes::AnyEvents => true,
+                    Takes::AnyEvents | Takes::Signals => true,
                     Takes::Samples(samples) => samples.is_right()?,
                     Takes::Unknown(_) => false,
                 };
@@ -152,7 +152,7 @@ impl OutputPort<'_> {
     fn is_right(&self, all: &Pipelines<'_>) -> bool {
         let gives = match &self.gives {
             Gives::Events(ty) => is_type(ty) && all.defines(ty),
-            Gives::Samples => true,
+            Gives::Samples | Gives::Signals => true,
             Gives::Unknown(_) => false,
         };
         let shown = self.look.as_ref().is_none_or(|look| look.check().is_ok());

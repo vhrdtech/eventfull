@@ -102,12 +102,12 @@ impl Way {
         let (near, far) = self.link.connect();
         let go_on = if let Some(inputs) = &self.inputs {
             let positions = self.reader.resume_inputs(far, inputs);
-            positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect()
+            positions.iter().map(|p| Next { track: p.track, item: p.next_item, known_to: None }).collect()
         } else {
             self.reader.resume_output(far, RUN, &[])
         };
         let limits = Limits { block: Fixed::new(block), ..Limits::DEFAULT };
-        self.writer.resume(near, &Begin { go_on, limits, delay_max: Duration::ZERO })
+        self.writer.resume(near, &Begin { go_on, limits, delay_max: Duration::ZERO, wanted: vec![] })
     }
 
     fn start(&mut self, item: u64, tick: i64, scale: Magnitude) -> Result<(), WriteError> {

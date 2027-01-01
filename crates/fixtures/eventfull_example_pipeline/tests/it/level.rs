@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use eventfull_example_pipeline::{Above, LevelSettings, module};
-use eventfull_feed::{EventRef, FeedSample, Runs as _, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, LevelsBatch, Runs as _, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Late};
 use eventfull_pipeline::{Engine, Step};
 use eventfull_pipeline_testkit::{Tape, check_pipeline, job, output};
@@ -100,6 +100,10 @@ impl WriteItems for Marks {
     }
 
     fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, _: &[T], _: u32) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Infallible> {
         Ok(())
     }
 

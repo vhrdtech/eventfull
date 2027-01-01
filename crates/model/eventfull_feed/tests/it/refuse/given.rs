@@ -1,5 +1,6 @@
 //! What a feed may define over all its attaches.
 
+use crate::TakeOne as _;
 use std::error::Error;
 
 use eventfull_feed::{Fault, News, Receiver, Wrong};
@@ -32,7 +33,7 @@ fn map(segments: i64, ahead: i64) -> DescribeOwned {
 fn tell(r: &mut Receiver, definition: &DescribeOwned) -> Result<Option<News>, Fault> {
     let mut news = None;
     for part in parts(&record(definition), PART) {
-        news = r.take(part)?;
+        news = r.take_one(part)?;
     }
     Ok(news)
 }

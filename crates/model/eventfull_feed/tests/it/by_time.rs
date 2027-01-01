@@ -15,6 +15,7 @@ use eventfull_time::Tick;
 use exact_units::{Bytes, Fixed};
 use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, MapSegment, Ratio64, TrackDefOwned};
 
+use crate::bank::{BANK, definition_of_bank, toggles};
 use crate::made::{EVENTS, IQ, LOST, MadeSource, grid_of, made, track};
 
 /// More than any test holds.
@@ -68,6 +69,10 @@ fn said(news: &News) -> Vec<Said> {
             let ticks: Vec<i64> = (first..).take(b.len()).map(tick_of).collect();
             assert_eq!(ticks.first(), Some(&b.first_tick), "the tick of the first sample of a part");
             ticks.into_iter().map(|tick| Item(b.track.get(), tick)).collect()
+        }
+        News::Levels(b) => {
+            let ticks = b.runs.iter().flat_map(|run| run.changes.ticks());
+            ticks.map(|tick| Item(b.track.get(), *tick)).chain([Until(b.track.get(), b.to.0)]).collect()
         }
         News::Gap(g) => vec![Lost(g.track.get(), g.first_item.get())],
         News::Mark(m) => vec![Until(m.track.get(), m.until.0)],
@@ -248,6 +253,25 @@ fn of_what_is_held_at_the_limit_the_oldest_goes_first() {
     assert_eq!(by.out_of_order(), 100, "track 3 might have brought earlier ones");
 }
 
+#[test]
+fn a_batch_of_a_bank_is_taken_apart_where_another_track_has_items() {
+    let define_bank = News::Define(Box::new(definition_of_bank()));
+    let news = vec![
+        define(2, 1),
+        define_bank,
+        News::Levels(toggles(0, 40, 0, &[4, 12, 30])),
+        events(2, 0, &[5, 15, 35]),
+        end(2, 3),
+        end(BANK, 3),
+    ];
+    let all = after(&mut ordered(PLENTY, news), vec![]);
+    let items: Vec<Said> = all.iter().filter(|s| matches!(s, Item(..))).copied().collect();
+    let want = [Item(BANK, 4), Item(2, 5), Item(BANK, 12), Item(2, 15), Item(BANK, 30), Item(2, 35)];
+    assert_eq!(items, want);
+    let known: Vec<i64> = all.iter().filter_map(|s| if let Until(BANK, to) = s { Some(*to) } else { None }).collect();
+    assert!(known.is_sorted() && known.last() == Some(&40), "its time goes on with each part: {known:?}");
+}
+
 /// A map of clock 2 onto clock 1, whose ticks are 1000 more.
 fn map() -> News {
     let segment = MapSegment::new(0, None, 1000, Ratio64::ONE, 0).expect("a segment");
@@ -408,7 +432,7 @@ fn over_a_link(seed: u64, want: &[Said]) -> u32 {
         by_module: false,
     });
     let limits = Limits { frame: Fixed::new(900), ..Limits::DEFAULT };
-    let mut begin = Begin { go_on: vec![], limits, delay_max: Duration::ZERO };
+    let mut begin = Begin { go_on: vec![], limits, delay_max: Duration::ZERO, wanted: vec![] };
     let mut sender = Sender::new(MadeSource::new(1 + seed % 90));
     sender.begin(&begin).expect("the source begins");
     let (mut near, far) = link.connect();
@@ -446,7 +470,7 @@ fn over_a_link(seed: u64, want: &[Said]) -> u32 {
             let (a, b) = link.connect();
             near = a;
             let positions = by.reader_mut().resume_inputs(b, &inputs);
-            begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item }).collect();
+            begin.go_on = positions.iter().map(|p| Next { track: p.track, item: p.next_item, known_to: None }).collect();
             sender.begin(&begin).expect("the source begins again");
         } else if let Some(at) = link.next_arrival() {
             link.advance_to(at);

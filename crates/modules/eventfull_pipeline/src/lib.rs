@@ -7,6 +7,7 @@
 //!   result must not depend on where a batch ends.
 //! - A [Source] has no inputs: its items come from outside, once.
 //! - Times are ticks of the clock of the track they belong to.
+//! - A bank of digital signals comes as [Signals], each of them a [SignalRead](eventfull_signal::SignalRead).
 //! - What is missing in an input is told by [Pipeline::gap], in its place.
 //! - An output is complete up to where the inputs are, unless [Outputs::hold] says that an earlier item is still to come.
 #![forbid(unsafe_code)]
@@ -20,6 +21,8 @@ mod no_settings;
 mod outputs;
 mod pipeline;
 mod plan;
+mod signals;
+mod signals_out;
 mod source;
 mod tracks;
 mod windows;
@@ -31,6 +34,8 @@ pub use eventfull_look::{LookOwned as Look, Severity};
 pub use eventfull_module_api as module_api;
 pub use eventfull_module_kit::{Group, Item, ItemType, Refused, When, items};
 pub use eventfull_pipeline_api::{PipelineErrorOwned as Error, Spot};
+/// What reads a digital signal: the same in an app and in a module.
+pub use eventfull_signal as signal;
 pub use info::{Info, iq, samples_of};
 pub use input::{Cause, EVENTS_MAX, Event, Events, Gap, SAMPLES_MAX, Samples};
 pub use module::{Job, Make, Module};
@@ -38,6 +43,7 @@ pub use no_settings::NoSettings;
 pub use outputs::{OUTPUT_BYTES_MAX, OutTrack, Outputs, Target};
 pub use pipeline::{Pipeline, Work};
 pub use plan::Planning;
+pub use signals::{CHANGES_MAX, Signals};
 pub use source::{Going, Opened, Opens, STOP_WAIT, Source, SourceWork, Turn};
 pub use tracks::{Track, Tracks};
 pub use windows::{WINDOW_BYTES_MAX, WINDOW_MAX, Window, Windows};

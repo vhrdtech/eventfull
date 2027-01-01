@@ -11,6 +11,7 @@ mod shape;
 mod taken;
 mod tampered;
 mod untrusted;
+pub mod untrusted_bank;
 pub mod untrusted_feed;
 pub mod untrusted_store;
 mod work;

@@ -6,7 +6,7 @@ use std::fmt;
 use std::task::{Context, Poll};
 
 use eventfull_core::{FeedStretchOwned, ItemRef, LeftOut, RunId, TRACK_ORIGIN_ROWS_MAX, TrackId};
-use eventfull_feed::{EventRef, FeedSample, FormError, TrackForm, TrackShape, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, FormError, LevelsBatch, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Input, Late};
 use eventfull_look::{LookError, RunLookOwned, is_run_look};
 use eventfull_store::describe::{clock_from_tape, segment_from_tape, track_def_id};
@@ -19,6 +19,7 @@ use ww_tape::{
     TypedItemOwned,
 };
 
+use crate::bank_sink::SinkBank;
 use crate::numbers::{
     FEED_DIMENSION, LEFT_OUT_MAX, SHIFTS_MAX, SOURCE_ROW, StoredItem, Stretches, add_left_out, kept_cause, list_def, source_row,
 };
@@ -85,6 +86,8 @@ pub struct StoreSink {
     /// The last map between two clocks, by their numbers in the run
     maps: BTreeMap<(u32, u32), HeldMap>,
     tracks: BTreeMap<TrackNum, SinkTrack>,
+    /// The banks of digital signals
+    banks: BTreeMap<TrackNum, SinkBank>,
     /// Bundles and tracks taken, to know one that comes again
     defined: Vec<DescribeOwned>,
     /// Why the first track that did not finish did not
@@ -620,6 +623,7 @@ impl StoreSink {
             clocks: BTreeMap::new(),
             maps: BTreeMap::new(),
             tracks: BTreeMap::new(),
+            banks: BTreeMap::new(),
             defined: Vec::new(),
             failed: None,
             by_module: false,
@@ -663,12 +667,13 @@ impl StoreSink {
     }
 
     /// How many items came too late for `track` where the feed comes from: this run lacks them. None before the track
-    /// is defined.
+    /// is defined. A bank of digital signals has none.
     pub fn late_items(&self, track: TrackNum) -> Option<u64> {
-        self.tracks.get(&track).map(|t| t.late)
+        self.tracks.get(&track).map(|t| t.late).or_else(|| self.banks.contains_key(&track).then_some(0))
     }
 
-    /// What the run holds of the feed's `item` of `track`; None before the track is defined.
+    /// What the run holds of the feed's `item` of `track`; None before the track is defined, and for a bank of digital signals,
+    /// which goes on by its time.
     ///
     /// The sink knows every number of the feed, also where the run no longer holds the item or the list of numbers.
     pub fn stored_item(&self, track: TrackNum, item: ItemNum) -> Option<StoredItem> {
@@ -687,7 +692,12 @@ impl StoreSink {
             // the run is closed all the same
             settled = settled.and(t.settle(&self.writer, &self.origin));
         }
+        for bank in self.banks.values_mut().filter(|b| !b.is_ended()) {
+            halfway = Some("the feed ended before its tracks did");
+            settled = settled.and(bank.end().map_err(SinkError::Store));
+        }
         self.tracks.clear();
+        self.banks.clear();
         let stopped = match end {
             FeedEnd::Finished => None,
             FeedEnd::Stopped { why } => Some(why),
@@ -795,7 +805,7 @@ impl StoreSink {
     }
 
     fn define_track(&mut self, definition: &DescribeOwned, def: &TrackDefOwned) -> Result<(), SinkError> {
-        if self.tracks.contains_key(&def.number) {
+        if self.tracks.contains_key(&def.number) || self.banks.contains_key(&def.number) {
             return Err(SinkError::Track { track: def.number, why: TrackRefused::Twice });
         }
         // a list of numbers is of one run: this one makes its own
@@ -815,6 +825,9 @@ impl StoreSink {
             };
             return Err(SinkError::Track { track: def.number, why });
         }
+        if self.banks.values().any(|bank| bank.id() == id) {
+            return Err(SinkError::Track { track: def.number, why: TrackRefused::Twice });
+        }
         // before anything of it is written: a list beside a track of the app would say wrong numbers
         if self.writer.live().described()?.track_by_id(id).is_some() {
             return Err(SinkError::Track { track: def.number, why: TrackRefused::Twice });
@@ -827,6 +840,13 @@ impl StoreSink {
         own.clock = ClockNum::new(self.clock(def.clock)?.0);
         // the run's
         own.owner = [0; 32];
+        if let TrackShape::Levels(shape) = form.shape {
+            own.number = TrackNum::new(self.writer.next_track_number()?);
+            let bank = SinkBank::add(&mut self.writer, &own, shape, first)?;
+            state_origin(&self.writer, id, &self.origin)?;
+            self.banks.insert(def.number, bank);
+            return Ok(());
+        }
         // The list and its source are there before the track: nobody sees the track and takes its numbers for its own.
         let list = list_def(&own, self.writer.id(), TrackNum::new(self.writer.next_track_number()?));
         let list_origin = [self.origin.as_slice(), &[source_row(source)]].concat();
@@ -844,6 +864,8 @@ impl StoreSink {
                 wanted: None,
                 period,
             })),
+            // taken above
+            TrackShape::Levels(_) => return Err(SinkError::Form(FormError::Kind(def.number))),
         };
         state_origin(&self.writer, id, &self.origin)?;
         let track = SinkTrack {
@@ -879,13 +901,18 @@ fn encoded(definition: &DescribeOwned) -> Result<u64, StoreError> {
 }
 
 /// Item `item` of `track` is refused.
-fn refused(track: TrackNum, item: ItemNum, why: ItemRefused) -> SinkError {
+pub(crate) fn refused(track: TrackNum, item: ItemNum, why: ItemRefused) -> SinkError {
     SinkError::Item { track, item, why }
 }
 
 /// Track `track`, unless it is not defined or has ended.
 fn going(tracks: &mut BTreeMap<TrackNum, SinkTrack>, track: TrackNum) -> Result<&mut SinkTrack, SinkError> {
     tracks.get_mut(&track).filter(|t| t.items.is_some()).ok_or(SinkError::NoTrack(track))
+}
+
+/// Bank `track`, unless it is not defined or has ended.
+fn bank_going(banks: &mut BTreeMap<TrackNum, SinkBank>, track: TrackNum) -> Result<&mut SinkBank, SinkError> {
+    banks.get_mut(&track).filter(|b| !b.is_ended()).ok_or(SinkError::NoTrack(track))
 }
 
 impl WriteItems for StoreSink {
@@ -924,12 +951,16 @@ impl WriteItems for StoreSink {
     fn restart(&mut self, track: TrackNum) -> Result<(), SinkError> {
         match self.tracks.get(&track) {
             Some(t) => Err(SinkError::Track { track, why: TrackRefused::Restarted { of: t.source } }),
+            None if self.banks.contains_key(&track) => Err(SinkError::Track { track, why: TrackRefused::Twice }),
             None => Ok(()),
         }
     }
 
     /// The numbers of the feed go on: [stored_item](StoreSink::stored_item) says which items of the run they are.
     fn begin_track(&mut self, track: TrackNum, first_item: ItemNum) -> Result<ItemNum, SinkError> {
+        if self.banks.contains_key(&track) {
+            return Ok(bank_going(&mut self.banks, track)?.begin(first_item));
+        }
         let t = going(&mut self.tracks, track)?;
         let begun = t.numbers.stored() > ItemNum::ZERO || t.listed.is_some() || !t.left_out.is_empty();
         if !begun && first_item != t.numbers.feed() {
@@ -1020,7 +1051,23 @@ impl WriteItems for StoreSink {
         Ok(())
     }
 
+    /// A bank is written by its time: the run's own bank numbers its changes.
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), SinkError> {
+        let bank = bank_going(&mut self.banks, batch.track)?;
+        // the levels at a break are written anew
+        let bytes = if bank.breaks(batch) {
+            bytes_of(batch.size(), 1).saturating_add(STRETCH_BYTES)
+        } else {
+            bytes_of(batch.changes_size(), 1)
+        };
+        self.brought.take(bytes.saturating_add(ITEM_BYTES))?;
+        bank.push(batch)
+    }
+
     fn gap(&mut self, gap: Gap) -> Result<(), SinkError> {
+        if self.banks.contains_key(&gap.track) {
+            return bank_going(&mut self.banks, gap.track)?.gap(&gap);
+        }
         let t = going(&mut self.tracks, gap.track)?;
         let refused = |why| refused(gap.track, gap.first_item, why);
         if gap.items == 0 || gap.first_item != t.numbers.feed() || !t.numbers.has_room(gap.items) {
@@ -1051,6 +1098,9 @@ impl WriteItems for StoreSink {
     }
 
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), SinkError> {
+        if self.banks.contains_key(&track) {
+            return Ok(bank_going(&mut self.banks, track)?.mark(until)?);
+        }
         let t = going(&mut self.tracks, track)?;
         t.mark = t.mark.max(Some(until));
         t.cover(&self.writer);
@@ -1064,9 +1114,16 @@ impl WriteItems for StoreSink {
     }
 
     fn end(&mut self, track: TrackNum, how: &HowOwned) -> Result<(), SinkError> {
-        let t = going(&mut self.tracks, track)?;
-        t.settle(&self.writer, &self.origin)?;
-        t.items = None;
+        let (label, tracks) = if self.banks.contains_key(&track) {
+            let bank = bank_going(&mut self.banks, track)?;
+            bank.end()?;
+            (bank.label(), vec![bank.id()])
+        } else {
+            let t = going(&mut self.tracks, track)?;
+            t.settle(&self.writer, &self.origin)?;
+            t.items = None;
+            (t.def.label.as_str(), vec![t.id, t.list.id()])
+        };
         let why = match how {
             HowOwned::Finished => None,
             HowOwned::Failed(why) => Some(why.as_str()),
@@ -1074,11 +1131,12 @@ impl WriteItems for StoreSink {
         };
         // the first is what the others follow from
         if self.failed.is_none() {
-            self.failed = why.map(|why| format!("{}: {why}", t.def.label));
+            self.failed = why.map(|why| format!("{label}: {why}"));
         }
         // it holds the others back no more
-        self.writer.end_track(t.id);
-        self.writer.end_track(t.list.id());
+        for track in tracks {
+            self.writer.end_track(track);
+        }
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use eventfull_core::{Actor, CallOwned, ProjectState, RunId as StoredRun};
-use eventfull_feed::{EventRef, FeedSample, News, ReadItems, RunTrack, Runs, RunsError, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, LevelsBatch, News, ReadItems, RunTrack, Runs, RunsError, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Input, Late, Position, RunId};
 use eventfull_feed_store::{StoreReader, StoreRuns, StoreSource};
 use eventfull_module_host::{AllowList, Grants, ModuleFile, PersonsAct, Relay, Starter, read_module};
@@ -300,6 +300,10 @@ impl WriteItems for Sheet {
     }
 
     fn push_flagged<T: FeedSample>(&mut self, _track: TrackNum, _values: &[T], _flags: u32) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Self::Error> {
         Ok(())
     }
 

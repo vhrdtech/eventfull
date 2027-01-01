@@ -382,7 +382,7 @@ fn an_attach_that_nobody_waits_for_is_refused() {
     assert!(refused(&request(1)).contains("no recording waits for a feed"));
     let file = takes_file(&LEVELS, &made());
     let id = opened(&module, &file);
-    let position = eventfull_feed_api::Next { track: SOUND, item: ww_tape::ItemNum::new(3) };
+    let position = eventfull_feed_api::Next { track: SOUND, item: ww_tape::ItemNum::new(3), known_to: None };
     let goes_on = refused(&AttachOwned { go_on: vec![position], ..request(1) });
     assert!(goes_on.contains("Bad"), "{goes_on}");
     attach(&module, 8, |end| Box::new(end), &request(1)).unwrap();

@@ -80,7 +80,12 @@ impl Feed for HostileFeed {
         let Some(lie) = FeedLie::of(request.output) else {
             return Err(CallError::Api(FeedErrorOwned::UnknownRun));
         };
-        let position = |track, run, item| Position { track: TrackNum::new(track), run, next_item: ItemNum::new(item) };
+        let position = |track, run, item| Position {
+            track: TrackNum::new(track),
+            run,
+            next_item: ItemNum::new(item),
+            known_to: None,
+        };
         // where it goes on with each input, by its number, its run and its first item
         let inputs = |at: &dyn Fn(u32, RunId, u64) -> Position| {
             request.inputs.iter().map(|i| at(i.track.get(), i.run, i.first_item.get())).collect()
@@ -109,7 +114,7 @@ impl Feed for HostileFeed {
             came: watch::Sender::new(0),
         };
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
-        Ok(AttachedOwned { go_on, limits })
+        Ok(AttachedOwned { go_on, limits, wanted: vec![] })
     }
 
     async fn input(&self, _cx: &CallContext, mut items: ItemSource<FrameOwned>) -> Result<(), Error> {

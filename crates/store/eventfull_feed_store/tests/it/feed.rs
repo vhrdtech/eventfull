@@ -26,6 +26,7 @@ pub fn tracks(w: &Writing) -> Vec<StoreTrack> {
         run: w.run,
         id,
         first_item: ItemNum::ZERO,
+        known_to: None,
     };
     vec![track(7, w.events), track(3, w.iq)]
 }
@@ -46,7 +47,7 @@ pub fn inputs(tracks: &[StoreTrack]) -> Vec<Input> {
 
 /// Where a source goes on for a receiver of `inputs` at `positions`.
 pub fn next_of(inputs: &[Input], positions: Vec<Position>) -> Vec<Next> {
-    go_on(inputs, &AttachedOwned { go_on: positions, limits: Limits::DEFAULT }).expect("an answer to its attach")
+    go_on(inputs, &AttachedOwned { go_on: positions, limits: Limits::DEFAULT, wanted: vec![] }).expect("an answer to its attach")
 }
 
 /// A feed from one store into another over a link made by a seed.
@@ -72,7 +73,7 @@ impl Feed {
             ..Limits::DEFAULT
         };
         let inputs = inputs(&tracks);
-        let begin_at = Begin { go_on: vec![], limits, delay_max: DELAY_MAX };
+        let begin_at = Begin { go_on: vec![], limits, delay_max: DELAY_MAX, wanted: vec![] };
         let (near, far) = link.connect();
         let mut receiver = Receiver::new(limits);
         receiver.begin_inputs(&inputs);
@@ -170,7 +171,12 @@ fn next(source: &mut StoreSource, now: Duration) -> Poll<Option<Supply>> {
 }
 
 fn begin_at(go_on: Vec<Next>) -> Begin {
-    Begin { go_on, limits: Limits::DEFAULT, delay_max: DELAY_MAX }
+    Begin {
+        go_on,
+        limits: Limits::DEFAULT,
+        delay_max: DELAY_MAX,
+        wanted: vec![],
+    }
 }
 
 #[test]
@@ -225,7 +231,7 @@ fn an_item_not_there_yet_is_refused() {
     let mut writing = Writing::begin(&store);
     writing.step();
     let mut source = StoreSource::new(Arc::clone(&store), tracks(&writing), Pressure::Everything);
-    let ahead = Next { track: TrackNum::new(3), item: ItemNum::new(41) };
+    let ahead = Next { track: TrackNum::new(3), item: ItemNum::new(41), known_to: None };
     let refused = source.begin(&begin_at(vec![ahead]));
     let there = ItemNum::ZERO..ItemNum::new(40);
     assert!(

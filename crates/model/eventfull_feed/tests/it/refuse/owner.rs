@@ -1,5 +1,6 @@
 //! Whose items a track may say it has.
 
+use crate::TakeOne as _;
 use std::error::Error;
 
 use eventfull_feed::{News, Receiver, Wrong};
@@ -28,7 +29,7 @@ fn tape(run: RunId) -> [u8; 32] {
 
 /// Defines the clock and then `definition`, which must be refused for its owner. The text of the cause.
 fn refused_for_owner(r: &mut Receiver, definition: &DescribeOwned) -> String {
-    r.take(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
+    r.take_one(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
     let fault = refused(r, define(record(definition)));
     assert!(matches!(fault.why, Wrong::Content(_)), "{fault}");
     assert_eq!(fault.track, Some(track(EVENTS)), "the track is named");
@@ -37,8 +38,8 @@ fn refused_for_owner(r: &mut Receiver, definition: &DescribeOwned) -> String {
 
 /// Defines the clock and then `definition`, which must be news.
 fn taken(r: &mut Receiver, definition: &DescribeOwned) {
-    r.take(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
-    let news = r.take(define(record(definition))).expect("a run that the attach names");
+    r.take_one(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
+    let news = r.take_one(define(record(definition))).expect("a run that the attach names");
     assert_eq!(news, Some(News::Define(Box::new(definition.clone()))), "it is given as it came");
 }
 
@@ -87,7 +88,7 @@ fn the_inputs_of_the_last_attach_count_after_a_resume() {
     refused_for_owner(&mut r, &definition);
     // nor does the track become one of another run
     r.begin_output(RUN, &GIVEN[1..]);
-    r.take(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
+    r.take_one(define(record(&made().definitions[CLOCK_DEF]))).expect("the clock");
     let fault = refused(&mut r, define(record(&owned_by(tape(GIVEN[1])))));
     assert!(matches!(fault.why, Wrong::Redefined), "{fault}");
     r.begin_output(RUN, &GIVEN);
@@ -106,7 +107,7 @@ fn an_owner_is_looked_at_also_in_a_definition_sent_again() {
     let mut r = output(&GIVEN);
     let definition = owned_by(tape(GIVEN[0]));
     taken(&mut r, &definition);
-    assert_eq!(r.take(define(record(&definition))).expect("the same again"), None, "no news");
+    assert_eq!(r.take_one(define(record(&definition))).expect("the same again"), None, "no news");
     let why = refused_for_owner(&mut r, &owned_by([1; 32]));
     assert!(why.starts_with("its owner 0101"), "for its owner, before it is compared: {why}");
 }

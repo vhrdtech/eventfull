@@ -54,6 +54,9 @@ impl Track {
         let record = DescribeOwned::Track(def.clone()).to_ww_bytes_owned();
         let record = record.map_err(|e| faulty(&format!("track {number} cannot be written: {e:?}")))?;
         let form = TrackForm::read(&record).map_err(|e| faulty(&e.to_string()))?;
+        if matches!(form.shape, TrackShape::Levels(_)) {
+            return Err(faulty(&format!("track {number} is a bank of digital signals, which no recording has yet")));
+        }
         let scale = match &def.kind {
             TrackKindOwned::Series(grid) => grid.scale,
             _ => ww_tape::Magnitude::ONE,
@@ -72,7 +75,7 @@ impl Track {
     pub fn lanes(&self) -> usize {
         match &self.form.shape {
             TrackShape::Series { shape, .. } => shape.lanes().and_then(|lanes| usize::try_from(lanes).ok()).unwrap_or(1),
-            TrackShape::Events { .. } => 1,
+            TrackShape::Events { .. } | TrackShape::Levels(_) => 1,
         }
     }
 
@@ -80,7 +83,7 @@ impl Track {
     fn tick(&self, item: ItemNum) -> Option<Tick> {
         match self.form.shape {
             TrackShape::Series { period, .. } => self.grid.tick(period, item).map(Tick),
-            TrackShape::Events { .. } => None,
+            TrackShape::Events { .. } | TrackShape::Levels(_) => None,
         }
     }
 

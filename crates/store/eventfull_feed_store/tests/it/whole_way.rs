@@ -167,7 +167,7 @@ impl Recording {
 
     /// The same of `run`, a copy of this one.
     fn tracks_of(&self, run: eventfull_core::RunId, first: u64) -> Vec<StoreTrack> {
-        let track = |(number, id)| StoreTrack { number, run, id, first_item: ItemNum::new(first) };
+        let track = |(number, id)| StoreTrack { number, run, id, first_item: ItemNum::new(first), known_to: None };
         [TRACK_EVENTS, TRACK_SAMPLES].into_iter().zip(self.ids).map(track).collect()
     }
 }
@@ -204,6 +204,7 @@ impl Came {
             News::Gap(g) => self.gaps.push((g.track, g.first_item.get(), g.items, g.cause)),
             News::End(e) => self.ends.push((e.track, e.items.get(), e.how)),
             News::Define(_) | News::Mark(_) | News::Late(_) => {}
+            News::Levels(batch) => panic!("no bank is sent: {batch:?}"),
             News::Restart(track) => panic!("track {track:?} has one run"),
         }
     }

@@ -168,6 +168,13 @@ fn difference(one: &Outcome, other: &Outcome) -> Option<String> {
         format!("track {label:?} is defined as {:?} and as {:?}", a.def, b.def)
     } else if let Some(at) = first_other(&a.items, &b.items) {
         format!("item {at} of track {label:?} is {:?} and {:?}", a.items.get(at), b.items.get(at))
+    } else if let Some(signal) = a.signals.keys().chain(b.signals.keys()).copied().find(|n| a.signals.get(n) != b.signals.get(n)) {
+        let levels = |of: &Held| of.signals.get(&signal).cloned().unwrap_or_default();
+        let (a, b) = (levels(a), levels(b));
+        let at = first_other(&a, &b).unwrap_or(0);
+        format!("signal {signal} of track {label:?} is {:?} and {:?}", a.get(at), b.get(at))
+    } else if a.known_to != b.known_to {
+        format!("track {label:?} is known up to {:?} and {:?}", a.known_to, b.known_to)
     } else if a.gaps != b.gaps {
         format!("track {label:?} says it lacks {:?} and {:?}", a.gaps, b.gaps)
     } else {
@@ -194,6 +201,14 @@ fn stray(part: &Outcome, whole: &Outcome) -> Option<String> {
             return Some(format!("track {label:?}"));
         };
         let item = first_stray(&track.items, &of.items).map(|item| format!("{item:?} of track {label:?}"));
+        let level = || {
+            let mut signals = track.signals.iter();
+            signals.find_map(|(signal, levels)| {
+                let stray = first_stray(levels, of.signals.get(signal).map_or(&[], Vec::as_slice))?;
+                Some(format!("{stray:?} of signal {signal} of track {label:?}"))
+            })
+        };
+        let item = item.or_else(level);
         item.or_else(|| first_stray(&track.samples, &of.samples).map(|sample| format!("{sample:?} of track {label:?}")))
     })
 }

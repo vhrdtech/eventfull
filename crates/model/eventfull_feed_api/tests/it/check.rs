@@ -1,6 +1,7 @@
 use eventfull_feed_api::{
     AttachOwned, AttachedOwned, BLOCK_MIN, Bad, BlockPartOwned, DefinePartOwned, EndOwned, FRAME_MIN, FeedErrorOwned, FrameOwned, Gap,
     GapCause, HowOwned, Input, Late, Limits, Mark, Next, Part, Position, REASON_MAX, RunId, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN,
+    WANTED_MAX, WantedOwned,
 };
 use eventfull_time::Tick;
 use exact_units::{Count, Fixed};
@@ -92,7 +93,7 @@ fn a_gap_and_an_end_are_checked() {
             cause: GapCause::FellBehind,
         })
     };
-    assert_eq!(over_the_wire(&gap(1, 0)), Err(Bad::Empty(Part::Gap)));
+    assert_eq!(over_the_wire(&gap(1, 0)), Ok(()), "of a bank: only the receiver knows the kind of the track");
     assert_eq!(over_the_wire(&gap(u64::MAX, 1)), Err(Bad::ItemsOverflow(track(1))));
     assert_eq!(over_the_wire(&gap(u64::MAX - 1, 1)), Ok(()), "up to the last number");
     let lost = |first: u64, cause| {
@@ -139,6 +140,45 @@ fn what_this_version_does_not_know_is_refused() {
     assert_eq!(FrameOwned::Unknown(99).check(&limits), Err(Bad::Unknown(Part::Frame)));
 }
 
+#[test]
+fn only_a_bank_was_not_recorded() {
+    let gap = |items| {
+        FrameOwned::Gap(Gap {
+            track: track(1),
+            first_item: ItemNum::ZERO,
+            items,
+            cause: GapCause::NotRecorded,
+        })
+    };
+    assert_eq!(over_the_wire(&gap(0)), Ok(()));
+    assert_eq!(over_the_wire(&gap(1)), Err(Bad::TooLarge { part: Part::Gap, len: 1, at_most: 0 }));
+}
+
+/// What the other side makes of an answer that wants `wanted`: a track, and signals of it.
+fn answered(wanted: Vec<(u32, Vec<u32>)>) -> Result<(), Bad> {
+    let wanted = wanted.into_iter().map(|(n, signals)| WantedOwned { track: track(n), signals });
+    let answer = AttachedOwned { go_on: vec![], limits: Limits::DEFAULT, wanted: wanted.collect() };
+    let bytes = answer.to_ww_bytes_owned().expect("encodes");
+    AttachedOwned::from_ww_bytes_owned(&bytes).expect("decodes").check()
+}
+
+#[test]
+fn the_signals_wanted_are_checked() {
+    assert_eq!(answered(vec![(2, vec![0, 3, 9]), (1, vec![7])]), Ok(()));
+    assert_eq!(answered(vec![(2, vec![1]), (2, vec![3])]), Err(Bad::Twice(track(2))));
+    assert_eq!(answered(vec![(2, vec![3, 3])]), Err(Bad::SignalOrder { track: track(2), signal: 3 }));
+    assert_eq!(answered(vec![(2, vec![3, 1])]), Err(Bad::SignalOrder { track: track(2), signal: 1 }));
+    assert_eq!(answered(vec![(2, vec![])]), Err(Bad::Empty(Part::Wanted)), "a bank of which nothing is wanted");
+    let most = u32::try_from(WANTED_MAX).expect("small");
+    assert_eq!(answered(vec![(1, (0..most).collect())]), Ok(()));
+    let too_many = Bad::TooLarge {
+        part: Part::Wanted,
+        len: u64::from(most) + 1,
+        at_most: u64::from(most),
+    };
+    assert_eq!(answered(vec![(1, (0..most).collect()), (2, vec![0])]), Err(too_many), "of all banks together");
+}
+
 fn attach(inputs: impl Iterator<Item = u32>, go_on: impl Iterator<Item = u32>) -> Result<(), Bad> {
     let request = AttachOwned {
         number: 1,
@@ -151,7 +191,7 @@ fn attach(inputs: impl Iterator<Item = u32>, go_on: impl Iterator<Item = u32>) -
             })
             .collect(),
         output: RUN,
-        go_on: go_on.map(|n| Next { track: track(n), item: ItemNum::new(4) }).collect(),
+        go_on: go_on.map(|n| Next { track: track(n), item: ItemNum::new(4), known_to: None }).collect(),
         limits: Limits::DEFAULT,
         delay_max: eventfull_feed_api::DELAY_MAX,
     };
@@ -169,8 +209,17 @@ fn an_attach_names_each_track_once() {
     let many = u32::try_from(TRACKS_MAX).expect("small") + 1;
     let too_many = Bad::TooLarge { part: Part::Tracks, len: 4097, at_most: 4096 };
     assert_eq!(attach(1..=many, none()), Err(too_many));
-    let at = |n| Position { track: track(n), run: RUN, next_item: ItemNum::ZERO };
-    let answer = AttachedOwned { go_on: vec![at(2), at(1), at(1)], limits: Limits::DEFAULT };
+    let at = |n| Position {
+        track: track(n),
+        run: RUN,
+        next_item: ItemNum::ZERO,
+        known_to: None,
+    };
+    let answer = AttachedOwned {
+        go_on: vec![at(2), at(1), at(1)],
+        limits: Limits::DEFAULT,
+        wanted: vec![],
+    };
     let bytes = answer.to_ww_bytes_owned().expect("encodes");
     let answer = AttachedOwned::from_ww_bytes_owned(&bytes).expect("decodes");
     assert_eq!(answer.check(), Err(Bad::Twice(track(1))));
@@ -203,7 +252,7 @@ fn an_attach_with_limits_too_small_for_a_block_is_refused() {
         (Limits { unpacked: Fixed::new(65_535), ..least }, below(Part::Unpacked, 65_536)),
     ] {
         assert_eq!(request(limits).check(), expected, "what is asked for");
-        assert_eq!(AttachedOwned { go_on: vec![], limits }.check(), expected, "what is answered");
+        assert_eq!(AttachedOwned { go_on: vec![], limits, wanted: vec![] }.check(), expected, "what is answered");
     }
 }
 

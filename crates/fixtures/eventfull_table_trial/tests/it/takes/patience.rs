@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eventfull_feed::{Broken, Carrier, EventRef, FeedSample, RunsError, Sleeping, Timer, WriteItems, queue};
+use eventfull_feed::{Broken, Carrier, EventRef, FeedSample, LevelsBatch, RunsError, Sleeping, Timer, WriteItems, queue};
 use eventfull_feed_api::{FrameOwned, Gap, HowOwned, Late, OUTPUT_WINDOW, RunId};
 use eventfull_reader_module::api::{FRAME_WAIT_MAX, RecordingOwned};
 use eventfull_table_host::{BeginError, FeedLink, JobEnd, Progress, RecordingSink, RunError};
@@ -112,6 +112,10 @@ impl WriteItems for Slow {
 
     fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), Self::Error> {
         self.list.push_flagged(track, values, flags)
+    }
+
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), Self::Error> {
+        self.list.push_levels(batch)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), Self::Error> {

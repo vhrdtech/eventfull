@@ -63,6 +63,12 @@ impl Info {
         self.input(name, label, vec![TakesOwned::Samples(samples)])
     }
 
+    /// With an input that takes one bank of digital signals. [Planning::only](crate::Planning::only) picks some of them.
+    #[must_use]
+    pub fn takes_signals(self, name: &str, label: &str) -> Self {
+        self.input(name, label, vec![TakesOwned::Signals])
+    }
+
     /// With an input that takes one track of any of `takes`.
     #[must_use]
     pub fn input(mut self, name: &str, label: &str, takes: Vec<TakesOwned>) -> Self {
@@ -125,6 +131,12 @@ impl Info {
     #[must_use]
     pub fn gives_samples(self, name: &str, label: &str) -> Self {
         self.output(name, label, GivesOwned::Samples, None)
+    }
+
+    /// With an output that is a bank of digital signals. [Planning::bank](crate::Planning::bank) says which.
+    #[must_use]
+    pub fn gives_signals(self, name: &str, label: &str) -> Self {
+        self.output(name, label, GivesOwned::Signals, None)
     }
 
     /// The settings groups `ids`, for a pipeline that is made while the app runs. One with a type has the group of its

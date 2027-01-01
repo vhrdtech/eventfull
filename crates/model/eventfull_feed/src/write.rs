@@ -7,6 +7,7 @@ use eventfull_time::Tick;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
 
 use crate::batch::{EventItems, SampleBatch};
+use crate::levels::LevelsBatch;
 use crate::values::{FeedSample, SampleValues, with_values};
 
 /// One item of an events track.
@@ -63,10 +64,14 @@ pub trait WriteItems {
     /// Writes whole samples of a series track, the channels interleaved, each with the flags `flags`, 0 for none.
     fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), Self::Error>;
 
-    /// Says that items are left out here.
+    /// Writes what a bank of digital signals does over a stretch of time. It starts where the bank is known up to, by the last
+    /// batch or mark, and later only behind a gap or at the beginning. Nothing in it happens at its end or after it.
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), Self::Error>;
+
+    /// Says that items are left out here. Of a bank it counts none, and its levels are unknown until the next batch.
     fn gap(&mut self, gap: Gap) -> Result<(), Self::Error>;
 
-    /// Says that every item of the track that starts before `until` has been written.
+    /// Says that every item of the track that starts before `until` has been written. The levels of a bank hold up to there.
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), Self::Error>;
 
     /// Says how many items came too late for the track by now. They are not written.

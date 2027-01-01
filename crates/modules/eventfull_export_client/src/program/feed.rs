@@ -72,7 +72,12 @@ impl ExportProgram {
         drop(opening);
         let mut sender = Sender::new(source);
         // an input is sent whole and once: a link that breaks ends the export
-        let begin = Begin { go_on: Vec::new(), limits: answer.limits, delay_max: DELAY };
+        let begin = Begin {
+            go_on: Vec::new(),
+            limits: answer.limits,
+            delay_max: DELAY,
+            wanted: eventfull_feed::wanted(&[input], &answer).map_err(|e| ExportError::Answer(told(&e)))?,
+        };
         sender.begin(&begin).map_err(unsent)?;
         send_all(sender, carrier).await
     }

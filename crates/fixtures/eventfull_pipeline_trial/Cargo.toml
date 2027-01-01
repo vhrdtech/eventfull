@@ -58,6 +58,7 @@ eventfull_feed_store = { workspace = true }
 eventfull_module_host = { workspace = true }
 eventfull_pipeline_client = { workspace = true }
 eventfull_pipeline_host = { workspace = true, features = ["program"] }
+eventfull_signal_store = { workspace = true }
 eventfull_store = { workspace = true }
 exact_units = { workspace = true, features = ["std", "dimensionless", "information"] }
 tempfile = { workspace = true }

@@ -3,6 +3,7 @@
 //! `module_feed_hostile` runs as a program of its own over its pipes. What a lie in frames may take of the memory is asserted
 //! in `feed_lies`, over the same lies.
 
+use crate::TakeOne as _;
 use std::future::poll_fn;
 use std::process::Stdio;
 use std::task::{Context, Poll};
@@ -157,7 +158,7 @@ async fn refusal_after(carrier: &mut HostCarrier, receiver: &mut Receiver) -> (u
         loop {
             match poll_fn(|cx| carrier.poll_receive(cx)).await {
                 Ok(frame) => {
-                    if let Err(fault) = receiver.take(frame) {
+                    if let Err(fault) = receiver.take_one(frame) {
                         return (taken, said(&fault));
                     }
                     taken += 1;
@@ -176,7 +177,7 @@ async fn gone_on(module: &mut Module, lie: FeedLie) -> (HostCarrier, Receiver) {
     let first_items = async {
         loop {
             let frame = poll_fn(|cx| carrier.poll_receive(cx)).await.expect("the link is there");
-            if let Some(News::Events(batch)) = receiver.take(frame).expect("an honest frame") {
+            if let Some(News::Events(batch)) = receiver.take_one(frame).expect("an honest frame") {
                 return batch.items.len();
             }
         }
@@ -185,7 +186,11 @@ async fn gone_on(module: &mut Module, lie: FeedLie) -> (HostCarrier, Receiver) {
     drop(carrier);
 
     let go_on = receiver.begin_output(lie.output(), &[]);
-    let next = Next { track: TrackNum::new(EVENTS), item: ItemNum::new(32) };
+    let next = Next {
+        track: TrackNum::new(EVENTS),
+        item: ItemNum::new(32),
+        known_to: None,
+    };
     assert!(go_on.contains(&next), "it goes on after the first block: {go_on:?}");
     let (_, carrier) = module.attach(lie, go_on).await.expect("the module takes the feed");
     (carrier, receiver)
@@ -337,7 +342,7 @@ async fn counts_of_other_attaches_are_dropped() {
     within(async {
         while !receiver.is_finished() {
             let frame = poll_fn(|cx| carrier.poll_receive(cx)).await.expect("the link is there");
-            receiver.take(frame).expect("an honest frame");
+            receiver.take_one(frame).expect("an honest frame");
         }
         poll_fn(|cx| {
             if let Poll::Ready(Err(broken)) = carrier.poll_ready(cx) {
@@ -423,7 +428,7 @@ async fn a_position_of_a_track_not_attached_is_refused() {
     let answer = module.answer(FeedLie::PositionNotAttached).await;
     let error = go_on(&[INPUT], &answer).expect_err("a track that was never attached");
     assert_eq!(error, AnswerError::NotAttached(TrackNum::new(9)));
-    assert_eq!(said(&error), "track 9: goes on and was not attached");
+    assert_eq!(said(&error), "track 9: named in the answer and was not attached");
     module.assert_serves().await;
 }
 
@@ -432,10 +437,15 @@ async fn a_position_past_what_was_sent_is_refused_by_the_writer() {
     let mut module = Module::start().await;
     let answer = module.answer(FeedLie::PositionPast).await;
     let go_on = go_on(&[INPUT], &answer).expect("only the source knows its last item");
-    let past = Next { track: INPUT.track, item: ItemNum::new(u64::MAX) };
+    let past = Next { track: INPUT.track, item: ItemNum::new(u64::MAX), known_to: None };
     assert_eq!(go_on, [past], "the lie is passed on");
     let mut writer = four_items(Nowhere, &answer.limits);
-    let begin = Begin { go_on, limits: answer.limits, delay_max: DELAY_MAX.into() };
+    let begin = Begin {
+        go_on,
+        limits: answer.limits,
+        delay_max: DELAY_MAX.into(),
+        wanted: vec![],
+    };
     let error = writer.resume(Nowhere, &begin).expect_err("an item that was never sent");
     assert!(matches!(error, WriteError::Ahead { .. }), "{error:?}");
     assert_eq!(said(&error), "track 1: item 18446744073709551615 was asked for and never sent");

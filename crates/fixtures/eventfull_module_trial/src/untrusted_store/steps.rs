@@ -41,7 +41,9 @@ pub enum Step {
     },
     /// Samples a tick apart, the first at `at` where their track allows it. They can go past the last tick.
     Samples { track: u8, at: TickAt, count: u8 },
-    /// Items that do not come.
+    /// Changes of a signal of a bank, a tick apart, the first at `at` where the bank is not known past it.
+    Levels { track: u8, at: TickAt, count: u8, lose: Loses },
+    /// Items that do not come. Of a bank, time of which nothing is known.
     Gap { track: u8, items: Many, cause: Cause },
     /// A track is complete up to a time.
     Mark { track: u8, until: TickAt },
@@ -110,6 +112,17 @@ pub enum Kind {
     Events,
     /// Samples, one a tick.
     Series,
+    /// A bank of two digital signals.
+    Bank,
+}
+
+/// What happens to the signal of a bank after its changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loses {
+    /// It keeps its level.
+    No,
+    /// It is not known any more.
+    Yes,
 }
 
 /// How large a map is.
@@ -225,7 +238,8 @@ impl TickAt {
 const WHOSE: [Whose; 4] = [Whose::Own, Whose::OtherOwn, Whose::Device1, Whose::Device2];
 const SAID: [Said; 3] = [Said::Same, Said::OtherLabel, Said::OtherRate];
 const OWNERS: [Owner; 5] = [Owner::None, Owner::Own, Owner::Input1, Owner::Input2, Owner::Stranger];
-const KINDS: [Kind; 2] = [Kind::Events, Kind::Series];
+const KINDS: [Kind; 3] = [Kind::Events, Kind::Series, Kind::Bank];
+const LOSES: [Loses; 2] = [Loses::No, Loses::Yes];
 const SEGMENTS: [Segments; 2] = [Segments::One, Segments::Many];
 const ENDS: [Ends; 3] = [Ends::AtStart, Ends::Soon, Ends::AtMax];
 const PAYLOADS: [Payload; 2] = [Payload::Byte, Payload::Large];
@@ -235,7 +249,7 @@ const RECORDINGS: [Recording; 2] = [Recording::One, Recording::Two];
 const MANY: [Many; 5] = [Many::One, Many::Five, Many::Half, Many::AllButFour, Many::All];
 
 /// How many kinds of step there are.
-const KINDS_OF_STEP: u8 = 15;
+const KINDS_OF_STEP: u8 = 16;
 
 /// The steps that `bytes` say: one byte for the kind, then one for each choice, two for a time. Past the end a byte is 0.
 #[must_use]
@@ -292,7 +306,13 @@ fn step(b: &mut Bytes<'_>) -> Step {
         11 => Step::Read,
         12 => Step::Break,
         13 => Step::Reopen,
-        _ => Step::Repeat { last: b.upto(LAST_MAX), times: b.byte() },
+        14 => Step::Repeat { last: b.upto(LAST_MAX), times: b.byte() },
+        _ => Step::Levels {
+            track: b.upto(NUMBERS_MAX),
+            at: b.tick(),
+            count: b.upto(COUNT_MAX),
+            lose: b.one_of(&LOSES),
+        },
     }
 }
 
@@ -317,6 +337,10 @@ pub fn encode(steps: &[Step]) -> Vec<u8> {
             Step::Samples { track, at, count } => {
                 let [at, tens] = tick_bytes(at);
                 out.extend([4, track - 1, at, tens, count - 1]);
+            }
+            Step::Levels { track, at, count, lose } => {
+                let [at, tens] = tick_bytes(at);
+                out.extend([15, track - 1, at, tens, count - 1, place(&LOSES, &lose)]);
             }
             Step::Gap { track, items, cause } => out.extend([5, track - 1, place(&MANY, &items), place(&CAUSES, &cause)]),
             Step::Mark { track, until } => {

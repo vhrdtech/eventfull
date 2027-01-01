@@ -138,7 +138,7 @@ impl InputPortOwned {
     pub fn takes_track(&self, def: &TrackDefOwned) -> bool {
         def.repeat == TrackRepeat::Stream
             && self.takes.iter().any(|takes| match (takes, &def.kind) {
-                (TakesOwned::AnyEvents, TrackKindOwned::Events(_)) => true,
+                (TakesOwned::AnyEvents, TrackKindOwned::Events(_)) | (TakesOwned::Signals, TrackKindOwned::Levels(_)) => true,
                 (TakesOwned::Events(ty), TrackKindOwned::Events(_)) => item_type(&def.items).is_some_and(|item| same_type(ty, item)),
                 (TakesOwned::Samples(samples), TrackKindOwned::Series(grid)) => {
                     grid.axes.is_empty() && samples.takes(&def.items, grid.channels.0)
@@ -258,6 +258,7 @@ impl PlannedOwned {
             (GivesOwned::Samples, TrackKindOwned::Series(grid)) => {
                 grid.axes.is_empty() && grid.media.is_none() && matches!(self.def.items, ItemsOwned::Numbers { .. })
             }
+            (GivesOwned::Signals, TrackKindOwned::Levels(_)) => matches!(self.def.items, ItemsOwned::RawBytes),
             _ => false,
         };
         // a pipeline without inputs brings a clock of its own

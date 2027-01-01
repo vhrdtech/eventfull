@@ -7,8 +7,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_feed_api::Limits;
+use eventfull_time::Tick;
 use exact_units::Fixed;
 use ww_tape::chunk::{chunk_len, write_chunk};
+use ww_tape::levels::{LEVELS_CHANGES_DEFAULT, LEVELS_CHANGES_MAX, LevelBuf, LevelsChunk, LevelsChunkBuilder, LevelsPushError};
 use ww_tape::payloads::EncodedPayloads;
 use ww_tape::times::{EncodedRelation, EncodedTimes};
 use ww_tape::{
@@ -20,6 +22,7 @@ use crate::batch::{EventItems, News};
 use crate::error::Wrong;
 use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
+use crate::levels::{LevelsBatch, LevelsParts, is_wanted, planes_of, tape_cause_of};
 use crate::receiver::check;
 use crate::sender::frame_max;
 use crate::source::SupplyBlock;
@@ -70,7 +73,8 @@ pub type Cut = Vec<CutPart>;
 pub enum CutPart {
     /// A block to send.
     Block(SupplyBlock),
-    /// Items of which each alone is larger than a block may be: a gap, and what follows it goes on.
+    /// Items of which each alone is larger than a block may be: a gap, and what follows it goes on. Of a bank what happens at
+    /// one tick, with all its levels: it names no items, as those of a bank's gap are not counted.
     TooLarge {
         /// Their track.
         track: TrackNum,
@@ -125,6 +129,8 @@ pub enum CutError {
     Samples(SampleError),
     /// The samples do not lie on their time grid.
     Grid(SeriesError),
+    /// The levels are none that the bank takes, or not in order.
+    Levels(LevelsPushError),
     /// The block does not write.
     Block(ChunkError),
     /// The chunk to send is damaged or is not of the track.
@@ -148,6 +154,7 @@ impl fmt::Display for CutError {
             Self::Payloads(_) => f.write_str("the payloads do not encode"),
             Self::Samples(_) => f.write_str("the samples do not encode"),
             Self::Grid(e) => write!(f, "the samples do not lie on their time grid: {e}"),
+            Self::Levels(_) => f.write_str("the levels do not fit their bank"),
             Self::Block(_) => f.write_str("the block does not write"),
             Self::Chunk(_) => f.write_str("the chunk does not read"),
         }
@@ -163,6 +170,7 @@ impl Error for CutError {
             Self::Times(e) => Some(e),
             Self::Payloads(e) => Some(e),
             Self::Samples(e) => Some(e),
+            Self::Levels(e) => Some(e),
             Self::Block(e) => Some(e),
             Self::Chunk(e) => Some(e),
         }
@@ -359,6 +367,131 @@ impl Cutter {
         }
     }
 
+    /// What a bank does in `batch`, of the signals `wanted`, which ascend: None takes all.
+    ///
+    /// A batch that is larger than a block goes in several, one after the other in time. What happens at one tick stays in
+    /// one block.
+    pub fn levels(&mut self, form: &TrackForm, batch: LevelsBatch, wanted: Option<&[u32]>) -> Result<Cut, CutError> {
+        let mut out = Cut::new();
+        let mut next = batch.first_item;
+        self.levels_into(form, batch, wanted, (&mut next, &mut out))?;
+        Ok(out)
+    }
+
+    /// Puts the blocks of `batch` behind `out`, the first change numbered `next`.
+    fn levels_into(
+        &mut self,
+        form: &TrackForm,
+        mut batch: LevelsBatch,
+        wanted: Option<&[u32]>,
+        (next, out): (&mut ItemNum, &mut Cut),
+    ) -> Result<(), CutError> {
+        batch.first_item = *next;
+        if let Some(block) = self.levels_block(form, &batch, wanted)? {
+            *next = block.next_item;
+            out.push(CutPart::Block(block));
+            return Ok(());
+        }
+        let (from, to) = (batch.from, batch.to);
+        let mut parts = LevelsParts::new(batch);
+        let cuts = parts.cuts();
+        // what happens at the end stays with what is before it
+        let inner = cuts.partition_point(|t| *t < to.0);
+        let Some(mid) = cuts.get(..inner).and_then(|cuts| cuts.get(cuts.len() / 2)) else {
+            too_large(out, form.number, *next..*next);
+            return Ok(());
+        };
+        let first = parts.part(from, Tick(*mid));
+        self.levels_into(form, first, wanted, (next, out))?;
+        let rest = parts.part(Tick(*mid), to);
+        self.levels_into(form, rest, wanted, (next, out))
+    }
+
+    /// The block of `batch`; None where it would be too large.
+    fn levels_block(&mut self, form: &TrackForm, batch: &LevelsBatch, wanted: Option<&[u32]>) -> Result<Option<SupplyBlock>, CutError> {
+        let TrackShape::Levels(shape) = &form.shape else {
+            return Err(CutError::Kind(form.number));
+        };
+        if batch.start.shape() != shape {
+            return Err(CutError::Kind(form.number));
+        }
+        if batch.len() > wide(LEVELS_CHANGES_DEFAULT) || batch.unpacked(wanted) > self.limits.unpacked_max {
+            return Ok(None);
+        }
+        let mut builder = LevelsChunkBuilder::new(Arc::clone(shape), batch.from.0, LEVELS_CHANGES_MAX);
+        let mut room = LevelBuf::default();
+        for (signal, _) in (0_u32..).zip(shape.signals()).filter(|(signal, _)| is_wanted(wanted, *signal)) {
+            if let Some(level) = batch.start.level(signal, &mut room) {
+                builder.set_start(signal, planes_of(level)).map_err(CutError::Levels)?;
+            }
+        }
+        for run in batch.runs.iter().filter(|run| is_wanted(wanted, run.signal)) {
+            let changes = run.changes.changes();
+            let levels = crate::levels::planes_of_changes(changes);
+            let gap = run.gap.map(|(from, cause)| (from.0, tape_cause_of(cause)));
+            let pushed = builder.push(run.signal, changes.ticks, levels).map(drop);
+            match pushed.and_then(|()| gap.map_or(Ok(()), |(from, cause)| builder.gap(run.signal, from, cause))) {
+                Ok(()) => {}
+                Err(LevelsPushError::Full) => return Ok(None),
+                Err(e) => return Err(CutError::Levels(e)),
+            }
+        }
+        let columns = builder.finish(batch.to.0).map_err(CutError::Levels)?;
+        let head = columns.head(form.id, form.number, batch.first_item);
+        let specs = columns.columns().map(|(spec, _)| spec);
+        if chunk_len(&head, &specs, 0) > self.limits.block_max {
+            return Ok(None);
+        }
+        let block = self.block(&head, &columns.columns())?;
+        Ok(Some(SupplyBlock { known_to: Some(batch.to), ..block }))
+    }
+
+    /// What a bank does in `chunk` from tick `from` on, of the signals `wanted`, its first change numbered `first_item`. The
+    /// chunk is of the track of `form`, whatever numbers it gives the track and its changes.
+    ///
+    /// It goes as it is but for the number of its track, where it starts at `from`, all of it is wanted, and it is no larger
+    /// than a block may be. `look` says how much of it is looked at before that.
+    pub fn levels_chunk(
+        &mut self,
+        form: &TrackForm,
+        (first_item, from): (ItemNum, Tick),
+        chunk: &[u8],
+        wanted: Option<&[u32]>,
+        look: Look,
+    ) -> Result<Cut, CutError> {
+        let TrackShape::Levels(shape) = &form.shape else {
+            return Err(CutError::Kind(form.number));
+        };
+        let whole = check::whole(chunk).map_err(CutError::Chunk)?;
+        let read = whole.chunk().ok_or(CutError::Chunk(Wrong::Mismatch("a chunk of levels")))?;
+        let head = read.head();
+        if head.track_id != form.id || from.0 < head.first_tick || from.0 > head.latest_end {
+            return Err(CutError::Chunk(Wrong::Mismatch("the time asked for")));
+        }
+        let limits = self.limits;
+        let decode = |unpacked_max| {
+            let within = Limits { unpacked: Fixed::new(unpacked_max), ..Limits::DEFAULT };
+            check::levels(&read, form, first_item, &within).map_err(CutError::Chunk)
+        };
+        if from.0 == head.first_tick && wanted.is_none() && chunk.len() <= limits.block_max {
+            let levels = LevelsChunk::read(read, shape).map_err(|e| CutError::Chunk(Wrong::Content(Box::new(e))))?;
+            if check::unpacked_levels(levels.directory(), form) <= limits.unpacked_max {
+                if look == Look::Items {
+                    decode(u32::MAX)?;
+                }
+                let next = first_item.checked_add(u64::from(head.count)).ok_or(CutError::ItemsOverflow(form.number))?;
+                let CutPart::Block(block) = as_it_is(form, first_item..next, chunk)? else {
+                    return Err(CutError::Kind(form.number));
+                };
+                return Ok(vec![CutPart::Block(SupplyBlock { known_to: Some(Tick(head.latest_end)), ..block })]);
+            }
+        }
+        // what a chunk unpacks to is bounded by the tape
+        let batch = decode(u32::MAX)?;
+        let batch = if from > batch.from { batch.after(from) } else { batch };
+        self.levels(form, LevelsBatch { first_item, ..batch }, wanted)
+    }
+
     /// [flagged](Self::flagged) samples of `values` with their `flags`, from sample `skip` on, which `at` is of.
     pub fn values(
         &mut self,
@@ -387,6 +520,7 @@ impl Cutter {
             track: head.track_number,
             first_item: head.first_item,
             next_item: next_item.ok_or(CutError::ItemsOverflow(head.track_number))?,
+            known_to: None,
             bytes: Arc::from(bytes),
         })
     }
@@ -400,6 +534,7 @@ fn as_it_is(form: &TrackForm, items: Range<ItemNum>, chunk: &[u8]) -> Result<Cut
         track: form.number,
         first_item: items.start,
         next_item: items.end,
+        known_to: None,
         bytes: Arc::from(bytes),
     }))
 }
@@ -574,7 +709,7 @@ mod tests {
             None
         }
 
-        fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+        fn taken(&mut self, _: eventfull_feed_api::Next) {}
     }
 
     /// Track 1 of instants, with two relations that never decrease and between them one that may.
@@ -648,6 +783,7 @@ mod tests {
             go_on: vec![],
             limits: Limits::DEFAULT,
             delay_max: Duration::ZERO,
+            wanted: vec![],
         };
         sender.begin(&begin).expect("the source begins");
         let mut receiver = Receiver::new(Limits::DEFAULT);
@@ -656,7 +792,8 @@ mod tests {
         let mut arrived = EventItems { relations: vec![vec![]; 3], ..EventItems::default() };
         let mut cx = Context::from_waker(Waker::noop());
         while let Poll::Ready(Ok(Some(frame))) = sender.poll_frame(&mut cx, Duration::ZERO) {
-            if let Some(News::Events(batch)) = receiver.take(frame).expect("a frame that a receiver takes") {
+            for news in receiver.take(frame).expect("a frame that a receiver takes") {
+                let News::Events(batch) = news else { continue };
                 arrived.starts.extend(batch.items.starts);
                 arrived.ends.extend(batch.items.ends);
                 arrived.flags.extend(batch.items.flags);

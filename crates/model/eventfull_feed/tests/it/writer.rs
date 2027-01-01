@@ -72,6 +72,7 @@ impl Got {
                     self.samples.push((number, tick, sample.to_vec()));
                 }
             }
+            News::Levels(b) => panic!("these tests have no bank: {b:?}"),
             News::Gap(g) => self.gaps.push((g.first_item.get(), g.items, g.cause)),
             News::Mark(m) => {
                 self.marks.insert(m.track.get(), m.until.0);
@@ -209,7 +210,7 @@ fn whole_run_over(seed: u64) -> u32 {
             let (a, b) = link.connect();
             let go_on = reader.resume_output(b, RUN, &[]);
             writer
-                .resume(a, &Begin { go_on, limits, delay_max: Duration::ZERO })
+                .resume(a, &Begin { go_on, limits, delay_max: Duration::ZERO, wanted: vec![] })
                 .expect("all that was not taken is kept");
         } else if let Some(at) = link.next_arrival() {
             link.advance_to(at);
@@ -328,8 +329,19 @@ impl Pair {
     }
 
     fn go_on(&mut self, near: MemoryEnd, items: &[(u32, u64)]) -> Result<(), WriteError> {
-        let go_on = items.iter().map(|(n, item)| Next { track: track(*n), item: ItemNum::new(*item) }).collect();
-        self.writer.resume(near, &Begin { go_on, limits: self.limits, delay_max: Duration::ZERO })
+        let go_on = items
+            .iter()
+            .map(|(n, item)| Next { track: track(*n), item: ItemNum::new(*item), known_to: None })
+            .collect();
+        self.writer.resume(
+            near,
+            &Begin {
+                go_on,
+                limits: self.limits,
+                delay_max: Duration::ZERO,
+                wanted: vec![],
+            },
+        )
     }
 }
 

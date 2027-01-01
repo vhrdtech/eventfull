@@ -40,7 +40,11 @@ pub struct DefinePart<'i> {
     pub bytes: RefVec<'i, u8>,
 }
 
-/// Bytes of a block: an events or a series chunk, as a tape holds it.
+/// Bytes of a block: an events, a series or a levels chunk, as a tape holds it.
+///
+/// A levels chunk holds the changes of a bank of digital signals, and the level of each signal where it starts. An item is
+/// one change of one signal, and a block may have none. It starts where the block before it or a [Mark] ended, and later
+/// only behind a [Gap]. The numbers of its own head are those of its run and say nothing here.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct BlockPart<'i> {
     /// The track.
@@ -57,13 +61,16 @@ pub struct BlockPart<'i> {
 }
 
 /// Items of a track that do not come. The next item is the one after them.
+///
+/// Of a bank of digital signals no changes are counted: the levels of all its signals are unknown from where the track is
+/// known up to, until the next block starts.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
 pub struct Gap {
     /// The track.
     pub track: TrackNum,
     /// The first of them.
     pub first_item: ItemNum,
-    /// How many, 1 and up.
+    /// How many, 1 and up; 0 for a bank.
     pub items: u64,
     /// Why.
     pub cause: GapCause,
@@ -86,11 +93,14 @@ pub enum GapCause {
     SourceLost,
     /// A live source lost items and does not know how many. Each item of the gap stands for one such loss, of any size.
     SourceLostUncounted,
+    /// Nothing was recorded then: the source paused. Only for a bank, whose levels are unknown meanwhile.
+    NotRecorded,
 }
 
 /// Every item of the track that starts before `until` has come or is named by a [Gap]. It never goes back.
 ///
-/// A track without events says so with it.
+/// A track without events says so with it. The signals of a bank keep their levels up to there; behind a [Gap] they stay
+/// unknown.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
 pub struct Mark {
     /// The track.
@@ -114,7 +124,7 @@ pub struct Late {
 pub struct End<'i> {
     /// The track.
     pub track: TrackNum,
-    /// The items it has had, so a receiver sees that none is missing.
+    /// The items it has had, so a receiver sees that none is missing. Of a bank, the changes that were sent.
     pub items: ItemNum,
     /// How it ended.
     pub how: How<'i>,

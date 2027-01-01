@@ -35,9 +35,9 @@ mod none;
 
 use ww_api::prelude::*;
 
-pub use attach::{Attach, Attached, Input, Next, Position, RunId, Taken};
+pub use attach::{Attach, Attached, Input, Next, Position, RunId, Taken, Wanted};
 #[cfg(feature = "std")]
-pub use attach::{AttachOwned, AttachedOwned};
+pub use attach::{AttachOwned, AttachedOwned, WantedOwned};
 pub use bundle::Bundle;
 #[cfg(feature = "std")]
 pub use bundle::BundleOwned;
@@ -51,7 +51,7 @@ pub use frame::{BlockPart, DefinePart, End, Frame, Gap, GapCause, How, Late, Mar
 pub use frame::{BlockPartOwned, DefinePartOwned, EndOwned, FrameOwned, HowOwned};
 pub use limits::{
     BLOCK_MIN, BUNDLES_BYTES_MAX, BUNDLES_MAX, DEFINITIONS_MAX, DELAY_MAX, FRAME_MIN, INPUT_CREDIT, Limits, OUTPUT_WINDOW, REASON_MAX,
-    REPLACED_MAPS_MAX, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN,
+    REPLACED_MAPS_MAX, TRACKS_MAX, UNFINISHED_MIN, UNPACKED_MIN, WANTED_MAX,
 };
 #[cfg(feature = "local")]
 pub use local::{Feed, FeedDyn};

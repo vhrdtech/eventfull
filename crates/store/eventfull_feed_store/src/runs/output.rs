@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use eventfull_feed::{EventItems, EventRef, FeedSample, WriteItems};
+use eventfull_feed::{EventItems, EventRef, FeedSample, LevelsBatch, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Late};
 use eventfull_time::Tick;
 use exact_units::Bytes;
@@ -144,6 +144,11 @@ impl WriteItems for StoreOutput {
     fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), OutputError> {
         let bytes = bytes_of(values.len(), size_of::<T>());
         Ok(self.ask(bytes.saturating_add(ITEM_BYTES))?.push_flagged(track, values, flags)?)
+    }
+
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), OutputError> {
+        let bytes = bytes_of(batch.changes_size(), 1);
+        Ok(self.ask(bytes.saturating_add(ITEM_BYTES))?.push_levels(batch)?)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), OutputError> {

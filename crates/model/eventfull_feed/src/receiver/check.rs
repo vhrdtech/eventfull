@@ -1,8 +1,11 @@
 //! A whole block into items, every rule of its track checked.
 
 use std::error::Error;
+use std::sync::Arc;
 
 use eventfull_feed_api::{Limits, Part};
+use eventfull_time::Tick;
+use ww_tape::levels::{Directory, LEVELS_CHANGES_MAX, LevelsChunk, StretchBuf, StretchEntry};
 use ww_tape::payloads::Payloads;
 use ww_tape::times::{EventTimes, RelationColumn, StoredRelations};
 use ww_tape::{
@@ -15,6 +18,7 @@ use crate::batch::{EventBatch, EventItems, News, SampleBatch};
 use crate::error::Wrong;
 use crate::flags::SampleFlags;
 use crate::form::{TrackForm, TrackShape};
+use crate::levels::{BankLevels, LevelsBatch, LevelsRun, cause_of, change_size, frame_size, levels_of};
 use crate::values::SampleValues;
 
 /// The items of a block, and the start of its last one.
@@ -49,6 +53,100 @@ pub(super) fn block(bytes: &[u8], form: &TrackForm, definitions: &Definitions, f
     }
     in_order(&head, form, follows)?;
     items(&chunk, form, limits)
+}
+
+/// What a bank does in block `bytes` of the track of `form`, whose first change is `first_item` in the feed.
+pub(super) fn levels_block(
+    bytes: &[u8],
+    form: &TrackForm,
+    definitions: &Definitions,
+    first_item: ItemNum,
+    limits: &Limits,
+) -> Result<LevelsBatch, Wrong> {
+    let block = whole(bytes)?;
+    let chunk = block.chunk().ok_or(Wrong::Mismatch("a chunk of levels"))?;
+    let head = chunk.head();
+    definitions.check_chunk_head(&head).map_err(contradiction)?;
+    if head.track_number != form.number {
+        return Err(Wrong::Mismatch("the track of its frame"));
+    }
+    levels(&chunk, form, first_item, limits)
+}
+
+/// What a bank does in `chunk`, of the track of `form`, whose first change is `first_item`. A stretch that is damaged is a gap of
+/// its signal.
+pub(crate) fn levels(chunk: &Chunk<'_>, form: &TrackForm, first_item: ItemNum, limits: &Limits) -> Result<LevelsBatch, Wrong> {
+    let TrackShape::Levels(shape) = &form.shape else {
+        return Err(Wrong::Mismatch("the kind of its track"));
+    };
+    let head = chunk.head();
+    if head.level != 0 || head.tile != TileCoords::NONE {
+        return Err(Wrong::Mismatch("a chunk of levels"));
+    }
+    if head.latest_end < head.first_tick {
+        return Err(Wrong::Order);
+    }
+    // the directory takes memory before it says what the stretches take
+    let directory = plain_len(chunk, ColumnKind::LEVEL_DIRECTORY)? / STRETCH_LEN_MIN * size_of::<StretchEntry>();
+    unpacked_within(frame_size(shape).saturating_add(directory), limits)?;
+    let read = LevelsChunk::read(*chunk, shape).map_err(content)?;
+    unpacked_within(unpacked_levels(read.directory(), form), limits)?;
+    let mut runs: Vec<LevelsRun> = Vec::new();
+    let mut stretch = StretchBuf::default();
+    for entry in read.directory().entries() {
+        let signal = shape.signal(entry.signal).ok_or(Wrong::Mismatch("a signal of its bank"))?;
+        let words = signal.width.words();
+        if runs.last().is_none_or(|run| run.signal != entry.signal || run.gap.is_some()) {
+            runs.push(LevelsRun::new(entry.signal, words));
+        }
+        let Some(run) = runs.last_mut() else { continue };
+        if entry.is_gap() {
+            run.gap = Some((Tick(entry.first), cause_of(entry.cause)));
+            continue;
+        }
+        match read.changes(entry, &mut stretch) {
+            Ok(()) => {}
+            Err(ww_tape::levels::LevelsReadError::Damaged(_)) => {
+                run.gap = Some((Tick(entry.first), eventfull_signal::GapCause::Damaged));
+                continue;
+            }
+            Err(e) => return Err(content(e)),
+        }
+        for (i, tick) in stretch.ticks().iter().enumerate() {
+            let level = stretch.levels().part(i, 1, words).ok_or(Wrong::Mismatch("a level for each change"))?;
+            run.changes.push(*tick, levels_of(level));
+        }
+    }
+    Ok(LevelsBatch {
+        track: form.number,
+        first_item,
+        from: Tick(head.first_tick),
+        to: Tick(head.latest_end),
+        start: BankLevels::of(Arc::clone(shape), Arc::new(read.frame().clone())),
+        runs,
+    })
+}
+
+/// The fewest bytes of a stretch in the directory of a levels chunk: six numbers.
+const STRETCH_LEN_MIN: usize = 6;
+
+/// The bytes of the column `kind` of `chunk` once unpacked.
+fn plain_len(chunk: &Chunk<'_>, kind: ColumnKind) -> Result<usize, Wrong> {
+    let column = chunk.find(kind, 0).ok_or(Wrong::Mismatch("the columns of a chunk of levels"))?;
+    match column.codec {
+        Codec::LZ4 => ww_tape::lz4::lz4_decoded_len(column.bytes).map_err(content),
+        _ => Ok(column.bytes.len()),
+    }
+}
+
+/// The bytes that the levels and the changes of `directory` take unpacked, of a bank of `form`.
+pub(crate) fn unpacked_levels(directory: &Directory, form: &TrackForm) -> usize {
+    let TrackShape::Levels(shape) = &form.shape else { return 0 };
+    let size = |e: &StretchEntry| {
+        let changes = usize::try_from(e.changes.min(LEVELS_CHANGES_MAX)).unwrap_or(usize::MAX);
+        shape.signal(e.signal).map_or(0, change_size).saturating_mul(changes)
+    };
+    directory.entries().iter().map(size).fold(frame_size(shape), usize::saturating_add)
 }
 
 /// What a head that the definitions refuse gets wrong: the definition itself is good.
@@ -114,6 +212,7 @@ pub(crate) fn items(chunk: &Chunk<'_>, form: &TrackForm, limits: &Limits) -> Res
             items: events(chunk, &form.shape)?,
         }),
         TrackShape::Series { shape, period } => News::Samples(samples(chunk, form, (*shape, *period))?),
+        TrackShape::Levels(_) => return Err(Wrong::Mismatch("the kind of its track")),
     };
     Ok(Items { news, next_item, last_tick: head.last_tick })
 }
@@ -136,6 +235,7 @@ pub(crate) fn unpacked(chunk: &Chunk<'_>, form: &TrackForm) -> Result<usize, Wro
             let number = usize::try_from(shape.element.container_bits().div_ceil(8)).map_err(content)?;
             Ok(numbers(*shape, count)?.saturating_mul(number))
         }
+        TrackShape::Levels(_) => Err(Wrong::Mismatch("the kind of its track")),
     }
 }
 

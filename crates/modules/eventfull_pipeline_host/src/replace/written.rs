@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use eventfull_feed::{EventItems, EventRef, FeedSample, RunTrack, Runs, RunsError, SampleBatch, WriteItems};
+use eventfull_feed::{EventItems, EventRef, FeedSample, LevelsBatch, RunTrack, Runs, RunsError, SampleBatch, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Input, Late, Position, RunId};
 use eventfull_time::Tick;
 use exact_units::Bytes;
@@ -157,6 +157,11 @@ impl<W: WriteItems> WriteItems for Counted<W> {
     fn push_flagged<T: FeedSample>(&mut self, track: TrackNum, values: &[T], flags: u32) -> Result<(), W::Error> {
         self.written.add(size_of_val(values));
         self.writer.push_flagged(track, values, flags)
+    }
+
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), W::Error> {
+        self.written.add(batch.changes_size());
+        self.writer.push_levels(batch)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), W::Error> {

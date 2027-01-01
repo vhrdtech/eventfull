@@ -42,7 +42,7 @@ impl Reads {
     pub fn with(store: &Arc<Store>, tracks: Vec<StoreTrack>, pressure: Pressure, limits: Limits) -> Self {
         let mut source = StoreSource::new(Arc::clone(store), tracks, pressure);
         let inputs = source.inputs().expect("what the other side attaches");
-        let begin = Begin { go_on: vec![], limits, delay_max: DELAY_MAX };
+        let begin = Begin { go_on: vec![], limits, delay_max: DELAY_MAX, wanted: vec![] };
         let mut receiver = Receiver::new(limits);
         receiver.begin_inputs(&inputs);
         let mut sender = Sender::new(source);
@@ -51,12 +51,14 @@ impl Reads {
     }
 
     /// What the next `frames` frames say, or as many as there are at `now`.
-    fn frames(&mut self, frames: usize, now: Duration) -> Vec<News> {
+    pub fn frames(&mut self, frames: usize, now: Duration) -> Vec<News> {
         let mut cx = Context::from_waker(Waker::noop());
         let mut news = Vec::new();
         for _ in 0..frames {
             match self.sender.poll_frame(&mut cx, now) {
-                Poll::Ready(Ok(Some(frame))) => news.extend(self.receiver.take(frame).expect("a frame a receiver takes")),
+                Poll::Ready(Ok(Some(frame))) => {
+                    news.extend(self.receiver.take(frame).expect("a frame a receiver takes"));
+                }
                 Poll::Ready(Ok(None)) | Poll::Pending => break,
                 Poll::Ready(Err(e)) => panic!("the source failed: {e:?}"),
             }
@@ -118,6 +120,7 @@ pub fn sent(writer: &StoreWriter, number: u32, def: &TrackDefOwned) -> StoreTrac
         run: writer.id(),
         id: track_def_id(def),
         first_item: ItemNum::ZERO,
+        known_to: None,
     }
 }
 
@@ -658,6 +661,7 @@ fn a_track_the_store_made_for_itself_is_refused() {
         run: straight.run,
         id,
         first_item: ItemNum::ZERO,
+        known_to: None,
     };
 
     let news = Reads::new(&store, vec![track(track_def_id(&def))]).all(Duration::ZERO);
@@ -667,7 +671,12 @@ fn a_track_the_store_made_for_itself_is_refused() {
     for map in maps {
         let asked = StoreTrack { number: TrackNum::new(2), ..track(*map) };
         let mut source = StoreSource::new(Arc::clone(&store), vec![track(track_def_id(&def)), asked], Pressure::Everything);
-        let refused = source.begin(&Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX });
+        let refused = source.begin(&Begin {
+            go_on: vec![],
+            limits: Limits::DEFAULT,
+            delay_max: DELAY_MAX,
+            wanted: vec![],
+        });
         assert!(
             matches!(refused, Err(SourceError::NoTrack(t)) if t.id == *map),
             "as a track the run lacks: {refused:?}"
@@ -686,7 +695,12 @@ fn a_state_track_is_refused_by_its_number() {
         let def = TrackDefOwned { repeat, ..instants(number, &format!("state {number}")) };
         let _track = writer.add_events_track(&def).expect("a track");
         let mut source = StoreSource::new(Arc::clone(&store), vec![sent(&writer, 10 + number, &def)], Pressure::Everything);
-        let begin = Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX };
+        let begin = Begin {
+            go_on: vec![],
+            limits: Limits::DEFAULT,
+            delay_max: DELAY_MAX,
+            wanted: vec![],
+        };
         let refused = source.begin(&begin).expect_err("a state track");
         assert!(matches!(refused, SourceError::StateTrack(t) if t.id == track_def_id(&def)), "by name: {refused:?}");
         let said = format!("track {}: a feed does not carry state tracks yet", 10 + number);
@@ -709,7 +723,12 @@ fn a_backfill_run_is_refused_by_the_way_out() {
     let run = closed.backfill.as_ref().expect("a run for the late items").id;
     let late = StoreTrack { run, ..sent(&writer, 6, &def) };
     let mut source = StoreSource::new(Arc::clone(&store), vec![late], Pressure::Everything);
-    let begin = Begin { go_on: vec![], limits: Limits::DEFAULT, delay_max: DELAY_MAX };
+    let begin = Begin {
+        go_on: vec![],
+        limits: Limits::DEFAULT,
+        delay_max: DELAY_MAX,
+        wanted: vec![],
+    };
     let refused = source.begin(&begin).expect_err("a backfill run");
     assert!(matches!(refused, SourceError::Backfill(t) if t == late), "by name: {refused:?}");
     let said = refused.to_string();
@@ -726,9 +745,10 @@ fn a_position_before_the_items_attached_is_refused() {
     writer.close(CloseAs::Closed).expect("closes");
     let track = StoreTrack { first_item: ItemNum::new(30), ..sent(&writer, 4, &def) };
     let at = |item| Begin {
-        go_on: vec![Next { track: track.number, item: ItemNum::new(item) }],
+        go_on: vec![Next { track: track.number, item: ItemNum::new(item), known_to: None }],
         limits: Limits::DEFAULT,
         delay_max: DELAY_MAX,
+        wanted: vec![],
     };
     let mut source = StoreSource::new(Arc::clone(&store), vec![track], Pressure::Everything);
     for asked in [0, 29] {

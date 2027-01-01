@@ -1576,6 +1576,65 @@ Each window has its `start`, its `end`, and its `values`. The first sample you p
 
 `windows.open()` is the start of the oldest window that is not full yet. An item can still begin there, so it goes into `hold`. Where nothing is open, `release` takes the last hold back. Without that call the output would stay incomplete from there on, and a live view would wait. After a gap the windows begin anew by themselves. The call of `clear` in `gap` also makes `open` forget the time before the gap.
 
+### Take a bank of digital signals
+
+A logic analyser records many digital signals at once, and they lie in one track: a **bank**. A pipeline declares such an input with `takes_signals`, and an output with `gives_signals`. A bank comes to `levels`, in parts that follow each other in time without a hole between them. The code below is from a pipeline made for tests. It writes down what every signal does, and puts the signals out again.
+
+<!-- from: crates/fixtures/eventfull_pipeline_trial/src/logic.rs -->
+```rust
+    fn levels(&mut self, _from: Port, bank: Signals<'_>, out: &mut Outputs) -> Result<()> {
+        let mut all = Vec::new();
+        for signal in bank.signals() {
+            let is_known = self.known.entry(signal).or_default();
+            let read = bank.read(signal)?;
+            let done = steps(&read, bank.span(), is_known, |at, did| {
+                all.push((at, Logged::of(signal, did)));
+                match did {
+                    Did::Lost(cause) => out.lose(COPY, signal, at, cause),
+                    Did::Known(level) | Did::Changed(level) => out.change(COPY, signal, at, level),
+                }
+                .map_err(Stop)
+            });
+            done.map_err(|Stop(error)| error)?;
+        }
+        // the signals were read one after another, and items come in order
+        all.sort_by_key(|(at, logged)| (*at, logged.signal));
+        all.iter().try_for_each(|(at, logged)| out.put(STEPS, *at, logged))
+    }
+```
+
+`bank.read` gives one signal over the span of the part, and it reads like any other digital signal. A part also says the level that each signal had before it, so a job that goes on after a restart knows the levels at once.
+
+<!-- from: crates/fixtures/eventfull_pipeline_trial/src/logic.rs -->
+```rust
+    let mut cursor = signal.changes(span, Repeats::Last)?;
+    loop {
+        match cursor.next()? {
+            Step::Start { .. } => {}
+            Step::Changes(changes) => {
+                for (tick, level) in changes.iter() {
+                    told(Tick(tick), Did::Changed(level))?;
+                }
+            }
+            Step::Gap { span, cause, then } => {
+                if std::mem::replace(is_known, then.is_some()) {
+                    told(span.start(), Did::Lost(cause))?;
+                }
+                if let Some(level) = then {
+                    told(span.end(), Did::Known(level))?;
+                }
+            }
+            Step::Held(_) | Step::End(_) => return Ok(()),
+        }
+    }
+```
+
+- **A gap means that nobody knows the level.** Do not hold the last level on over it. A decoder drops the byte it was in, and waits for the next start condition.
+- **Put the items of an output in order of time.** Signals are read one after another, so collect what you found in a part and sort it first.
+- **Keep what is open between two parts.** A byte can begin in one part and end in the next one.
+
+A decoder of two wires has no use for the other 30. Say so in `plan` with `plan.only(track.number(), [0, 1])`, and only those signals are sent. An output that is a bank needs `plan.bank(OUTPUT, def)`, with its signals. Then `out.change` says a new level, and `out.lose` says that it is not known any more.
+
 ### Take a text as a setting
 
 A setting can be a text of several lines, such as rules, a table of names, or a script. The pipeline `names` takes rules like these:

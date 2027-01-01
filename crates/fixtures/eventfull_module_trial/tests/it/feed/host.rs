@@ -7,7 +7,8 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_feed::{
-    Begin, Broken, Carrier, EventRef, FeedReader, FeedSample, Pump, PumpError, ReadError, Receiver, SendError, Sender, WriteItems, go_on,
+    Begin, Broken, Carrier, EventRef, FeedReader, FeedSample, LevelsBatch, Pump, PumpError, ReadError, Receiver, SendError, Sender,
+    WriteItems, go_on,
 };
 use eventfull_feed_api::{AttachOwned, AttachedOwned, FrameOwned, Gap, HowOwned, Input, Late, Limits, RunId};
 use eventfull_feed_store::{FeedEnd, SinkError, StoreSink, StoreSource, StoreTrack};
@@ -194,6 +195,10 @@ impl WriteItems for Counting {
         self.sink.push_flagged(track, values, flags)
     }
 
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), SinkError> {
+        self.sink.push_levels(batch)
+    }
+
     fn gap(&mut self, gap: Gap) -> Result<(), SinkError> {
         self.sink.gap(gap)
     }
@@ -274,6 +279,7 @@ fn begin_at(request: &AttachOwned, answer: &AttachedOwned) -> Begin {
         go_on: go_on(&request.inputs, answer).expect("an answer to its attach"),
         limits: answer.limits,
         delay_max: Duration::from_millis(DELAY_MAX_MS.into()),
+        wanted: vec![],
     }
 }
 

@@ -26,7 +26,7 @@ pub struct Author;
 )]
 impl FeedModule for Author {
     async fn attach(&self, request: AttachOwned, carrier: ModuleCarrier) -> Result<AttachedOwned, FeedErrorOwned> {
-        let answer = AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT };
+        let answer = AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT, wanted: vec![] };
         // the end of a feed is no error here: the app detached, or left
         if request.output.nonce == 0 {
             tokio::spawn(async move { drop(give_back(carrier).await) });

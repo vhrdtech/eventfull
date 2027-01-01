@@ -119,6 +119,7 @@ async fn with_a_hole(first: u64) {
         run: run.writer.id(),
         id: run.id,
         first_item: ItemNum::new(first),
+        known_to: None,
     };
     let module = Module::start().await;
     let request = request_of(&[track], output(first, 1));

@@ -7,6 +7,8 @@ use std::fmt;
 
 use eventfull_feed_api::{HowOwned, REASON_MAX};
 use eventfull_module_api::{misleads, one_line};
+use ww_tape::TrackKindOwned;
+use ww_tape::bank::LevelsDefOwned;
 use ww_tape::{DescribeOwned, FullVersionOwned, ItemsOwned, RELATION_NAME_MAX, TrackDefOwned, TypeRefOwned};
 
 /// The label of a clock or a track and the value of a dimension, in bytes: a few lines of a window, far over any name.
@@ -15,6 +17,8 @@ const LABEL_MAX: usize = 1024;
 const DIMENSION_NAME_MAX: usize = 256;
 /// The path of a type in its crate, in bytes: modules many deep, with long names.
 const PATH_MAX: usize = 1024;
+/// A text of a bank of signals, in bytes: the name of a signal or a scope, its kind, the name of a value.
+const SIGNAL_TEXT_MAX: usize = 1024;
 /// The name of a crate and the further parts of its version, in bytes each: a registry takes names of up to 64.
 const CRATE_MAX: usize = 256;
 
@@ -71,6 +75,9 @@ fn track(def: &TrackDefOwned) -> Result<(), Unfit> {
     for r in &def.relations {
         plain("the name of a relation", &r.name, RELATION_NAME_MAX)?;
     }
+    if let TrackKindOwned::Levels(bank) = &def.kind {
+        signals(bank)?;
+    }
     match &def.items {
         ItemsOwned::WireWeaver { api, item, .. } => {
             version("the API of the items", api)?;
@@ -80,6 +87,22 @@ fn track(def: &TrackDefOwned) -> Result<(), Unfit> {
         ItemsOwned::Numbers { unit, .. } => unit.as_ref().map_or(Ok(()), |ty| type_ref("the unit", ty)),
         ItemsOwned::RawBytes | ItemsOwned::Foreign(_) | ItemsOwned::Unknown(_) => Ok(()),
     }
+}
+
+/// The texts of a bank: its signals, the scopes they stand in, and the names of their values.
+fn signals(bank: &LevelsDefOwned) -> Result<(), Unfit> {
+    let type_names = bank.signals.iter().map(|s| ("the type of a signal", &s.type_name));
+    let scopes = bank
+        .scopes
+        .iter()
+        .flat_map(|s| [("the name of a scope", &s.name), ("the kind of a scope", &s.kind)]);
+    let names = bank.names.iter().map(|n| ("the name of a signal", &n.name));
+    let values = bank.value_names.iter().flat_map(|v| &v.names).map(|v| ("the name of a value", &v.name));
+    type_names
+        .chain(scopes)
+        .chain(names)
+        .chain(values)
+        .try_for_each(|(text, said)| plain(text, said, SIGNAL_TEXT_MAX))
 }
 
 fn type_ref(text: &'static str, ty: &TypeRefOwned) -> Result<(), Unfit> {

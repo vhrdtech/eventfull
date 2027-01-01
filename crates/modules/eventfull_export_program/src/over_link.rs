@@ -115,7 +115,7 @@ impl FeedModule for Inputs {
         };
         let fed = self.module.feed(job, input, Box::new(items));
         fed.map_err(|e| FeedErrorOwned::Refused(e.to_string()))?;
-        Ok(AttachedOwned { go_on, limits })
+        Ok(AttachedOwned { go_on, limits, wanted: vec![] })
     }
 }
 

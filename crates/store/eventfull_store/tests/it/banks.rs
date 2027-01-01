@@ -279,3 +279,42 @@ fn an_older_build_refuses_a_project_from_its_first_bank_on() {
         assert_eq!(crate::format::wire_of(&bytes), Some(WIRE_OF_BANKS));
     }
 }
+
+/// A disk that is full when a chunk of a bank's own file is due: the writer says so, and its changes stay open, so a reader
+/// of the process still has every level.
+#[cfg(unix)]
+#[test]
+fn a_full_disk_loses_no_level_of_a_bank() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path());
+    let mut w = begin(&store, RunOptions::deterministic());
+    let mut bank = bank(&mut w, 1, on(BankChain::Own));
+    bank.push_word(0, Tick(3), 1).expect("in order");
+    bank.advance(Tick(10)).expect("in order");
+    bank.seal().expect("there is room");
+    // at uneven ticks, so that they take more room than the file may grow
+    let ticks: Vec<i64> = (0..20_000).map(|i| 10 + i * 7 + (i * i) % 5).collect();
+    let values: Vec<u64> = (0..).take(ticks.len()).map(|i: u64| i & 1).collect();
+    bank.push(0, &ticks, Planes::of_value(&values)).expect("in order");
+    bank.advance(Tick(200_000)).expect("in order");
+
+    let path = common::stream_path(root.path(), w.id(), track_def_id(&def(1)));
+    let full = eventfull_testfork::FileSizeMax::set(std::fs::metadata(&path).expect("the file").len() + 500);
+    for _ in 0..2 {
+        bank.seal().expect_err("the disk is full");
+    }
+    drop(full);
+    assert_eq!(chunks(&store, w.id()), [(0, 10, 1)], "none that is not whole");
+    let held = store.read_run(w.id()).expect("the run");
+    let read = held.bank(track_def_id(&def(1))).expect("a bank");
+    let open = read.open().expect("its writer is here");
+    assert_eq!((open.start(), read.known_to()), (10, 200_000));
+    let (mut open_ticks, mut open_values) = (Vec::new(), Vec::new());
+    for run in (0..).map_while(|i| open.run(0, i)) {
+        assert_eq!(run.gap(), None, "nothing is missing");
+        open_ticks.extend_from_slice(run.ticks());
+        open_values.extend_from_slice(run.levels().value);
+    }
+    assert!(open_ticks == ticks, "{} ticks of {}", open_ticks.len(), ticks.len());
+    assert!(open_values == values, "each with its level");
+}

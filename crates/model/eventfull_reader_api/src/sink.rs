@@ -7,7 +7,7 @@ use std::error::Error;
 use std::fmt;
 use std::task::{Context, Poll};
 
-use eventfull_feed::{EventRef, FeedSample, RunsError, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, LevelsBatch, RunsError, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Late, RunId};
 use eventfull_time::Tick;
 use ww_tape::{DescribeOwned, ItemNum, SeriesGrid, TrackNum};
@@ -162,6 +162,10 @@ impl WriteItems for NoWriter {
     }
 
     fn push_flagged<T: FeedSample>(&mut self, _: TrackNum, _: &[T], _: u32) -> Result<(), Infallible> {
+        match self.0 {}
+    }
+
+    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Infallible> {
         match self.0 {}
     }
 

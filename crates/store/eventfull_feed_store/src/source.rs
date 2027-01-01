@@ -9,11 +9,13 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_feed::{Begin, CutError, CutLimits, CutPart, Cutter, FormError, Look, Source, Supply, TrackForm};
-use eventfull_feed_api::{Gap, GapCause, Input};
+use eventfull_feed::{Begin, Cut, CutError, CutLimits, CutPart, Cutter, FormError, Look, Source, Supply, TrackForm, WantedError};
+use eventfull_feed_api::{Gap, GapCause, Input, Next};
 use eventfull_store::{Pressure, Store, StoreError};
+use eventfull_time::Tick;
 use ww_tape::{DescribeError, ItemNum, TrackNum};
 
+use crate::banks::{LevelsRefused, Wanted};
 use crate::define::Definer;
 use crate::numbering::CopiedRun;
 use crate::sink::SinkError;
@@ -30,6 +32,9 @@ pub struct StoreTrack {
     pub id: TrackId,
     /// Its first item in the feed, by the numbers that [StoreSource::inputs] tells of.
     pub first_item: ItemNum,
+    /// Where a bank of digital signals begins in the feed, which goes on by time: everything before it was worked off. None for
+    /// its beginning and for any other track.
+    pub known_to: Option<Tick>,
 }
 
 /// Sends tracks of a store's runs, written now or closed.
@@ -54,6 +59,10 @@ pub struct StoreSource {
     cutter: Cutter,
     /// Up to where the sealed chunks of each track have gone out, since the source was made
     sent: BTreeMap<TrackNum, ItemNum>,
+    /// The same of the banks, by their time
+    sent_to: BTreeMap<TrackNum, Tick>,
+    /// The signals wanted since it began
+    wanted: Wanted,
     ready: VecDeque<Supply>,
 }
 
@@ -76,6 +85,13 @@ pub enum SourceError {
         asked: ItemNum,
         /// From the first item that goes up to the one after the last there is: it can go on at either.
         there: Range<ItemNum>,
+    },
+    /// The bank of digital signals cannot be sent as it is asked for.
+    Levels {
+        /// The track.
+        track: TrackNum,
+        /// Why.
+        why: LevelsRefused,
     },
     /// A feed does not carry the track.
     Form(FormError),
@@ -121,6 +137,8 @@ impl fmt::Display for SourceError {
                     there.end.get()
                 )
             }
+            Self::Levels { why: LevelsRefused::Wanted(why), .. } => why.fmt(f),
+            Self::Levels { track, why } => write!(f, "track {}: {why}", track.get()),
             Self::Form(_) => f.write_str("a feed does not carry the track"),
             Self::Map(run) => write!(f, "run {run:?}: a clock map has no form in a feed"),
             Self::Record(_) => f.write_str("a definition does not encode"),
@@ -152,6 +170,7 @@ impl Error for SourceError {
             | Self::StateTrack(_)
             | Self::Backfill(_)
             | Self::Position { .. }
+            | Self::Levels { .. }
             | Self::Map(_)
             | Self::UnknownCause(_)
             | Self::Stopped => None,
@@ -170,6 +189,8 @@ impl StoreSource {
             steps: None,
             cutter: Cutter::new(CutLimits::of(&eventfull_feed_api::Limits::DEFAULT)),
             sent: BTreeMap::new(),
+            sent_to: BTreeMap::new(),
+            wanted: Wanted::new(),
             ready: VecDeque::new(),
         }
     }
@@ -231,6 +252,20 @@ impl StoreSource {
                 self.ready.extend(cut.into_iter().map(supply_of));
                 return Ok(());
             }
+            Step::LevelsChunk { form, first_item, from, to, bytes } => {
+                let sent = self.sent_to.entry(form.number).or_insert(from);
+                let look = if from < *sent { Look::Items } else { Look::Head };
+                *sent = to.max(*sent);
+                let wanted = self.wanted.get(&form.number).map(Vec::as_slice);
+                let cut = self.cutter.levels_chunk(&form, (first_item, from), &bytes, wanted, look);
+                return self.levels(form.number, first_item, cut);
+            }
+            Step::Levels { form, batch } => {
+                let first_item = batch.first_item;
+                let wanted = self.wanted.get(&form.number).map(Vec::as_slice);
+                let cut = self.cutter.levels(&form, batch, wanted);
+                return self.levels(form.number, first_item, cut);
+            }
             Step::Define(record) => Supply::Define(record),
             Step::Gap(gap) => Supply::Gap(gap),
             Step::Mark(mark) => Supply::Mark(mark),
@@ -238,6 +273,35 @@ impl StoreSource {
             Step::End(end) => Supply::End(end),
         };
         self.ready.push_back(one);
+        Ok(())
+    }
+
+    /// Makes what was `cut` of bank `track` ready to send, its first change `first_item`; a gap in place of what does not read
+    /// or nobody could take.
+    fn levels(&mut self, track: TrackNum, first_item: ItemNum, cut: Result<Cut, CutError>) -> Result<(), SourceError> {
+        let (mut next, mut is_whole) = (first_item, true);
+        let cause = match cut {
+            Ok(cut) => {
+                for part in cut {
+                    match &part {
+                        CutPart::Block(block) => next = block.next_item,
+                        CutPart::TooLarge { .. } => is_whole = false,
+                    }
+                    self.ready.push_back(supply_of(part));
+                }
+                None
+            }
+            Err(CutError::Chunk(_)) => Some(GapCause::Damaged),
+            Err(CutError::ChunkTooLarge { .. }) => Some(GapCause::TooLarge),
+            Err(e) => return Err(SourceError::Cut(e)),
+        };
+        if let Some(cause) = cause {
+            is_whole = false;
+            self.ready.push_back(Supply::Gap(gap_of(track, &(next..next), cause)));
+        }
+        if let Some(steps) = &mut self.steps {
+            steps.levels_went(track, next, is_whole);
+        }
         Ok(())
     }
 
@@ -291,14 +355,16 @@ impl Source for StoreSource {
             self.definer = steps.into_definer();
         }
         self.cutter = Cutter::new(CutLimits::of(&begin.limits));
-        self.steps = Some(Steps::begin(
-            &mut self.definer,
-            &self.store,
-            &self.tracks,
-            self.pressure,
-            &begin.go_on,
-            begin.delay_max,
-        )?);
+        let steps = Steps::begin(&mut self.definer, &self.store, &self.tracks, self.pressure, &begin.go_on, begin.delay_max)?;
+        for wanted in &begin.wanted {
+            let track = wanted.track;
+            let picked = steps
+                .bank_form(track)
+                .map_or(Err(WantedError::NoBank(track)), |form| form.check_wanted(&wanted.signals));
+            picked.map_err(|why| SourceError::Levels { track, why: LevelsRefused::Wanted(why) })?;
+        }
+        self.wanted = begin.wanted.iter().map(|w| (w.track, w.signals.clone())).collect();
+        self.steps = Some(steps);
         Ok(())
     }
 
@@ -326,7 +392,7 @@ impl Source for StoreSource {
     }
 
     /// Nothing: the store keeps no item for a feed.
-    fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+    fn taken(&mut self, _: Next) {}
 }
 
 #[cfg(test)]
@@ -375,6 +441,7 @@ mod tests {
             go_on: vec![],
             limits: Limits::DEFAULT,
             delay_max: Duration::ZERO,
+            wanted: vec![],
         }
     }
 

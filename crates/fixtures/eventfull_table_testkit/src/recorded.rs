@@ -5,7 +5,7 @@ use core::task::{Context, Poll, Waker};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eventfull_feed::{EventRef, FeedSample, Pump, ReadItems, RunsError, SampleValues, TrackForm, TrackShape, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, LevelsBatch, Pump, ReadItems, RunsError, SampleValues, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, HowOwned, Late, RunId};
 use eventfull_look::{Shower, find_stored};
 use eventfull_reader_api::{Amount, BeginError, JobEnd, RecordingOwned, RecordingSink, RestOwned};
@@ -136,7 +136,7 @@ impl RecordedTrack {
     fn shape(&self) -> Option<(usize, Ratio64)> {
         match &self.form.as_ref()?.shape {
             TrackShape::Series { shape, period } => Some((usize::try_from(shape.lanes()?).ok()?, *period)),
-            TrackShape::Events { .. } => None,
+            TrackShape::Events { .. } | TrackShape::Levels(_) => None,
         }
     }
 
@@ -359,6 +359,10 @@ impl WriteItems for Lists {
         track.next += count;
         track.until = None;
         Ok(())
+    }
+
+    fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Full> {
+        Err(Full::Unfit)
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), Full> {

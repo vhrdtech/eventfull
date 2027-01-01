@@ -7,13 +7,16 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use eventfull_core::{RunId, StoreNote, TrackId};
-use eventfull_feed::{CutError, EventItems, News, SampleFlags, SampleValues, TrackForm, TrackShape, Wrong};
+use eventfull_feed::{CutError, EventItems, LevelsBatch, News, SampleFlags, SampleValues, TrackForm, TrackShape, Wrong};
 use eventfull_feed_api::{Bad, EndOwned, Gap, GapCause, HowOwned, Late, Mark, Next, REASON_MAX};
-use eventfull_store::{CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError};
+use eventfull_store::{
+    BankHeld, CursorHeld, CursorItems, OpenChunk, OpenItems, OpenSeries, Pressure, RunCursor, RunEnd, Store, StoreError,
+};
 use eventfull_time::Tick;
 use ww_tape::samples::Scalar;
-use ww_tape::{ItemNum, SeriesGrid, TrackNum};
+use ww_tape::{ItemNum, SeriesGrid, TrackKindOwned, TrackNum};
 
+use crate::banks::Bank;
 use crate::define::{Definer, Whose};
 use crate::numbering::CopiedRun;
 use crate::source::{SourceError, StoreTrack};
@@ -45,6 +48,17 @@ pub(crate) enum Step {
         /// Those of `values`, counted from the first of them
         flags: SampleFlags,
     },
+    /// A sealed chunk of a bank, from tick `from` to its end at `to`, as the store holds it and not checked. Its first change
+    /// from there on is number `first_item` for the other side.
+    LevelsChunk {
+        form: Arc<TrackForm>,
+        first_item: ItemNum,
+        from: Tick,
+        to: Tick,
+        bytes: Arc<[u8]>,
+    },
+    /// What a bank does that no chunk holds yet.
+    Levels { form: Arc<TrackForm>, batch: LevelsBatch },
     /// Items that do not come.
     Gap(Gap),
     /// A track is complete up to a time.
@@ -61,7 +75,9 @@ pub(crate) struct Steps {
     store: Arc<Store>,
     definer: Definer,
     runs: Vec<Run>,
-    /// The run to look at first, so that none waits for another
+    /// The banks of digital signals, each read on its own
+    banks: Vec<Bank>,
+    /// The run or the bank to look at first, so that none waits for another
     turn: usize,
     ready: VecDeque<Step>,
     delay_max: Duration,
@@ -81,6 +97,12 @@ struct Run {
     copied: Option<CopiedRun>,
     /// Since when a mark or a late count of a track waits that no step gave
     unsaid: Option<Duration>,
+}
+
+/// What the store gave: items of a run, or what comes next of a bank, by its place in the steps.
+enum Held {
+    Items(usize, CursorItems),
+    Levels(usize, BankHeld),
 }
 
 struct Track {
@@ -129,6 +151,8 @@ impl Steps {
         definer.begin_again();
         let mut ready = VecDeque::new();
         let mut runs = Vec::new();
+        let mut banks = Vec::new();
+        let asked = go_on;
         let go_on: BTreeMap<_, _> = go_on.iter().map(|n| (n.track, n.item)).collect();
         for (run, tracks) in by_run(tracks) {
             let own = store.own_tracks(run).map_err(SourceError::Store)?;
@@ -144,7 +168,9 @@ impl Steps {
                 return Err(SourceError::NoTrack(*track));
             }
             // one that was told to go under the numbers of its run stays so
-            let ids = tracks.iter().filter(|t| definer.told(t) != Some(Whose::Run)).map(|t| t.id);
+            let is_bank = |t: &StoreTrack| described.track_by_id(t.id).is_some_and(|d| matches!(d.kind, TrackKindOwned::Levels(_)));
+            let copies = tracks.iter().filter(|t| !is_bank(t) && definer.told(t) != Some(Whose::Run));
+            let ids = copies.map(|t| t.id);
             let mut copied = CopiedRun::read(store, run, ids, &described)?;
             let mut starts = BTreeMap::new();
             for track in &tracks {
@@ -158,6 +184,11 @@ impl Steps {
                 ready.extend(defined.records.into_iter().map(Step::Define));
                 let form = TrackForm::read(&defined.track).map_err(SourceError::Form)?;
                 let form = Arc::new(form);
+                if let Some(track) = tracks.iter().find(|t| t.id == defined.id && is_bank(t)) {
+                    let asked = asked.iter().find(|next| next.track == track.number);
+                    banks.push(Bank::begin(store, (*track, form), asked, pressure)?);
+                    continue;
+                }
                 let start = starts.get(&defined.id).copied().unwrap_or(ItemNum::ZERO);
                 forms.insert(
                     defined.id,
@@ -172,6 +203,10 @@ impl Steps {
                         owes: false,
                     },
                 );
+            }
+            let tracks: Vec<StoreTrack> = tracks.iter().filter(|t| !is_bank(t)).copied().collect();
+            if tracks.is_empty() {
+                continue;
             }
             let cursor = open(store, (run, &tracks), pressure, &go_on, (&mut forms, copied.as_mut()))?;
             runs.push(Run {
@@ -190,11 +225,25 @@ impl Steps {
             store: Arc::clone(store),
             definer: std::mem::take(definer),
             runs,
+            banks,
             turn: 0,
             ready,
             delay_max,
             failed: false,
         })
+    }
+
+    /// The form of bank `track`; None for a track that is no bank.
+    pub(crate) fn bank_form(&self, track: TrackNum) -> Option<&Arc<TrackForm>> {
+        self.banks.iter().find(|b| b.track.number == track).map(|b| &b.form)
+    }
+
+    /// Of the chunk or the levels of bank `track` given last, the changes before `next_item` went out, and all of it where
+    /// `is_whole`. It is said before the next step is asked for.
+    pub(crate) fn levels_went(&mut self, track: TrackNum, next_item: ItemNum, is_whole: bool) {
+        if let Some(bank) = self.banks.iter_mut().find(|b| b.track.number == track) {
+            bank.went(next_item, is_whole);
+        }
     }
 
     /// What numbers the clocks and the items.
@@ -234,12 +283,12 @@ impl Steps {
             if !self.ready.is_empty() {
                 continue;
             }
-            let polled = self.poll_runs(cx);
+            let polled = self.poll_runs(cx, now);
             // before the items: they may be the last of their track
             self.define()?;
             match polled {
-                Poll::Ready(Ok(Some((at, items)))) => {
-                    self.give(at, items)?;
+                Poll::Ready(Ok(Some(held))) => {
+                    self.give(held)?;
                     self.wait(now)?;
                 }
                 Poll::Ready(Ok(None)) if self.ready.is_empty() => return Poll::Ready(Ok(None)),
@@ -257,7 +306,8 @@ impl Steps {
 
     /// When to poll again though no task is woken: something has then waited long enough.
     pub(crate) fn wake_at(&self) -> Option<Duration> {
-        let since = self.runs.iter().filter_map(Run::waits_since).min()?;
+        let banks = self.banks.iter().filter_map(Bank::waits_since);
+        let since = self.runs.iter().filter_map(Run::waits_since).chain(banks).min()?;
         Some(since.saturating_add(self.delay_max))
     }
 
@@ -281,31 +331,59 @@ impl Steps {
             }
             run.defined = Some(count);
         }
+        for bank in &mut self.banks {
+            let count = bank.definitions();
+            if bank.defined == Some(count) {
+                continue;
+            }
+            let described = self.store.described(bank.track.run).map_err(SourceError::Store)?;
+            for defined in self.definer.tracks(bank.track.run, &[bank.track], &described)? {
+                self.ready.extend(defined.records.into_iter().map(Step::Define));
+            }
+            bank.defined = Some(count);
+        }
         Ok(())
     }
 
-    /// The next items of any run; None once every run has ended.
-    fn poll_runs(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<(usize, CursorItems)>, SourceError>> {
-        let count = self.runs.len();
+    /// What comes next of any run or bank; None once every one has ended.
+    fn poll_runs(&mut self, cx: &mut Context<'_>, now: Duration) -> Poll<Result<Option<Held>, SourceError>> {
+        let count = self.runs.len() + self.banks.len();
         let mut ended = 0;
         for i in 0..count {
             let at = (self.turn + i) % count;
-            let run = self.runs.get_mut(at).expect("a run below the count");
-            match run.poll_next(cx) {
-                Poll::Ready(Ok(Some(items))) => {
+            let polled = if let Some(run) = self.runs.get_mut(at) {
+                run.poll_next(cx)
+                    .map_ok(|items| items.map(|items| Held::Items(at, items)))
+                    .map_err(SourceError::Store)
+            } else {
+                let at = at - self.runs.len();
+                let bank = self.banks.get_mut(at).expect("a bank below the count");
+                let polled = bank.poll_next(cx, now, self.delay_max);
+                polled.map_ok(|held| held.map(|held| Held::Levels(at, held)))
+            };
+            match polled {
+                Poll::Ready(Ok(Some(held))) => {
                     self.turn = (at + 1) % count;
-                    return Poll::Ready(Ok(Some((at, items))));
+                    return Poll::Ready(Ok(Some(held)));
                 }
                 Poll::Ready(Ok(None)) => ended += 1,
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(SourceError::Store(e))),
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => {}
             }
         }
         if ended == count { Poll::Ready(Ok(None)) } else { Poll::Pending }
     }
 
-    /// Makes `items` of run `at` ready, with what is said once they are given.
-    fn give(&mut self, at: usize, items: CursorItems) -> Result<(), SourceError> {
+    /// Makes what the store gave ready, with what is said once it is given.
+    fn give(&mut self, given: Held) -> Result<(), SourceError> {
+        let (at, items) = match given {
+            Held::Items(at, items) => (at, items),
+            Held::Levels(at, held) => {
+                let bank = self.banks.get_mut(at).expect("a bank that gave something");
+                self.ready.push_back(bank.step(held));
+                return Ok(());
+            }
+        };
         let run = self.runs.get_mut(at).expect("a run that gave items");
         let track = run.tracks.get_mut(&items.track).expect("each track of the cursor is one of the run");
         let id = items.track;
@@ -594,7 +672,7 @@ fn sample_flags(open: &OpenSeries, items: &Range<u64>) -> SampleFlags {
 }
 
 /// How a track ended whose run ended so.
-fn how(end: Option<RunEnd>) -> HowOwned {
+pub(crate) fn how(end: Option<RunEnd>) -> HowOwned {
     match end {
         Some(RunEnd::Closed) => HowOwned::Finished,
         Some(RunEnd::Aborted(mut why)) => {

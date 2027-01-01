@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use eventfull_feed::{EventRef, FeedSample, TrackForm, TrackShape, WriteItems};
+use eventfull_feed::{EventRef, FeedSample, LevelsBatch, TrackForm, TrackShape, WriteItems};
 use eventfull_feed_api::{Gap, GapCause, HowOwned, Late};
 use eventfull_pipeline_api::Breach;
 use eventfull_time::Tick;
@@ -31,6 +31,8 @@ pub struct Reached {
     same: Vec<u64>,
     /// The gaps after the last item
     gaps: Vec<(GapCause, u64)>,
+    /// Up to where a bank of digital signals is known; nothing else is said of one
+    known_to: Option<Tick>,
 }
 
 impl Reached {
@@ -166,8 +168,10 @@ pub struct Ends<W> {
 /// A track that is written.
 struct Track {
     id: TrackId,
-    /// None for a track of events
+    /// None for a track without samples
     series: Option<Series>,
+    /// None for a track that is no bank of digital signals
+    bank: Option<Bank>,
     /// The number of its next item, those left out counted too
     next: ItemNum,
     /// How many were left out
@@ -179,6 +183,40 @@ struct Track {
     /// The gaps at the end of the runs before
     known_gaps: Vec<(GapCause, u64)>,
     reached: Reached,
+}
+
+/// A bank of digital signals that is written. It goes on by time, and no item of it is counted.
+#[derive(Default)]
+struct Bank {
+    /// Up to where the runs before have it
+    had: Option<Tick>,
+    /// The levels at the end of what was left out, a batch of no length: nothing is written yet
+    levels: Option<LevelsBatch>,
+    /// The last gap that was left out, which the runs before have where nothing is missing behind them
+    gap: Option<Gap>,
+    begun: bool,
+}
+
+impl Bank {
+    /// What of `batch` the runs before do not have; None where they have it all.
+    fn new_part(&mut self, batch: &LevelsBatch) -> Option<LevelsBatch> {
+        let Some(had) = self.had.filter(|had| !self.begun && batch.from < *had) else {
+            return Some(batch.clone());
+        };
+        if batch.to > had {
+            return Some(batch.clone().after(had));
+        }
+        self.gap = None;
+        self.levels = Some(batch.clone().after(batch.to));
+        None
+    }
+
+    /// The levels hold up to `until`: what of that the runs before do not have, where nothing says it yet.
+    fn hold(&mut self, until: Tick) -> Option<LevelsBatch> {
+        let had = self.had.filter(|had| until > *had)?;
+        let levels = self.levels.take_if(|_| !self.begun && self.gap.is_none())?;
+        Some(LevelsBatch { from: had.max(levels.from), to: until, ..levels })
+    }
 }
 
 struct Series {
@@ -200,7 +238,7 @@ impl Track {
                 grid: None,
                 is_told: false,
             }),
-            TrackShape::Events { .. } => None,
+            TrackShape::Events { .. } | TrackShape::Levels(_) => None,
         };
         // samples a tick or more apart are known by their time alone
         let is_whole = series.as_ref().is_some_and(|series: &Series| {
@@ -208,12 +246,14 @@ impl Track {
             ticks >= samples
         });
         let reached = earlier.unwrap_or_default();
+        let is_bank = matches!(form.shape, TrackShape::Levels(_));
         Self {
             id: form.id,
             series,
+            bank: is_bank.then(|| Bank { had: reached.known_to, ..Bank::default() }),
             next: ItemNum::ZERO,
             left_out: 0,
-            again: (reached != Reached::default()).then(|| Again { of: reached.clone(), is_whole }),
+            again: (!is_bank && reached != Reached::default()).then(|| Again { of: reached.clone(), is_whole }),
             owed: Vec::new(),
             known_gaps: reached.gaps.clone(),
             reached,
@@ -338,6 +378,26 @@ impl Track {
             let tick = grid.tick(period, self.next).unwrap_or(grid.grid_tick);
             SeriesGrid::start(self.writers_next(), tick, grid.scale)
         })
+    }
+
+    /// Writes `batch` of a bank, which the runs before do not have.
+    fn write_levels<W: WriteItems>(&mut self, batch: LevelsBatch, writer: &mut W) -> Result<(), W::Error> {
+        let Some(bank) = &mut self.bank else {
+            return writer.push_levels(&batch);
+        };
+        // where nothing is missing behind the runs before, the gap is theirs
+        let gap = bank.gap.take().filter(|_| bank.had.is_some_and(|had| batch.from > had));
+        bank.begun = true;
+        bank.levels = None;
+        let first_item = ItemNum::new(self.writers_next());
+        if let Some(gap) = gap {
+            writer.gap(Gap { first_item, ..gap })?;
+        }
+        let batch = LevelsBatch { first_item, ..batch };
+        writer.push_levels(&batch)?;
+        self.pass(u64::try_from(batch.len()).unwrap_or(u64::MAX));
+        self.reached.known_to = self.reached.known_to.max(Some(batch.to));
+        Ok(())
     }
 
     /// The writer's number of the next item.
@@ -515,11 +575,30 @@ impl<W: WriteItems> WriteItems for Ends<W> {
         Ok(())
     }
 
+    fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), W::Error> {
+        let writer = self.writer.as_mut().expect("it is given away only at the end");
+        let Some((t, bank)) = self.tracks.get_mut(&batch.track).and_then(|t| t.bank.take().map(|bank| (t, bank))) else {
+            return writer.push_levels(batch);
+        };
+        let new = t.bank.insert(bank).new_part(batch);
+        let Some(new) = new else {
+            t.leave_out(u64::try_from(batch.len()).unwrap_or(u64::MAX));
+            return Ok(());
+        };
+        let left_out = batch.len().saturating_sub(new.len());
+        t.leave_out(u64::try_from(left_out).unwrap_or(u64::MAX));
+        t.write_levels(new, writer)
+    }
+
     fn gap(&mut self, gap: Gap) -> Result<(), W::Error> {
         let writer = self.writer.as_mut().expect("it is given away only at the end");
         let Some(t) = self.tracks.get_mut(&gap.track) else {
             return writer.gap(gap);
         };
+        if let Some(bank) = t.bank.as_mut().filter(|bank| bank.had.is_some() && !bank.begun) {
+            bank.gap = Some(gap);
+            return Ok(());
+        }
         if t.again.is_some() {
             t.owe(gap);
             return Ok(());
@@ -532,9 +611,20 @@ impl<W: WriteItems> WriteItems for Ends<W> {
 
     fn mark(&mut self, track: TrackNum, until: Tick) -> Result<(), W::Error> {
         let writer = self.writer.as_mut().expect("it is given away only at the end");
-        if let Some(t) = self.tracks.get_mut(&track).filter(|t| t.is_past(until)) {
-            t.tell_gaps(writer)?;
-            t.again = None;
+        if let Some(t) = self.tracks.get_mut(&track) {
+            if let Some(held) = t.bank.as_mut().and_then(|bank| bank.hold(until)) {
+                t.write_levels(held, writer)?;
+            }
+            if let Some(bank) = &t.bank {
+                if bank.had.is_some() && !bank.begun {
+                    // the runs before have it, or nothing is known there
+                    return Ok(());
+                }
+                t.reached.known_to = t.reached.known_to.max(Some(until));
+            } else if t.is_past(until) {
+                t.tell_gaps(writer)?;
+                t.again = None;
+            }
         }
         writer.mark(track, until)
     }
@@ -615,6 +705,10 @@ mod tests {
             }
             Ok(())
         }
+        fn push_levels(&mut self, _: &LevelsBatch) -> Result<(), Infallible> {
+            Ok(())
+        }
+
         fn gap(&mut self, gap: Gap) -> Result<(), Infallible> {
             self.gaps.push((gap.first_item.get(), gap.items));
             Ok(())

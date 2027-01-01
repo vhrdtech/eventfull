@@ -13,7 +13,7 @@ use eventfull_feed::{Begin, Broken, Carrier, LinkOptions, MemoryLink, SendError,
 use eventfull_feed_api::{Bad, DEFINITIONS_MAX, EndOwned, FrameOwned, Gap, GapCause, HowOwned, Late, Limits, Mark, Next, Part, REASON_MAX};
 use eventfull_time::Tick;
 use exact_units::Fixed;
-use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, MapSegment, Ratio64, TrackNum};
+use ww_tape::{ClockMapOwned, ClockNum, DescribeOwned, ItemNum, MapSegment, Ratio64};
 
 use crate::made::{EVENTS, IQ, made, record, track};
 
@@ -56,7 +56,7 @@ impl Source for Due {
         Some(Duration::ZERO)
     }
 
-    fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+    fn taken(&mut self, _: Next) {}
 }
 
 /// A sender that named a time already past, with nothing it can do then, would make its task spin.
@@ -88,7 +88,7 @@ fn quiet_link(frames_max: usize) -> MemoryLink {
 }
 
 fn begin(limits: Limits) -> Begin {
-    Begin { go_on: vec![], limits, delay_max: Duration::ZERO }
+    Begin { go_on: vec![], limits, delay_max: Duration::ZERO, wanted: vec![] }
 }
 
 /// Why a [Listed] fails.
@@ -169,8 +169,8 @@ impl Source for Listed {
         Some(Duration::from_secs(1))
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.taken.push((track.get(), next_item.get()));
+    fn taken(&mut self, next: Next) {
+        self.taken.push((next.track.get(), next.item.get()));
     }
 }
 
@@ -181,12 +181,22 @@ fn block(first: u64, next: u64, len: usize) -> Supply {
         first_item: ItemNum::new(first),
         next_item: ItemNum::new(next),
         bytes: (0..=u8::MAX).cycle().take(len).collect(),
+        known_to: None,
     })
 }
 
 /// A definition of `len` bytes that is none.
 fn nonsense(len: usize) -> Supply {
     Supply::Define(Arc::from(vec![0xff; len]))
+}
+
+fn not_recorded(items: u64) -> Supply {
+    Supply::Gap(Gap {
+        track: track(EVENTS),
+        first_item: ItemNum::new(5),
+        items,
+        cause: GapCause::NotRecorded,
+    })
 }
 
 fn gap(first: u64, items: u64) -> Supply {
@@ -338,7 +348,7 @@ fn what_the_other_side_does_not_take_is_refused() {
             too_large(Part::Block, 21, 20),
         ),
         ("any frame", with_frame(0), vec![block(0, 5, 1)], too_large(Part::Frame, 1, 0)),
-        ("a gap of nothing", d, vec![gap(5, 0)], Bad::Empty(Part::Gap)),
+        ("a gap of a bank that counts items", d, vec![not_recorded(3)], too_large(Part::Gap, 3, 0)),
         ("a gap past the last item", d, vec![gap(u64::MAX, 1)], Bad::ItemsOverflow(track(EVENTS))),
         ("a reason", d, vec![failed("x".repeat(REASON_MAX + 1))], too_large(Part::Reason, reason + 1, reason)),
     ];
@@ -482,7 +492,7 @@ fn a_new_begin_voids_what_was_sent_in_part() {
     for _ in 0..3 {
         frame(&mut s);
     }
-    let go_on = vec![Next { track: track(IQ), item: ItemNum::new(4) }];
+    let go_on = vec![Next { track: track(IQ), item: ItemNum::new(4), known_to: None }];
     s.begin(&Begin { go_on: go_on.clone(), ..begin(with_frame(20)) }).expect("begins again");
     assert_eq!(s.source().begun, [vec![], go_on], "the source hears the positions");
     assert!(matches!(frame(&mut s), FrameOwned::Define(_)), "the definitions come again, no rest of the block");

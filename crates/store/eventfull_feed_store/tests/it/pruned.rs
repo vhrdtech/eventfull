@@ -55,6 +55,7 @@ fn sent(runs: &[Writing]) -> Vec<StoreTrack> {
         run,
         id,
         first_item: ItemNum::ZERO,
+        known_to: None,
     };
     (0..)
         .zip(runs)

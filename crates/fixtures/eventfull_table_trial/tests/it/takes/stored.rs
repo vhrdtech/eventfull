@@ -131,7 +131,13 @@ fn held(store: &Arc<Store>, sink: &Watched) -> Vec<Recorded> {
         let tracks: Vec<StoreTrack> = [SOUND, NOTES]
             .into_iter()
             .zip(&stored.tracks)
-            .map(|(number, id)| StoreTrack { number, run: stored.run, id: *id, first_item: ItemNum::ZERO })
+            .map(|(number, id)| StoreTrack {
+                number,
+                run: stored.run,
+                id: *id,
+                first_item: ItemNum::ZERO,
+                known_to: None,
+            })
             .collect();
         Recorded::of(&mut StoreReader::new(store, &tracks, Pressure::Everything).unwrap()).unwrap()
     };

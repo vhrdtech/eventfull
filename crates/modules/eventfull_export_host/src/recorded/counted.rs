@@ -10,7 +10,7 @@ use std::time::Duration;
 use eventfull_export_api::RecordedInput;
 use eventfull_export_module::{Items, ReadFault};
 use eventfull_feed::{Begin, News, ReadItems, Source, Supply};
-use eventfull_feed_api::{EndOwned, HowOwned};
+use eventfull_feed_api::{EndOwned, HowOwned, Next};
 use ww_tape::{ItemNum, TrackNum};
 
 use super::Blocks;
@@ -96,8 +96,8 @@ impl<S: Source<Error: Error + Send + Sync + 'static>> Source for Boxed<S> {
         self.0.wake_at()
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.0.taken(track, next_item);
+    fn taken(&mut self, next: Next) {
+        self.0.taken(next);
     }
 }
 
@@ -174,9 +174,9 @@ impl Source for CountedBlocks {
         if self.at == At::Items { self.source.wake_at() } else { None }
     }
 
-    fn taken(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.moved.take(self.wanted, next_item);
-        self.source.taken(track, next_item);
+    fn taken(&mut self, next: Next) {
+        self.moved.take(self.wanted, next.item);
+        self.source.taken(next);
     }
 }
 

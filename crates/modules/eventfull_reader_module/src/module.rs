@@ -104,7 +104,7 @@ impl Module {
         let job = self.place.job().ok_or_else(none)?;
         let attached = self.jobs.step(job.0, |job| (job.attach(request, carrier), true));
         attached.ok_or_else(none)??;
-        Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT })
+        Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT, wanted: vec![] })
     }
 
     fn guesses(&self, file: &FileHeadOwned) -> Result<RecognisedOwned> {

@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed_api::{Bad, BlockPartOwned, DEFINITIONS_MAX, DefinePartOwned, FrameOwned, Limits, Part};
+use eventfull_feed_api::{Bad, BlockPartOwned, DEFINITIONS_MAX, DefinePartOwned, FrameOwned, Limits, Next, Part};
 use exact_units::Fixed;
 use shrink_wrap::prelude::*;
-use ww_tape::{ClockNum, Describe, ItemNum, TrackNum};
+use ww_tape::{ClockNum, Describe};
 
 use crate::carrier::{Broken, Carrier};
 use crate::source::{Begin, Source, Supply, SupplyBlock};
@@ -80,8 +80,7 @@ enum Step {
 #[derive(Debug, Clone, Copy)]
 struct Reached {
     frames: u64,
-    track: TrackNum,
-    next_item: ItemNum,
+    next: Next,
 }
 
 /// Why a sender cannot go on.
@@ -269,7 +268,7 @@ impl<S: Source> Sender<S> {
             return Err(self.broke(Broken { cause: Some(Box::new(miscount)) }));
         }
         while let Some(reached) = self.on_the_way.pop_front_if(|r| r.frames <= frames) {
-            self.source.taken(reached.track, reached.next_item);
+            self.source.taken(reached.next);
         }
         if self.stage == Stage::Finished && frames == self.sent {
             self.stage = Stage::Done;
@@ -307,8 +306,8 @@ impl<S: Source> Sender<S> {
             _ => None,
         };
         self.sent += 1;
-        if let Some((track, next_item)) = reached {
-            self.reaches(track, next_item);
+        if let Some((track, item)) = reached {
+            self.reaches(Next { track, item, known_to: None });
         }
         Ok(Step::Whole(frame))
     }
@@ -360,9 +359,10 @@ impl<S: Source> Sender<S> {
         let frame = match &c.block {
             None => FrameOwned::Define(DefinePartOwned { at, len, bytes }),
             Some(b) => {
-                let (track, first_item, next_item) = (b.track, b.first_item, b.next_item);
+                let (track, first_item) = (b.track, b.first_item);
+                let next = Next { track, item: b.next_item, known_to: b.known_to };
                 if whole {
-                    self.reaches(track, next_item);
+                    self.reaches(next);
                 }
                 FrameOwned::Block(BlockPartOwned { track, first_item, at, len, bytes })
             }
@@ -373,9 +373,9 @@ impl<S: Source> Sender<S> {
         frame
     }
 
-    /// Once the other side took the last frame given, it has `track` up to `next_item`.
-    fn reaches(&mut self, track: TrackNum, next_item: ItemNum) {
-        self.on_the_way.push_back(Reached { frames: self.sent, track, next_item });
+    /// Once the other side took the last frame given, it has a track up to `next`.
+    fn reaches(&mut self, next: Next) {
+        self.on_the_way.push_back(Reached { frames: self.sent, next });
     }
 }
 

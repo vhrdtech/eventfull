@@ -14,6 +14,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
+- `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
+- A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
+- `Planning::only` picks signals of a bank, `Planning::bank` plans one; `Outputs::change` and `lose` write it (FEED-11).
+- `check_pipeline` covers banks: `Tape::bank` makes one, and gaps are put into it (FEED-11).
+- `BankCursor` of `eventfull_store` reads a bank from a tick on, sealed and open, and goes on as it grows (FEED-11).
 - The bench `remote-look` takes `RUNS=`: a gathered project of many runs, each step measured apart (CORE-247).
 - `ReadView::answered` and `SourceView::answered` tell whether something a view lacked came; an own `SourceView` adds it (CORE-247).
 - `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
@@ -114,6 +120,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `ViewInfo` gains `path` and `own_group`, `ViewCx` gains `clock`, `own`, `cursor` and `signals`; literals set them (TL-394).
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
+- **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).
+- **Breaking:** `Attached` and `Begin` have `wanted`; literals add an empty list, hosts pass `eventfull_feed::wanted` (FEED-11).
+- **Breaking:** `GapCause::NotRecorded`, `News::Levels` and `TrackShape::Levels` are new; exhaustive matches add them (FEED-11).
+- **Breaking:** a `Gap` of a bank has 0 items; code that counts items must not refuse it (FEED-11).
+- **Breaking:** `WriteItems::push_levels` is new and required; a writer without banks returns an error (FEED-11).
+- **Breaking:** `Source::taken` takes a `Next`; `SupplyBlock` has `known_to` (FEED-11).
+- **Breaking:** `Receiver::take` returns `Taken`, an iterator of up to two news; take all of them (FEED-11).
+- **Breaking:** `Takes::Signals` and `Gives::Signals` are new; exhaustive matches add them (FEED-11).
+- **Breaking:** `Work::levels` of `eventfull_pipeline` is new and required; `Pipeline::levels` does nothing by default (FEED-11).
+- **Breaking:** `Held` of `eventfull_pipeline_testkit` has `signals` and `known_to`; literals add them (FEED-11).
+- **Breaking:** `StoreTrack` has `known_to`, `SourceError` has `Levels`; literals and exhaustive matches add them (FEED-11).
 - Takes ww_tape 81f8a5a1, which goes on past a lost older end and names tracks with unproven numbers (CORE-273).
 - Opening a gathered project of many runs over a link fetches a third less, in half the round trips (CORE-248).
 - **Breaking:** `IconLaneInput::map` and `SeriesLaneError::OneWay` are new; `IconLane::layout_states` and `layout_events` return `EventLaneError` (TL-391).
@@ -168,6 +185,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A late item at the left edge of a view keeps its own number (CORE-278).
 - An eframe app built with `eventfull_headless`'s harnesses gets the render state again (TL-75).
 - A zoomed-out view no longer misses open items that reach into it where sealed ones end before it (CORE-81).

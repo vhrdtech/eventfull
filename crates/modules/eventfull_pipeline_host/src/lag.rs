@@ -60,6 +60,7 @@ where
         let (track, start) = match news.map_err(|e| RunsError(Box::new(e)))? {
             Some(News::Events(batch)) => (batch.track, batch.items.starts.first().copied()),
             Some(News::Samples(batch)) => (batch.track, Some(batch.first_tick)),
+            Some(News::Levels(batch)) => (batch.track, Some(batch.from.0)),
             Some(_) => continue,
             None => return Ok((first, true)),
         };

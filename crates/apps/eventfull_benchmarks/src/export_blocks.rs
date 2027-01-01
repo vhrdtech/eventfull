@@ -159,6 +159,7 @@ impl Recording {
             run: writer.id(),
             id: track_def_id(&def),
             first_item: ItemNum::ZERO,
+            known_to: None,
         };
         writer.close(CloseAs::Closed)?;
         let batch: Vec<u8> = batch.iter().flat_map(|v| v.to_le_bytes()).collect();

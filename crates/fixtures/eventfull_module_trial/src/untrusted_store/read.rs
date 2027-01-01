@@ -8,7 +8,9 @@ use std::time::Duration;
 use eventfull_feed::{Begin, News, ReadItems as _, Receiver, Sender, go_on};
 use eventfull_feed_api::{AttachedOwned, GapCause, Input, Limits};
 use eventfull_feed_store::{StoreReader, StoreSource, StoreTrack};
+use eventfull_signal::Levels;
 use eventfull_store::{Pressure, Store};
+use ww_tape::levels::LevelBuf;
 use ww_tape::{ItemNum, Ratio64};
 
 /// How long a live item may wait for others.
@@ -34,6 +36,8 @@ pub(super) enum Piece {
         tick: Option<i64>,
         value: i16,
     },
+    /// What the signal of a bank is from a tick on; None where it is not known
+    Level { tick: i64, level: Option<u64> },
     /// Items that did not come. Two that follow each other for one reason are one
     Gap { first_item: u64, items: u64, cause: GapCause },
 }
@@ -58,12 +62,22 @@ impl Took {
         let Some(track) = news.track().map(|t| t.get()) else {
             return;
         };
-        let pieces = pieces(news);
+        let mut pieces = pieces(news);
+        match news {
+            // a gap of a bank is one of time: nothing is known from where it came
+            News::Gap(gap) if gap.items == 0 => {
+                let tick = self.marks.get(&track).copied().unwrap_or(i64::MIN);
+                pieces = vec![Piece::Level { tick, level: None }];
+            }
+            News::Levels(_) if !self.tracks.contains_key(&track) => pieces.insert(0, Piece::Level { tick: i64::MIN, level: None }),
+            _ => {}
+        }
         if let Some(until) = self.marks.get(&track) {
             for piece in &pieces {
                 let at = match piece {
                     Piece::Event { start, .. } => Some(*start),
                     Piece::Sample { tick, .. } => *tick,
+                    Piece::Level { tick, .. } => Some(*tick),
                     Piece::Gap { .. } => None,
                 };
                 assert!(at.is_none_or(|at| at >= *until), "track {track} was complete up to {until}, then came {piece:?}");
@@ -75,6 +89,9 @@ impl Took {
         let held = self.tracks.entry(track).or_default();
         for piece in pieces {
             add(held, piece);
+        }
+        if let News::Levels(batch) = news {
+            self.marks.insert(track, batch.to.0);
         }
     }
 
@@ -115,6 +132,19 @@ pub(super) fn pieces(news: &News) -> Vec<Piece> {
             });
             samples.collect()
         }
+        News::Levels(batch) => {
+            let word = |level: Levels<'_>| level.value.first().copied();
+            let mut room = LevelBuf::default();
+            let start = batch.start.level(0, &mut room).and_then(word);
+            let mut all = vec![Piece::Level { tick: batch.from.0, level: start }];
+            for run in &batch.runs {
+                assert_eq!(run.signal, 0, "a signal that no step says anything of");
+                let changes = run.changes.changes();
+                all.extend(changes.iter().map(|(tick, level)| Piece::Level { tick, level: word(level) }));
+                all.extend(run.gap.map(|(at, _)| Piece::Level { tick: at.0, level: None }));
+            }
+            all
+        }
         News::Gap(gap) => vec![Piece::Gap {
             first_item: gap.first_item.get(),
             items: gap.items,
@@ -125,6 +155,12 @@ pub(super) fn pieces(news: &News) -> Vec<Piece> {
 }
 
 fn add(held: &mut Vec<Piece>, piece: Piece) {
+    if let Piece::Level { level, .. } = &piece
+        && let Some(Piece::Level { level: before, .. }) = held.last()
+        && level == before
+    {
+        return;
+    }
     if let Piece::Gap { first_item, items, cause } = &piece
         && let Some(Piece::Gap { first_item: first, items: before, cause: same }) = held.last_mut()
         && same == cause
@@ -184,8 +220,12 @@ pub(super) fn check(who: &str, got: &Took, took: &Took, maybe: &Maybe, written: 
 
 fn is(got: &[Piece], full: &[Piece], written: Written) -> bool {
     match full.strip_prefix(got) {
-        Some([]) => true,
-        Some(missing) => written == Written::Open && missing.iter().all(|p| matches!(p, Piece::Gap { .. })),
+        // a bank that ends says nothing of the time after its last levels: that they are not known there need not be told
+        Some([] | [Piece::Level { level: None, .. }]) => true,
+        Some(missing) => {
+            let waits = |p: &Piece| matches!(p, Piece::Gap { .. } | Piece::Level { level: None, .. });
+            written == Written::Open && missing.iter().all(waits)
+        }
         None => false,
     }
 }
@@ -229,11 +269,12 @@ impl Reader {
         let mut source = StoreSource::new(Arc::clone(store), tracks, Pressure::Everything);
         let inputs = source.inputs().expect("the store has the tracks");
         let positions = receiver.begin_inputs(&inputs);
-        let answer = AttachedOwned { go_on: positions, limits: Limits::DEFAULT };
+        let answer = AttachedOwned { go_on: positions, limits: Limits::DEFAULT, wanted: vec![] };
         let begin = Begin {
             go_on: go_on(&inputs, &answer).expect("the receiver answers its attach"),
             limits: Limits::DEFAULT,
             delay_max: DELAY_MAX,
+            wanted: vec![],
         };
         let restarted = receiver.restarted();
         assert!(restarted.is_none(), "the tracks are of the run they were of: {restarted:?}");
@@ -252,7 +293,7 @@ impl Reader {
                 self.finished = true;
                 break;
             };
-            if let Some(news) = self.receiver.take(frame).expect("the store breaks no rule of the feed") {
+            for news in self.receiver.take(frame).expect("the store breaks no rule of the feed") {
                 self.took.take(&news);
                 all.push(news);
             }

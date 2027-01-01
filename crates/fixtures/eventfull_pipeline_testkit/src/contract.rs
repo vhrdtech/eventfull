@@ -8,7 +8,9 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed::{Begin, Carrier, FeedReader, News, ReadError, ReadItems, Receiver, Runs as _, SendError, Sender, Source, go_on};
+use eventfull_feed::{
+    Begin, Carrier, FeedReader, News, ReadError, ReadItems, Receiver, Runs as _, SendError, Sender, Source, go_on, wanted,
+};
 use eventfull_feed_api::{AttachOwned, HowOwned, Limits, RunId};
 use eventfull_module_api::{Module as _, Shape, ShapeOwned};
 use eventfull_pipeline_api::{
@@ -187,7 +189,7 @@ async fn job_kept(
         ended: BTreeSet::new(),
         how: HowOwned::Finished,
     };
-    fed(program, recording, output, patience).await
+    Box::pin(fed(program, recording, output, patience)).await
 }
 
 fn failed(call: &'static str, error: impl Into<Box<dyn Error + Send + Sync>>) -> ModuleFault {
@@ -299,6 +301,7 @@ async fn fed(program: &PipelineProgram, recording: &Recording, output_of: Output
         go_on: go_on(&inputs, &answer).map_err(|e| failed("attach", e))?,
         limits: answer.limits,
         delay_max: DELAY_MAX.into(),
+        wanted: wanted(&inputs, &answer).map_err(|e| failed("attach", e))?,
     };
     let mut sender = Sender::new(runs.source().expect("the items of the recording"));
     sender.begin(&begin).map_err(|e| failed("attach", e.to_string()))?;

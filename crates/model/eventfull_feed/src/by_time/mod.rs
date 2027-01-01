@@ -10,10 +10,12 @@ use std::ops::Range;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use eventfull_time::Tick;
 use exact_units::Bytes;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, Ratio64, TrackDefOwned, TrackKindOwned, TrackNum};
 
 use crate::batch::{EventBatch, News, SampleBatch};
+use crate::levels::LevelsParts;
 use crate::read::{NEWS_MAX, ReadItems};
 use clocks::Clocks;
 use moment::Moment;
@@ -84,6 +86,8 @@ struct Waiting {
     given: usize,
     /// The bytes of their payloads
     given_payload: usize,
+    /// Of a bank: what is left of it, and the ticks where it can be taken apart. Its "items" are the parts between those
+    levels: Option<(LevelsParts, Vec<i64>)>,
 }
 
 impl<R> ByTime<R> {
@@ -216,6 +220,7 @@ impl<R> ByTime<R> {
                 let apart = t.period().map(Ratio64::parts).is_some_and(|(ticks, samples)| ticks >= samples);
                 tick.saturating_add(i64::from(apart))
             }),
+            News::Levels(batch) => Some(batch.to.0),
             News::Mark(mark) => Some(mark.until.0),
             News::End(_) if t.ended => return, // said again after a resume
             News::End(_) => {
@@ -465,9 +470,23 @@ impl Waiting {
         let count = match &news {
             News::Events(b) if b.items.is_even() && last(b.first_item, b.items.len()).is_some() => b.items.len(),
             News::Samples(b) if b.is_even() && last_tick(b, period).is_some() => b.len(),
+            News::Levels(b) => {
+                let cuts = std::iter::once(b.from.0);
+                let parts = LevelsParts::new(b.clone());
+                let cuts: Vec<i64> = cuts.chain(parts.cuts().into_iter().filter(|t| *t < b.to.0)).collect();
+                let count = cuts.len();
+                return Self {
+                    news,
+                    since,
+                    count,
+                    given: 0,
+                    given_payload: 0,
+                    levels: Some((parts, cuts)),
+                };
+            }
             _ => 0,
         };
-        Self { news, since, count, given: 0, given_payload: 0 }
+        Self { news, since, count, given: 0, given_payload: 0, levels: None }
     }
 
     /// The bytes it takes, until its last item is given.
@@ -475,6 +494,8 @@ impl Waiting {
         let content = match &self.news {
             News::Events(batch) => batch.items.size(),
             News::Samples(batch) => batch.values.size().saturating_add(batch.flags.size()),
+            // once to give it whole, once in the order of time
+            News::Levels(batch) => batch.size().saturating_mul(2),
             _ => 0,
         };
         u64::try_from(content.saturating_add(size_of::<Self>())).unwrap_or(u64::MAX)
@@ -486,6 +507,7 @@ impl Waiting {
             News::Events(batch) => batch.items.starts.get(i).copied(),
             News::Samples(batch) if i == 0 => Some(batch.first_tick),
             News::Samples(batch) => batch.grid.tick(period?, number(batch.first_item, i)?),
+            News::Levels(_) => self.levels.as_ref()?.1.get(i).copied(),
             _ => None,
         }
     }
@@ -504,6 +526,11 @@ impl Waiting {
                 })
             }
             News::Samples(batch) => News::Samples(batch.part(range, self.tick(self.given, period)?)?),
+            News::Levels(batch) => {
+                let (parts, cuts) = self.levels.as_mut()?;
+                let to = cuts.get(until).map_or(batch.to, |t| Tick(*t));
+                News::Levels(parts.part(Tick(*cuts.get(self.given)?), to))
+            }
             _ => return None,
         };
         self.given = until;

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use eventfull_feed_api::Input;
 use eventfull_pipeline_api::{At, PipelineErrorOwned, StatusOwned};
+use eventfull_time::Tick;
 
 use crate::Policy;
 
@@ -14,9 +15,17 @@ use crate::Policy;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spot {
     /// At these items.
-    Items(Vec<At>),
+    Items(Vec<Place>),
     /// In a source, which has no items to count by: two deaths may be at different ones.
     Source,
+}
+
+/// An item that was not worked off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    at: At,
+    /// Of a bank of digital signals, up to where it was worked off: that goes on without an item too
+    known_to: Option<Tick>,
 }
 
 impl Spot {
@@ -25,13 +34,15 @@ impl Spot {
         if let Some(PipelineErrorOwned::Failed { at: Some(at), .. }) = &status.error
             && inputs.iter().any(|input| input.track == at.track)
         {
-            return Self::Items(vec![*at]);
+            let done = status.done.iter().find(|done| done.track == at.track);
+            return Self::Items(vec![Place { at: *at, known_to: done.and_then(|done| done.known_to) }]);
         }
         let first = |input: &Input| {
             let done = status.done.iter().find(|done| done.track == input.track && done.run == input.run);
-            At {
-                track: input.track,
-                item: done.map_or(input.first_item, |done| done.next_item),
+            let item = done.map_or(input.first_item, |done| done.next_item);
+            Place {
+                at: At { track: input.track, item },
+                known_to: done.and_then(|done| done.known_to),
             }
         };
         Self::Items(inputs.iter().map(first).collect())
@@ -40,7 +51,7 @@ impl Spot {
     /// The item, where there is one only.
     pub fn at(&self) -> Option<At> {
         match self {
-            Self::Items(items) if items.len() == 1 => items.first().copied(),
+            Self::Items(items) if items.len() == 1 => items.first().map(|place| place.at),
             _ => None,
         }
     }
@@ -53,9 +64,12 @@ impl fmt::Display for Spot {
             Self::Items(items) if items.is_empty() => return f.write_str("its start"),
             Self::Items(items) => items,
         };
-        for (n, at) in items.iter().enumerate() {
+        for (n, Place { at, known_to }) in items.iter().enumerate() {
             let or = if n == 0 { "" } else { " or " };
             write!(f, "{or}item {} of track {}", at.item.get(), at.track.get())?;
+            if let Some(Tick(tick)) = known_to {
+                write!(f, " at tick {tick}")?;
+            }
         }
         Ok(())
     }
@@ -103,7 +117,22 @@ mod tests {
     use super::*;
 
     fn spot(item: u64) -> Spot {
-        Spot::Items(vec![At { track: TrackNum::new(11), item: ItemNum::new(item) }])
+        quiet(item, None)
+    }
+
+    fn quiet(item: u64, known_to: Option<Tick>) -> Spot {
+        let at = At { track: TrackNum::new(11), item: ItemNum::new(item) };
+        Spot::Items(vec![Place { at, known_to }])
+    }
+
+    #[test]
+    fn a_bank_in_which_nothing_changed_still_went_on() {
+        let mut deaths = Deaths::new(&Policy::default());
+        let hours = |n: u64| Duration::from_secs(n * 3600);
+        assert_eq!(deaths.died(hours(0), &quiet(5, Some(Tick(100)))), None);
+        assert_eq!(deaths.died(hours(1), &quiet(5, Some(Tick(200)))), None, "a later time");
+        let end = deaths.died(hours(2), &quiet(5, Some(Tick(200)))).expect("the same place");
+        assert!(end.contains("item 5 of track 11 at tick 200"), "{end}");
     }
 
     #[test]

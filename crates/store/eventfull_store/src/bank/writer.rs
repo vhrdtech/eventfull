@@ -195,10 +195,12 @@ impl Own {
         let mut out = self.chain.out()?;
         let written = ww_tape::chunk::write_chunk(&mut block, out.next_id(), &head, &columns.columns(), 0);
         let written = written.map_err(|e| StoreError::Write(ww_tape::WriteError::Chunk(e)))?;
-        out.write_chunk(&head, &columns.columns())?;
         let chunk = block.get(..written).and_then(|b| Block::read(b).ok()).and_then(|b| b.chunk());
         let chunk = chunk.expect("a chunk just written reads");
+        // before the write: a chunk is refused before it is in the file, never kept there and written again
         let read = LevelsChunk::read(chunk, shape).map_err(summaries)?;
+        out.write_chunk(&head, &columns.columns())?;
+        // only once it is in the file: one that a full disk refused is counted when it is written at last
         Ok(self.summaries.add(&head, read.directory()))
     }
 }

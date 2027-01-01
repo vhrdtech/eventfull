@@ -42,7 +42,7 @@ fn each_fault_of_an_author_gives_a_sentence() {
         (TakeFault::SamplesBackInTime, "track 1"),
         (TakeFault::StartsItems, "track 2 has no samples"),
         (TakeFault::LosesTooMany, "track 2"),
-        (TakeFault::StateTrack, "track 2: a feed carries events and series only"),
+        (TakeFault::StateTrack, "track 2: a feed carries events, series and banks of signals only"),
         (TakeFault::Idle, "gave nothing"),
     ];
     let mut wrong = Vec::new();

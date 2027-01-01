@@ -12,7 +12,7 @@ use eventfull_feed::{
     Begin, CarrierHalf, Cut, CutLimits, CutPart, Cutter, EventItems, FeedReader, ReadItems as _, Receiver, Sender, Source, Supply,
     SupplyBlock, TrackForm, halves,
 };
-use eventfull_feed_api::{AttachOwned, AttachedOwned, EndOwned, FeedErrorOwned, Gap, GapCause, HowOwned, Limits};
+use eventfull_feed_api::{AttachOwned, AttachedOwned, EndOwned, FeedErrorOwned, Gap, GapCause, HowOwned, Limits, Next};
 use eventfull_module::feed::{FeedModule, ModuleCarrier};
 use eventfull_pipeline::Item as _;
 use futures_lite::future::block_on;
@@ -62,6 +62,7 @@ impl HostileFeed {
             go_on: request.go_on.clone(),
             limits: request.limits,
             delay_max: Duration::ZERO,
+            wanted: vec![],
         };
         sender.begin(&begin).map_err(|e| refused(e.to_string()))?;
         let mut talk = Talk {
@@ -73,7 +74,7 @@ impl HostileFeed {
         let thread = thread::Builder::new().name("hostile".to_owned());
         let spawned = thread.spawn(move || block_on(poll_fn(|cx| talk.poll(cx))));
         spawned.map_err(|e| refused(format!("no thread for the job: {e}")))?;
-        Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT })
+        Ok(AttachedOwned { go_on: Vec::new(), limits: Limits::DEFAULT, wanted: vec![] })
     }
 }
 
@@ -144,7 +145,7 @@ impl Source for Script {
         None
     }
 
-    fn taken(&mut self, _: TrackNum, _: ItemNum) {}
+    fn taken(&mut self, _: Next) {}
 }
 
 impl Script {
@@ -278,6 +279,7 @@ fn swollen(form: &TrackForm) -> Result<SupplyBlock, Failure> {
         first_item: ItemNum::ZERO,
         next_item: ItemNum::new(MANY.into()),
         bytes: Arc::from(bytes),
+        known_to: None,
     })
 }
 
