@@ -2150,6 +2150,7 @@ checked against the code on 3 Dec 2026.
   - A delete that fails (a reader has the file open on Windows) is told by `Store::keep_now` (`Undeleted`) and tried again while the
     project is open. One that failed until the end is tried when the run is written again. Each file is told until it is gone.
     Only the file of the piece's own name is deleted, never a copy with a label. A run written again takes its deletes back first.
+  - A file that is missing with no entry and no close that names it is lost, also to a follower, and never told as let go of.
   - A reader in another process that has a file open reads on, or tells the hole with its rule.
   - A track's bytes stay below the window, a batch and two pieces, its definitions counted. Late items have the same bound once more.
   - What went reads as a hole with its rule and reason (`HoleWhy::Dropped`), at every open the same, also zoomed out.

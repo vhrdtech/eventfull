@@ -335,6 +335,13 @@ impl StreamFollow {
         }
     }
 
+    /// Of a folder: take the pieces that the close `b` names as removed.
+    fn pieces_removed(&mut self, b: &Block<'_>) {
+        if let Some((w, close)) = self.watch.as_mut().zip(ww_tape::piece::CloseBlock::read(b).ok()) {
+            w.removed(close.removed().map(|hole| (hole.first, hole.last)));
+        }
+    }
+
     /// Of a folder: the chunks of `track` of `tracks` that are gone from it, or that entries name as `named`, leave it. Whether any
     /// did.
     fn let_gone_go(
@@ -410,6 +417,7 @@ impl StreamFollow {
                         self.described.at_piece(Some(h.head().ident.owner));
                     }
                 }
+                BlockKind::Close => self.pieces_removed(&b),
                 BlockKind::Records => self.definitions(&b, passed),
                 BlockKind::Events => {
                     let Some(e) = IndexEntry::of_block(0, &b) else { continue };

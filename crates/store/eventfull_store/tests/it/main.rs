@@ -53,6 +53,7 @@ mod keep_banks;
 mod keep_files;
 mod keep_judges;
 mod keep_kills;
+mod keep_lost;
 mod keep_middle;
 mod keep_outputs;
 mod keep_window;

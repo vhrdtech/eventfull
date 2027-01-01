@@ -1,11 +1,15 @@
 //! What goes from a track's folder of piece files while it is followed (CORE-277): pieces that another process deletes, and those
 //! an entry names whose files a stop left.
+//!
+//! What is missing counts as let go of only where an entry or a close of the chain names it, and is lost else: a file that a person
+//! removed, a chunk that is damaged. An entry is on the disk before a file it names goes, but the project file was read before the
+//! folder was looked at. So what misses with its file, and nothing names, is lost once it is missing at the next look too.
 
 use std::collections::BTreeSet;
 
 use crate::error::StoreError;
 use crate::keep_hole::Gone;
-use crate::live::{ChunkList, FolderPieces};
+use crate::live::{ChunkList, FolderPieces, Gap};
 
 /// The folder of a stream being followed, as it was last looked at.
 pub(crate) struct FolderWatch {
@@ -14,6 +18,12 @@ pub(crate) struct FolderWatch {
     there: BTreeSet<u64>,
     /// The items that entries name as let go of
     named: Gone,
+    /// The pieces that closes name as removed
+    removed: Gone,
+    /// What was missing at the last look with no name for it
+    unnamed: Gone,
+    /// Some of it was missing for the first time
+    is_unsure: bool,
     /// The newest piece the walk read, and whether it passed one over since the last look
     newest: Option<u64>,
     has_passed: bool,
@@ -25,6 +35,9 @@ impl FolderWatch {
             folder,
             there: BTreeSet::new(),
             named: Gone::default(),
+            removed: Gone::default(),
+            unnamed: Gone::default(),
+            is_unsure: false,
             newest: None,
             has_passed: true,
         }
@@ -36,11 +49,16 @@ impl FolderWatch {
         self.newest = Some(seq);
     }
 
+    /// A close names the pieces of `holes` as removed, each from its first to its last.
+    pub(crate) fn removed(&mut self, holes: impl Iterator<Item = (u64, u64)>) {
+        self.removed = self.removed.with(holes.map(|(first, last)| (first, last.saturating_add(1))));
+    }
+
     /// Look at the folder after a walk: the chunks of `sealed` whose piece is gone, or whose items entries name as `named`, leave it.
     /// Whether anything changed.
     pub(crate) fn settle(&mut self, sealed: &mut ChunkList, named: Gone) -> Result<bool, StoreError> {
         let there: BTreeSet<u64> = self.folder.listed()?.iter().map(|f| f.seq).collect();
-        let same = self.there.is_subset(&there) && self.named == named && !self.has_passed;
+        let same = self.there.is_subset(&there) && self.named == named && !self.has_passed && !self.is_unsure;
         self.there = there;
         if same {
             return Ok(false);
@@ -67,7 +85,30 @@ impl FolderWatch {
         told.drop_between(gone.range(first..).map(|seq| *seq..*seq + 1));
         sealed.drop_before(first);
         sealed.drop_between(|seq| gone.contains(&seq));
-        sealed.tell_gaps();
+        let said = self.said(&sealed.gaps());
+        sealed.tell_gaps(&said);
         Ok(true)
+    }
+
+    /// The items in `gaps` that were let go of, as far as it is known now.
+    fn said(&mut self, gaps: &[Gap]) -> Gone {
+        let (mut said, mut unnamed, mut fresh) = (Vec::new(), Vec::new(), Vec::new());
+        for gap in gaps {
+            let pieces = (gap.before.map_or(0, |seq| seq + 1), gap.after);
+            if gap.before.is_some() && pieces.0 < pieces.1 && self.removed.left_of(pieces).is_empty() {
+                said.push(gap.items);
+                continue;
+            }
+            said.extend(self.named.part_of(gap.items));
+            let left = self.named.left_of(gap.items);
+            let is_file_missing = (pieces.0..pieces.1).any(|seq| !self.there.contains(&seq));
+            if is_file_missing {
+                fresh.extend(left.iter().flat_map(|items| self.unnamed.left_of(*items)));
+            }
+            unnamed.extend(left);
+        }
+        self.is_unsure = !fresh.is_empty();
+        self.unnamed = unnamed.into_iter().collect();
+        Gone::default().with(said.into_iter().chain(fresh))
     }
 }

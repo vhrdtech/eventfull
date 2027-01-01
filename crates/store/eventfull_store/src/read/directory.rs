@@ -453,6 +453,11 @@ impl Directory {
         }
     }
 
+    /// Every item before `end` was dropped and none behind it up to the first held, whatever was said before.
+    pub(crate) fn set_front(&mut self, end: u64, last_tick: i64) {
+        (self.dropped, self.dropped_last_tick) = (end, last_tick);
+    }
+
     /// Past the last item dropped with its piece; 0 when none was.
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped
