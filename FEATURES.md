@@ -2158,6 +2158,8 @@ checked against the code on 3 Dec 2026.
   - `SetKeepRule` has the window (an age, bytes, or both: the first reached), the most bytes that wait for a judge and the most that
     are kept. Its four settings: a judge that hangs (drop and tell, or stop recording), a full budget (keep the first, or the
     newest), a thin overview of what went, and what is written to disk (kept stretches while the session is recorded, nothing, the window).
+  - `KeepRule::around` is a list of at most 8: errors, or warnings too, with a margin before and after, 10 ms each by default. A
+    stretch is what its entries ask for together. Empty by default. A margin above an hour is refused. Core wire `w4.28`.
   - A rule never covers data recorded before it. Its writer says with `KeepRuleFrom` from which item it holds. An undo or a redo of a
     rule needs that anew. An item goes only when every rule since it was recorded lets it go (`KeepState::rules_over`).
   - `KeptStretch` names spans, their margins applied, and who asked: a person, a trigger or a judge, for which item and why.
@@ -2193,6 +2195,17 @@ checked against the code on 3 Dec 2026.
   - A handle dropped without `Judge::finished` holds as a hung judge does, until one of its name takes its place and its mark.
   - `Store::take_judge_notices` tells each once: half of `wait_max` waits, data goes unjudged, the run stopped. `Store::keep_now`
     tells what the window, the judges and the stretches hold.
+  - The judge that keeps data around errors is the reader of a decoder's items, not the decoder: `Store::around_judge`, and
+    `AroundItems` for a decoder a host runs itself. It names a stretch first and moves its mark after, the margin before behind.
+  - A stretch reaches past the item by the margin or by the item's own length, whichever is longer. Those that touch join. A join
+    is cut at 16 stretches, so a storm of errors holds no data back.
+  - `KeepNow::around` counts stretches named and refused, cuts, items nobody could look at or that came late (CORE-285), and names
+    the readers that are no judge because the track has 16 already. With a rule such a reader is refused.
+  - A pipeline job is a judge of each live input by itself (`runs/judging.rs` in `eventfull_feed_store`): its mark follows what its
+    outputs are complete up to, never the job's word alone. An error is looked at as it is written, before any mark passes it.
+  - The judge stays over the restarts of a job. An error from before a program died is named, or its batch is read again. A job that
+    finished or was stopped holds nothing; one that failed has its errors named and leaves its mark to the next of its name.
+  - A job whose outputs share no clock with an input moves that input's mark one status late, by what it had worked off.
   - A track holds at most its window, `wait_max`, `kept_max`, the piece being written and a batch of pieces on their way out.
   - Marks are kept over a restart in a project file, core wire `w4.27`. A saved judge counts as hung until one of its name begins;
     `Store::let_judge_go` lets one go whose module is no more. At most 64 marks a judge wait for a sync.
@@ -2208,13 +2221,17 @@ checked against the code on 3 Dec 2026.
     late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
-    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`; the folder: `stream_place.rs`,
+    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`, `keep_around.rs`; the folder: `stream_place.rs`,
     `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`.
   - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_kills.rs`: a stop after each operation on the files, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
     `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
-    `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`; `WindowOp` (judges too)
+    `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`, `keep_around.rs`; `WindowOp` (judges too)
     and `BankOp` under a rule.
+- 📋 **CORE-285 late-errors-kept**
+  - Late items of a decoder's track go to a run of their own, where no reader looks at their flags. An error among them keeps no
+    data around it. `KeepNow::around` counts late items, errors or not (CORE-277).
+  - To do: the reader of a decoder's items reads its late items too, and a pipeline's feed gives them with their flags.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

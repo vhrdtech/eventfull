@@ -13,6 +13,7 @@
 //! Names and texts come from modules and files: a reader cleans them before it shows them, as any other text.
 
 use exact_units::{Bytes, Nanos};
+use shrink_wrap::ArrayVec;
 use shrink_wrap::prelude::*;
 
 use crate::entry::FactRef;
@@ -42,6 +43,10 @@ pub const JUDGES_MAX: usize = 16;
 pub const HOLES_MAX: usize = 4096;
 /// Counts of one track's [NotKept]s; what more names ask for is counted under [NamedBy::Others].
 pub const NOT_KEPT_COUNTS_MAX: usize = 64;
+/// Entries of one rule's [KeepRule::around].
+pub const KEEP_AROUND_MAX: usize = 8;
+/// The longest margin of a [KeepAround]: an hour. A longer one would hold a track's data back for as long.
+pub const KEEP_MARGIN_MAX: Nanos<u64> = Nanos::new(3_600_000_000_000);
 /// Rules of one track that data still there may be under. Past it the oldest is forgotten: what only it covered stays.
 pub const KEEP_RULES_MAX: usize = 256;
 
@@ -53,7 +58,7 @@ pub const KEEP_RULES_MAX: usize = 256;
 ///
 /// Kept stretches are held by whole pieces, which [Self::kept_max] counts: one at the edge of it may be kept in part. What was
 /// recorded before the track's rule is in none of these bounds, as no rule covers it.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct KeepRule {
     pub window: KeepWindow,
     /// Most bytes past the window that wait for a judge; never 0.
@@ -65,6 +70,12 @@ pub struct KeepRule {
     /// A thin overview of what goes stays: a few values for each stretch.
     pub overview: bool,
     pub disk: KeepOnDisk,
+    /// What a decoder of the track calls an error or a warning keeps the data around it, as each of these asks: the
+    /// stretch is what they ask for together. Empty, the default, keeps nothing by itself. At most
+    /// [KEEP_AROUND_MAX](crate::KEEP_AROUND_MAX).
+    #[default = Default::default()]
+    #[since = "w4.28"]
+    pub around: ArrayVec<KeepAround, KEEP_AROUND_MAX>,
 }
 
 impl KeepRule {
@@ -78,8 +89,43 @@ impl KeepRule {
             full: OnKeptFull::KeepFirst,
             overview: true,
             disk: KeepOnDisk::KeptWhileRecording,
+            around: ArrayVec::new(),
         }
     }
+
+    /// How far before an item its stretch may begin, as the widest of [Self::around] asks: a judge's mark stays that far
+    /// behind what it has looked at.
+    pub fn before_max(&self) -> Nanos<u64> {
+        self.around.iter().map(|a| a.before).max().unwrap_or(Nanos::new(0))
+    }
+}
+
+/// Items of a decoder that keep the data around them, and how much of it ([KeepRule::around]).
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct KeepAround {
+    pub what: AroundWhat,
+    /// Kept before the item's start, at most [KEEP_MARGIN_MAX](crate::KEEP_MARGIN_MAX).
+    pub before: Nanos<u64>,
+    /// Kept after the item's end, at most [KEEP_MARGIN_MAX](crate::KEEP_MARGIN_MAX); the item's own length where that is
+    /// longer.
+    pub after: Nanos<u64>,
+}
+
+impl Default for KeepAround {
+    /// Errors, with 10 ms before and after them.
+    fn default() -> Self {
+        let margin = Nanos::new(10_000_000);
+        Self { what: AroundWhat::Errors, before: margin, after: margin }
+    }
+}
+
+/// Which items a [KeepAround] is about, by the flags their decoder set.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum AroundWhat {
+    /// Those it calls errors.
+    Errors,
+    /// Those it calls warnings, and errors too.
+    Warnings,
 }
 
 /// The newest part of a track, always held: as long and as large as both bounds allow. One of them at least, none of them 0.
@@ -120,7 +166,7 @@ pub enum KeepOnDisk {
 
 /// The rule of track `track` of run `run` from now on; none turns it off. The rule before undoes it. It covers nothing until
 /// a [KeepRuleFrom], and an undo of it brings no data back.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct SetKeepRule {
     pub run: RunId,
     pub track: TrackId,
@@ -274,7 +320,7 @@ pub struct Unjudged<'i> {
 }
 
 /// A rule data still there may be under, as a run's state keeps it.
-#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct RuleSince {
     /// The entry that put it in force, and who made it, when.
     pub by: FactRef,
@@ -356,6 +402,9 @@ pub enum KeepRefusal {
     TooManyKept,
     /// A name or a text is empty or too long, or a list is.
     BadText,
+    /// A margin of [KeepRule::around] is longer than `max`.
+    #[since = "w4.28"]
+    LongMargin { max: Nanos<u64> },
 }
 
 /// A setting of a [KeepRule] that may not be 0.

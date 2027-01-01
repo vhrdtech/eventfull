@@ -240,6 +240,22 @@ impl Runs for Noted {
         })
     }
 
+    fn for_job(&self) -> Result<Self, RunsError> {
+        Ok(Self {
+            runs: self.runs.for_job()?,
+            is_live: self.is_live,
+            asked: Arc::clone(&self.asked),
+        })
+    }
+
+    fn worked(&self, done: &[Position]) -> Result<(), RunsError> {
+        self.runs.worked(done)
+    }
+
+    fn over(&self, how: &HowOwned) -> Result<(), RunsError> {
+        self.runs.over(how)
+    }
+
     fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {
         self.runs.newest()
     }
@@ -276,7 +292,7 @@ pub(crate) struct Trials {
 }
 
 impl Trials {
-    fn new(started: Arc<Mutex<Vec<String>>>) -> Self {
+    pub(crate) fn new(started: Arc<Mutex<Vec<String>>>) -> Self {
         Self::of(PROGRAM.module, started)
     }
 
@@ -378,8 +394,8 @@ impl Programs for Stuck {
 }
 
 /// A job at work, and all that the test sees and moves.
-struct Bench {
-    handle: JobHandle,
+pub(crate) struct Bench {
+    pub(crate) handle: JobHandle,
     working: JoinHandle<Result<Ended, HostError>>,
     clock: Arc<Hand>,
     asked: Arc<Mutex<Asked>>,
@@ -388,12 +404,12 @@ struct Bench {
 }
 
 /// What a job works on, and how.
-struct Plan {
-    settings: TrialSettings,
-    on: [bool; 2],
-    is_live: bool,
-    gates: Vec<u64>,
-    policy: Policy,
+pub(crate) struct Plan {
+    pub(crate) settings: TrialSettings,
+    pub(crate) on: [bool; 2],
+    pub(crate) is_live: bool,
+    pub(crate) gates: Vec<u64>,
+    pub(crate) policy: Policy,
 }
 
 impl Default for Plan {
@@ -436,13 +452,22 @@ impl Bench {
         place: Place<P>,
         started: Arc<Mutex<Vec<String>>>,
     ) -> Self {
-        let (into, clock) = (output(), Arc::new(Hand::default()));
+        let into = output();
+        let runs = tape.runs(&into);
+        Self::start_over(request, plan, (runs, into), place, started)
+    }
+
+    /// The same over `runs`, which put their output into the store beside them.
+    pub(crate) fn start_over<P: Programs>(
+        request: RequestOwned,
+        plan: Plan,
+        (runs, into): (StoreRuns, Arc<Store>),
+        place: Place<P>,
+        started: Arc<Mutex<Vec<String>>>,
+    ) -> Self {
+        let clock = Arc::new(Hand::default());
         let asked = Arc::new(Mutex::new(Asked { gates: plan.gates, ..Asked::default() }));
-        let runs = Noted {
-            runs: tape.runs(&into),
-            is_live: plan.is_live,
-            asked: Arc::clone(&asked),
-        };
+        let runs = Noted { runs, is_live: plan.is_live, asked: Arc::clone(&asked) };
         let (job, handle) = Job::new(place, request, runs, plan.policy);
         let job = job.with_timer(Arc::new(Clock(Arc::clone(&clock))));
         let working = tokio::spawn(job.run());
@@ -455,7 +480,7 @@ impl Bench {
     }
 
     /// Waits until the job was started again `restarts` times and the first `item` items are worked off for good.
-    async fn worked(&self, restarts: u32, item: u64) -> View {
+    pub(crate) async fn worked(&self, restarts: u32, item: u64) -> View {
         let is_there = |view: &View| view.restarts == restarts && view.state == State::Runs && done(view) == item;
         let view = self.handle.wait_for(is_there).await;
         assert!(is_there(&view), "it is over before: {view:?}");
@@ -471,12 +496,12 @@ impl Bench {
     }
 
     /// The process of the program that was started last.
-    fn process(&self) -> String {
+    pub(crate) fn process(&self) -> String {
         lock(&self.started).last().expect("a program was started").clone()
     }
 
     /// Sends the signal `name` to the program that was started last.
-    fn signal(&self, name: &str) {
+    pub(crate) fn signal(&self, name: &str) {
         send(&self.process(), name);
     }
 
@@ -490,7 +515,7 @@ impl Bench {
         }
     }
 
-    async fn ended(&mut self) -> Ended {
+    pub(crate) async fn ended(&mut self) -> Ended {
         (&mut self.working)
             .await
             .expect("the job does not panic")

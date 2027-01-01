@@ -285,7 +285,7 @@ impl Keeping {
             self.let_go.retain(|_| !over.next().unwrap_or(false));
             self.settled = Settled::default();
         }
-        let Some(in_force) = self.rules.last().copied() else {
+        let Some(in_force) = self.rules.last().cloned() else {
             return Vec::new();
         };
         let kept_max = in_force.rule.kept_max.get();
@@ -433,7 +433,7 @@ impl Keeping {
 
     /// The rule in force.
     pub(crate) fn in_force(&self) -> Option<KeepRule> {
-        self.rules.last().map(|r| r.rule)
+        self.rules.last().map(|r| r.rule.clone())
     }
 
     /// Whether a rule covers items: its writer said from which on.

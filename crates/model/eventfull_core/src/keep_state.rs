@@ -9,10 +9,10 @@ use exact_units::Bytes;
 use crate::entry::{CallOwned, EntryRef, FactRef};
 use crate::ids::{RunId, TrackId};
 use crate::keep::{
-    DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HoldKept, HoleOwned, JUDGES_MAX, JudgeMarksOwned, KEEP_NAME_BYTES_MAX,
-    KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting,
-    KeptNowOwned, KeptSpan, KeptStretchOwned, MarkOfJudgeOwned, NOT_KEPT_COUNTS_MAX, NamedByOwned, NotKeptCountOwned, NotKeptOwned,
-    NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince, SetKeepRule,
+    AroundWhat, DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HoldKept, HoleOwned, JUDGES_MAX, JudgeMarksOwned,
+    KEEP_MARGIN_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal,
+    KeepRule, KeepRuleFrom, KeepSetting, KeptNowOwned, KeptSpan, KeptStretchOwned, MarkOfJudgeOwned, NOT_KEPT_COUNTS_MAX, NamedByOwned,
+    NotKeptCountOwned, NotKeptOwned, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince, SetKeepRule,
 };
 use crate::keep_holes::{HoleAt, Holes, joined};
 use crate::model::{Applied, ProjectModel, RunState};
@@ -211,8 +211,15 @@ fn check_rule(rule: &KeepRule) -> Result<(), KeepRefusal> {
     }
     let unknown = matches!(rule.hung, OnHungJudge::Unknown(_))
         || matches!(rule.full, OnKeptFull::Unknown(_))
-        || matches!(rule.disk, KeepOnDisk::Unknown(_));
-    if unknown { Err(KeepRefusal::UnknownKind) } else { Ok(()) }
+        || matches!(rule.disk, KeepOnDisk::Unknown(_))
+        || rule.around.iter().any(|a| matches!(a.what, AroundWhat::Unknown(_)));
+    if unknown {
+        return Err(KeepRefusal::UnknownKind);
+    }
+    if rule.around.iter().any(|a| a.before.max(a.after) > KEEP_MARGIN_MAX) {
+        return Err(KeepRefusal::LongMargin { max: KEEP_MARGIN_MAX });
+    }
+    Ok(())
 }
 
 fn check_name(name: &str) -> Result<(), KeepRefusal> {
@@ -297,6 +304,11 @@ impl CallOwned {
         matches!(self, Self::JudgeMarks(_))
     }
 
+    /// Whether this sets a rule that keeps around items, which a reader of the first keep rules would lose.
+    pub(crate) fn keeps_around(&self) -> bool {
+        matches!(self, Self::SetKeepRule(s) if s.rule.as_ref().is_some_and(|r| !r.around.is_empty()))
+    }
+
     /// Whether the state tells all that this call says and nothing undoes it: a run makes them for as long as it is written.
     pub(crate) fn is_told_by_state(&self) -> bool {
         matches!(self, Self::Dropped(_) | Self::NotKept(_) | Self::JudgeMarks(_))
@@ -352,11 +364,11 @@ impl ProjectModel {
         }
         let (actor, wall) = self.turned_by_now();
         let r = self.run_with_data(s.run, [s.track])?;
-        let old = r.keep.rule(s.track).map(|r| r.rule);
+        let old = r.keep.rule(s.track).map(|r| r.rule.clone());
         if old == s.rule {
             return Ok(Vec::new());
         }
-        match s.rule {
+        match s.rule.clone() {
             None => _ = r.keep.rules.remove(&s.track),
             Some(rule) => {
                 let rules = r.keep.rules.entry(s.track).or_default();
@@ -366,7 +378,7 @@ impl ProjectModel {
                 }
             }
         }
-        Ok(vec![CallOwned::SetKeepRule(SetKeepRule { rule: old, ..*s })])
+        Ok(vec![CallOwned::SetKeepRule(SetKeepRule { rule: old, run: s.run, track: s.track })])
     }
 
     fn keep_rule_from(&mut self, f: &KeepRuleFrom) -> Applied {
@@ -599,6 +611,13 @@ impl ProjectModel {
     pub(crate) fn has_judges(&self) -> bool {
         let own = |run: &RunId| !self.contributed.runs.contains(run);
         self.state.runs.iter().any(|(run, r)| !r.keep.judges.is_empty() && own(run))
+    }
+
+    /// Whether a rule of a run of the project's own keeps around items.
+    pub(crate) fn has_rules_around(&self) -> bool {
+        let own = |run: &RunId| !self.contributed.runs.contains(run);
+        let around = |keep: &KeepState| keep.rules.values().flatten().any(|r| !r.rule.around.is_empty());
+        self.state.runs.iter().any(|(run, r)| own(run) && around(&r.keep))
     }
 
     /// Whether a run of the project's own has anything of keep rules.

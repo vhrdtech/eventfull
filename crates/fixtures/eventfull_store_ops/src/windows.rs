@@ -406,7 +406,7 @@ impl Check {
 
     /// The rule in force.
     fn rule(&self) -> Option<KeepRule> {
-        self.store().run_state(self.run)?.keep.rule(self.track).map(|r| r.rule)
+        self.store().run_state(self.run)?.keep.rule(self.track).map(|r| r.rule.clone())
     }
 
     /// The start of the item `back` before the newest.
@@ -440,7 +440,7 @@ impl Check {
                 };
                 let rule = (mib % 4 > 0).then(rule);
                 self.wait_max = self.wait_max.max(wait.bytes());
-                self.may_stop |= rule.is_some_and(|r| r.hung == OnHungJudge::StopRecording);
+                self.may_stop |= rule.as_ref().is_some_and(|r| r.hung == OnHungJudge::StopRecording);
                 self.rules += 1;
                 self.store()
                     .call_as(PERSON, CallOwned::SetKeepRule(SetKeepRule { run: self.run, track: self.track, rule }))?;

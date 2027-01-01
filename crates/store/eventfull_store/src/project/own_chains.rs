@@ -355,7 +355,7 @@ impl OwnChains {
             let track = TrackId(*track);
             let keep = |run: &RunId| model.state.runs.get(run).map(|r| &r.keep);
             let rules = keep(run).and_then(|k| k.rules.get(&track)).map_or(&[][..], Vec::as_slice);
-            let of = c.late_of.and_then(|of| keep(&of)?.rule(track).map(|r| r.rule));
+            let of = c.late_of.and_then(|of| keep(&of)?.rule(track).map(|r| r.rule.clone()));
             // a stretch kept of the track's own run holds its late items too
             let mut held = keep(run).map_or_else(Vec::new, |k| k.held(track));
             for span in c.late_of.and_then(|of| keep(&of)).into_iter().flat_map(|k| k.held(track)) {
@@ -545,7 +545,7 @@ impl OwnChains {
                 going.push(Going {
                     spans: vec![span],
                     seqs: vec![g.piece.seq],
-                    rule: *g.rule,
+                    rule: g.rule.clone(),
                     why: g.why,
                     behind,
                 });

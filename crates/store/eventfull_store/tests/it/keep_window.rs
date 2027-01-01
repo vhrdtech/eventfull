@@ -98,7 +98,7 @@ fn a_window_of_bytes_keeps_the_newest_and_tells_the_rest() {
     let mut w = begin(&store);
     let run = w.id();
     let rule = window(None, Some(4 * MIB));
-    let set = store.set_keep_rule(None, (run, rx_id()), rule).expect("a rule");
+    let set = store.set_keep_rule(None, (run, rx_id()), rule.clone()).expect("a rule");
     assert_eq!(set.kept_by, None, "it takes effect");
     let by = store.run_state(run).expect("run").keep.rule(rx_id()).expect("a rule").by;
     push(&mut w, 0, 20_000);
@@ -289,7 +289,7 @@ fn a_series_keeps_its_window() {
     let run = w.id();
     store.set_current(run).expect("current");
     let rule = window(None, Some(MIB));
-    set(&store, run, id, Some(rule));
+    set(&store, run, id, Some(rule.clone()));
     for s in 0..3000 {
         w.push_samples(20, &crate::series::wave_i32(1000, s)).expect("samples");
     }
@@ -618,7 +618,7 @@ fn items_open_at_a_rule_stay_through_a_close() {
         let mut w = begin(&store);
         let run = w.id();
         let rule = window(None, Some(MIB));
-        set(&store, run, rx_id(), Some(rule));
+        set(&store, run, rx_id(), Some(rule.clone()));
         push(&mut w, 0, 3000);
         set(&store, run, rx_id(), None);
         let end = 3000 + len;
@@ -645,7 +645,7 @@ fn late_items_from_before_a_rule_stay() {
         push(&mut w, 0, 2000);
         let rule = window(None, Some(MIB));
         if turned_off {
-            set(&store, run, rx_id(), Some(rule));
+            set(&store, run, rx_id(), Some(rule.clone()));
             push_late(&mut w, 0, 3);
             set(&store, run, rx_id(), None);
         }
@@ -674,7 +674,7 @@ fn late_items_go_by_the_rule_too() {
     let mut w = begin(&store);
     let run = w.id();
     let rule = window(None, Some(MIB));
-    set(&store, run, rx_id(), Some(rule));
+    set(&store, run, rx_id(), Some(rule.clone()));
     push(&mut w, 0, 1000);
     let mut ticks = Vec::new();
     let mut entries = BTreeMap::new();
@@ -692,7 +692,7 @@ fn late_items_go_by_the_rule_too() {
     let late = late_run(&store, run);
     see_dropped(&store, late, &mut entries);
     let state = store.run_state(late).expect("its state");
-    assert_eq!(state.keep.rule(rx_id()).map(|r| r.rule), Some(rule), "the rule of the track's own run");
+    assert_eq!(state.keep.rule(rx_id()).map(|r| &r.rule), Some(&rule), "the rule of the track's own run");
     let mut next = 0;
     for (first, end) in entries.into_values().flatten() {
         assert_eq!(first, next, "each number once, none left out");
@@ -886,7 +886,7 @@ fn bytes_left(end: u64) {
     let run = w.id();
     store.spill(&path).expect("moved");
     let rule = window(None, Some(MIB));
-    let EntryRef::Fact(by) = store.set_keep_rule(None, (run, rx_id()), rule).expect("a rule").entry else {
+    let EntryRef::Fact(by) = store.set_keep_rule(None, (run, rx_id()), rule.clone()).expect("a rule").entry else {
         panic!("a fact")
     };
     store

@@ -6,6 +6,7 @@ use eventfull_core::*;
 use eventfull_time::TickSpan;
 use exact_units::{Bytes, Nanos};
 use proptest::prelude::*;
+use shrink_wrap::ArrayVec;
 use shrink_wrap::prelude::*;
 
 use crate::entries::ACTOR;
@@ -26,6 +27,15 @@ fn rule(seconds: u64) -> KeepRule {
 
 fn newest(seconds: u64) -> KeepRule {
     KeepRule { full: OnKeptFull::KeepNewest, ..rule(seconds) }
+}
+
+/// [rule] that keeps around items as each of `around` asks.
+fn around(seconds: u64, around: &[KeepAround]) -> KeepRule {
+    let mut list = ArrayVec::new();
+    for a in around {
+        list.push(*a).expect("as many as a rule takes");
+    }
+    KeepRule { around: list, ..rule(seconds) }
 }
 
 fn try_apply(m: &mut ProjectModel, wall: i64, call: &CallOwned) -> Result<FactRef, Refusal> {
@@ -161,6 +171,7 @@ fn a_rule_without_a_bound_is_refused_by_name() {
     let m = begun();
     let of = |age: Option<u64>, bytes: Option<u64>| KeepWindow { age: age.map(Nanos::new), bytes: bytes.map(Bytes::new) };
     let zero = |s| KeepRefusal::Zero(s);
+    let too_long = Nanos::new(KEEP_MARGIN_MAX.get() + 1);
     let cases = [
         (KeepRule { window: of(None, None), ..rule(1) }, KeepRefusal::NoWindow),
         (KeepRule { window: of(Some(0), Some(5)), ..rule(1) }, zero(KeepSetting::WindowAge)),
@@ -169,12 +180,30 @@ fn a_rule_without_a_bound_is_refused_by_name() {
         (KeepRule { hung: OnHungJudge::Unknown(9), ..rule(1) }, KeepRefusal::UnknownKind),
         (KeepRule { full: OnKeptFull::Unknown(9), ..rule(1) }, KeepRefusal::UnknownKind),
         (KeepRule { disk: KeepOnDisk::Unknown(9), ..rule(1) }, KeepRefusal::UnknownKind),
+        (
+            around(1, &[KeepAround { what: AroundWhat::Unknown(9), ..KeepAround::default() }]),
+            KeepRefusal::UnknownKind,
+        ),
+        (
+            around(1, &[KeepAround::default(), KeepAround { before: too_long, ..KeepAround::default() }]),
+            KeepRefusal::LongMargin { max: KEEP_MARGIN_MAX },
+        ),
+        (
+            around(1, &[KeepAround { after: too_long, ..KeepAround::default() }]),
+            KeepRefusal::LongMargin { max: KEEP_MARGIN_MAX },
+        ),
     ];
     for (rule, why) in cases {
-        assert_eq!(refusal(&m, &set(rule)), why, "{rule:?}");
+        assert_eq!(refusal(&m, &set(rule.clone())), why, "{rule:?}");
     }
     let nothing_kept = KeepRule { kept_max: Bytes::new(0), window: of(None, Some(5)), ..rule(1) };
     apply(&mut m.clone(), &set(nothing_kept));
+    let longest = KeepAround {
+        before: KEEP_MARGIN_MAX,
+        after: KEEP_MARGIN_MAX,
+        ..KeepAround::default()
+    };
+    apply(&mut m.clone(), &set(around(1, &[longest; KEEP_AROUND_MAX])));
 }
 
 /// The four settings start as decided: tell and drop, keep the first, an overview, kept stretches on disk while recording.
@@ -183,6 +212,64 @@ fn the_settings_have_their_defaults() {
     let r = rule(1);
     assert_eq!((r.hung, r.full), (OnHungJudge::DropAndTell, OnKeptFull::KeepFirst));
     assert_eq!((r.overview, r.disk), (true, KeepOnDisk::KeptWhileRecording));
+    assert!(r.around.is_empty(), "nothing is kept around errors unless the rule says so");
+    let ten_ms = Nanos::new(10_000_000);
+    assert_eq!(KeepAround::default(), KeepAround { what: AroundWhat::Errors, before: ten_ms, after: ten_ms });
+}
+
+/// What a rule keeps around items is set, changed and undone with it, and its project states the wire that reads it.
+#[test]
+fn a_rule_keeps_around_items_as_long_as_it_says_so() {
+    let warnings = KeepAround {
+        what: AroundWhat::Warnings,
+        before: Nanos::new(5),
+        after: Nanos::new(7),
+    };
+    let both = around(1, &[KeepAround::default(), warnings]);
+    assert_eq!(both.before_max(), KeepAround::default().before, "the widest margin");
+    assert_eq!(rule(1).before_max(), Nanos::new(0));
+    let (mut m, _) = ruled(rule(1), 0);
+    assert_eq!(m.wire(), WIRE_OF_KEEP_RULES);
+    let at = apply(&mut m, &set(both.clone()));
+    assert_eq!(state(&m).rule(T).map(|r| &r.rule), Some(&both), "another rule, though only this differs");
+    assert_eq!((set(both.clone()).wire(), m.wire()), (WIRE_OF_KEEP_AROUND, WIRE_OF_KEEP_AROUND));
+    assert!(!reads_wire(WireVersion::new(4, 27), Some(WIRE_OF_KEEP_AROUND)));
+    assert_carried(&m);
+    apply(&mut m, &CallOwned::Undo(Undo { of: EntryRef::Fact(at) }));
+    assert_eq!(state(&m).rule(T).map(|r| r.rule.clone()), Some(rule(1)));
+}
+
+/// A rule of a build before this one reads as one that keeps around nothing, and one with too many entries does not read.
+#[test]
+fn a_rule_without_the_list_reads_as_one_that_keeps_nothing() {
+    /// [KeepRule] as wire 4.24 has it.
+    #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+    struct RuleBefore {
+        window: KeepWindow,
+        wait_max: Bytes<u64>,
+        kept_max: Bytes<u64>,
+        hung: OnHungJudge,
+        full: OnKeptFull,
+        overview: bool,
+        disk: KeepOnDisk,
+    }
+    let r = rule(1);
+    let before = RuleBefore {
+        window: r.window,
+        wait_max: r.wait_max,
+        kept_max: r.kept_max,
+        hung: r.hung,
+        full: r.full,
+        overview: r.overview,
+        disk: r.disk,
+    };
+    let bytes = before.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(KeepRule::from_ww_bytes_owned(&bytes), Ok(r));
+    let mut list: ArrayVec<KeepAround, KEEP_AROUND_MAX> = ArrayVec::new();
+    for _ in 0..KEEP_AROUND_MAX {
+        list.push(KeepAround::default()).expect("as many as a rule takes");
+    }
+    assert!(list.push(KeepAround::default()).is_err(), "one more is refused");
 }
 
 #[test]
@@ -220,7 +307,7 @@ fn a_rule_changed_while_a_run_is_written_covers_what_comes_after() {
     let over = |m: &ProjectModel, n| state(m).rules_over(T, n).iter().map(|r| r.by).collect::<Vec<_>>();
     assert_eq!(over(&m, 49), [first, second], "both must let it go");
     assert_eq!(over(&m, 50), [second]);
-    assert_eq!(state(&m).rule(T).map(|r| r.rule), Some(rule(1)));
+    assert_eq!(state(&m).rule(T).map(|r| r.rule.clone()), Some(rule(1)));
     apply(&mut m, &dropped(first, vec![gone(0, 50)], past(rule(10))));
     let why = dropped(first, vec![gone(50, 60)], past(rule(10)));
     assert_eq!(refusal(&m, &why), KeepRefusal::NotCovered { first: 50 });
@@ -236,7 +323,7 @@ fn a_rule_changed_while_a_run_is_written_covers_what_comes_after() {
 fn a_rule_is_undone_and_redone() {
     let mut m = begun();
     let first = apply(&mut m, &set(rule(1)));
-    let at = |m: &ProjectModel| state(m).rule(T).map(|r| r.rule);
+    let at = |m: &ProjectModel| state(m).rule(T).map(|r| r.rule.clone());
     let again = apply(&mut m, &set(rule(1)));
     assert_eq!(next_of(&m).len(), 1, "the same rule is no change");
     assert!(m.apply(Tick(0), ACTOR, &undo(again)).is_err(), "nothing to undo");
@@ -698,7 +785,7 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
         newest(1),
         KeepRule { hung: OnHungJudge::StopRecording, ..newest(2) },
     ];
-    let one = rules[usize::from(c % 4)];
+    let one = rules[usize::from(c % 4)].clone();
     let end = keep.holes.get(&track).and_then(Holes::last).map_or(0, |h| h.gone.end);
     // mostly behind what is gone, else in it or in what an earlier drop left
     let first = if a % 3 == 1 {

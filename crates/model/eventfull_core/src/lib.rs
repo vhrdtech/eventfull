@@ -67,10 +67,11 @@ pub use hints::{
 };
 pub use ids::{BlobRef, ClockRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use keep::{
-    DROP_BATCH_PIECES, DROP_BATCH_TIME, DROPPED_SPANS_MAX, DropWhy, Dropped, DroppedSpan, HOLES_MAX, HoldKept, Hole, JUDGES_MAX,
-    JudgeMarks, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal,
-    KeepRule, KeepRuleFrom, KeepSetting, KeepWindow, KeptNow, KeptSpan, KeptStretch, MarkOfJudge, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept,
-    NotKeptCount, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince, SetKeepRule, Unjudged,
+    AroundWhat, DROP_BATCH_PIECES, DROP_BATCH_TIME, DROPPED_SPANS_MAX, DropWhy, Dropped, DroppedSpan, HOLES_MAX, HoldKept, Hole,
+    JUDGES_MAX, JudgeMarks, KEEP_AROUND_MAX, KEEP_MARGIN_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX,
+    KEPT_STRETCHES_MAX, KeepAround, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting, KeepWindow, KeptNow, KeptSpan,
+    KeptStretch, MarkOfJudge, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept, NotKeptCount, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince,
+    SetKeepRule, Unjudged,
 };
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
@@ -190,7 +191,8 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// A project that holds blobs ([Call::PutBlob]) states [WIRE_OF_OWNED_CLOCKS] on its project track, one with paths
 /// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS], one with a
 /// keep rule or what one left [WIRE_OF_KEEP_RULES], one with a bank of digital signals [WIRE_OF_BANKS],
-/// one with a track in a folder of piece files [WIRE_OF_KEEP_FOLDERS]. One that
+/// one with a track in a folder of piece files [WIRE_OF_KEEP_FOLDERS], one with a rule that keeps around items
+/// [WIRE_OF_KEEP_AROUND]. One that
 /// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -237,6 +239,11 @@ pub const WIRE_OF_BANKS: WireVersion = WireVersion::new(4, 25);
 ///
 /// A build before it looks for one stream file per track and would take the track for lost.
 pub const WIRE_OF_KEEP_FOLDERS: WireVersion = WireVersion::new(4, 27);
+
+/// The wire version a project states once a keep rule of it keeps the data around items ([KeepRule::around]).
+///
+/// A build before it would show the rule without that, and keep nothing around what a decoder calls an error.
+pub const WIRE_OF_KEEP_AROUND: WireVersion = WireVersion::new(4, 28);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -419,7 +426,7 @@ pub trait Project {
     #[since = "w4.22"]
     fn show_puts(show: ShowPuts<'i>) -> Result<EntryRef, Refusal>;
     /// A track's keep rule set or turned off. Refused for a rule without a window, or a window or a wait of 0
-    /// ([KeepRefusal]); setting it is the permission to remove data recorded from its [KeepRuleFrom] on.
+    /// ([KeepRefusal]), and for a margin longer than [KEEP_MARGIN_MAX]; setting it is the permission to remove data recorded from its [KeepRuleFrom] on.
     #[since = "w4.24"]
     fn set_keep_rule(set: SetKeepRule) -> Result<EntryRef, Refusal>;
     /// Where the newest rule of a track starts to cover it. Refused before what is covered or gone already. Only the store

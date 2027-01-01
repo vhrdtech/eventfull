@@ -2,6 +2,7 @@
 
 mod ends;
 mod hostile;
+mod keep_around;
 mod life;
 mod live;
 mod logic;

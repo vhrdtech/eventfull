@@ -306,7 +306,7 @@ impl Live {
         Self::new(memory()).with_numbers(names, EventsChain::Shared)
     }
 
-    fn with_numbers(mut self, names: &[&str], chain: EventsChain) -> Self {
+    pub(crate) fn with_numbers(mut self, names: &[&str], chain: EventsChain) -> Self {
         let ty = Number::ty();
         self.writer.add_bundle(ty.hash, ty.bundle).expect("the definition of the items");
         for (number, name) in (1..).zip(names) {
@@ -351,7 +351,7 @@ impl Live {
     }
 
     /// Writes `value` at `tick` into the track at `track`.
-    fn push(&mut self, track: usize, tick: i64, value: u16) {
+    pub(crate) fn push(&mut self, track: usize, tick: i64, value: u16) {
         let payload = Number { value }.to_ww_bytes_owned().expect("a number as bytes");
         self.numbers
             .get_mut(track)
@@ -378,7 +378,7 @@ fn runs(store: &Arc<Store>, tracks: Vec<StoreTrack>, pressure: Pressure, into: &
 }
 
 /// The request for `pipeline`, all tracks of `runs` in its one input.
-fn request(pipeline: &str, runs: &impl Runs, wait_max: Option<Millis<u32>>) -> RequestOwned {
+pub(crate) fn request(pipeline: &str, runs: &impl Runs, wait_max: Option<Millis<u32>>) -> RequestOwned {
     let count = runs.tracks().expect("the tracks").len();
     RequestOwned {
         pipeline: pipeline.to_owned(),
@@ -405,7 +405,7 @@ impl Time {
 }
 
 #[derive(Default)]
-struct Woken(AtomicBool);
+pub(crate) struct Woken(pub(crate) AtomicBool);
 
 impl Wake for Woken {
     fn wake(self: Arc<Self>) {

@@ -44,6 +44,7 @@ pub mod input;
 pub mod item_name;
 mod join;
 mod judge;
+mod keep_around;
 mod keep_hole;
 mod kept_timeline;
 mod kinds;
@@ -133,6 +134,7 @@ pub use input::{
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use judge::{JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept, Undeleted};
+pub use keep_around::{AroundFlags, AroundItem, AroundItems, AroundJudge, AroundNow, JOINED_MAX};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{

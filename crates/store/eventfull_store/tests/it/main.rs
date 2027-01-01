@@ -48,6 +48,7 @@ mod input;
 mod join;
 mod joined;
 mod joined_pieces;
+mod keep_around;
 mod keep_banks;
 mod keep_files;
 mod keep_judges;
