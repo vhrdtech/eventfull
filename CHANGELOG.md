@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The bench `remote-look` takes `RUNS=`: a gathered project of many runs, each step measured apart (CORE-247).
 - `Store::read_joined` and `Store::late`: an events track of a run read with its late items in place (CORE-278).
 - `StoreOptions::late_index_bytes_max`: most memory for the times of late items, 256 MiB by default; literals set it (CORE-278).
 - `LaneState::LateLeft` and a lane's light say which late items are not shown and why; matches add it (TL-388).

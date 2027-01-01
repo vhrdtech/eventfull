@@ -1628,6 +1628,9 @@ checked against the code on 3 Dec 2026.
     without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
   - Measured by the bench `remote-look`: bytes, requests and round trips of each step of a look at 1 GiB, eight tracks.
+  - With `RUNS=` the bench looks at a gathered project of many runs over `LANES=` lanes. 1,070 runs, 130 lanes and 4 pieces, 1.27 GB:
+    the opening fetches 25.4 MB in 66 round trips, the first lane 1.5 MB, all lanes 0.1 MB. Of the opening 12.8 MB are indexes and
+    7.9 MB definitions. Each run holds its record 6 times, once in each of its describe items.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
