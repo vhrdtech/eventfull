@@ -42,6 +42,8 @@ struct Log {
     /// The operation from which on all fail
     fails_from: Option<usize>,
     refuses_deletes: bool,
+    /// The file whose syncs fail
+    refuses_syncs: Option<PathBuf>,
 }
 
 /// The operations on the files under one folder, from when it was made ([OpLog::of]).
@@ -80,6 +82,9 @@ pub(crate) fn note(path: &Path, doing: Doing<'_>) -> Result<()> {
     if log.refuses_deletes && op == FileOp::Remove {
         return Err(Error::other("another program holds the file"));
     }
+    if op == FileOp::Sync && log.refuses_syncs.as_deref() == Some(path) {
+        return Err(Error::other("the disk does not take it"));
+    }
     log.ops.push((path.to_path_buf(), op));
     Ok(())
 }
@@ -112,6 +117,11 @@ impl OpLog {
     /// Whether each delete from now on fails, as of a file that another program holds open on Windows.
     pub fn refuse_deletes(&self, refuse: bool) {
         self.held().refuses_deletes = refuse;
+    }
+
+    /// Each sync of the file at `path` fails from now on.
+    pub fn refuse_syncs_of(&self, path: &Path) {
+        self.held().refuses_syncs = Some(path.to_path_buf());
     }
 
     /// Operation `at`: the file's place under the root, and what was done; None past the last.

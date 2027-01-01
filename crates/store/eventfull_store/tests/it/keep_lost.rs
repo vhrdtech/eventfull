@@ -1,16 +1,16 @@
 //! Piece files of a track's folder that went, and what says so (CORE-277): a file that nothing names as let go of is lost to a
-//! follower.
+//! follower, and no file goes whose entry could not be synced.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eventfull_core::RunId;
-use eventfull_store::{EventsChain, Follow, RunOptions, Store, StoreOptions};
+use eventfull_store::{EventsChain, Follow, OpLog, RunOptions, Store, StoreOptions};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
 use crate::common;
-use crate::keep_window::{MIB, begin_with, push, rx_id, set, window};
+use crate::keep_window::{MIB, begin, begin_with, push, rx_id, set, window};
 
 pub(crate) fn open(root: &Path) -> Store {
     Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("the project")
@@ -94,4 +94,39 @@ fn a_follower_counts_a_removed_file_as_lost() {
         assert_eq!(last.1, before.1, "no more was let go of");
         drop((w, reader));
     }
+}
+
+/// The project file can't be synced: no file goes whose entry may not last, and each later write says so.
+#[test]
+fn no_file_goes_whose_entry_is_not_synced() {
+    let root = tempfile::tempdir().expect("scratch");
+    let log = OpLog::of(root.path());
+    let store = open(root.path());
+    let mut w = begin(&store);
+    let run = w.id();
+    set(&store, run, rx_id(), Some(window(None, Some(2 * MIB))));
+    push(&mut w, 0, 2000);
+    log.refuse_syncs_of(&common::project_path(root.path()));
+    let mut refused = Vec::new();
+    for n in 2000..9000u64 {
+        let tick = i64::try_from(10 * n).expect("small");
+        let mut payload = [7u8; 1024];
+        payload[..8].copy_from_slice(&n.to_le_bytes());
+        if w.push(1, Tick(tick), Tick(tick + 5), 0, &payload).is_err() {
+            refused.push(n);
+        }
+        if refused.len() == 4 {
+            break;
+        }
+    }
+    let [first, .., last] = refused[..] else {
+        panic!("told at each chunk: {refused:?}")
+    };
+    assert!(last - first < 1200, "no chunk went by without a word: {refused:?}");
+    drop(w);
+    drop(store);
+    assert_eq!(pieces(root.path(), run)[0], 0, "every file is there");
+    let store = open(root.path());
+    assert_eq!(pieces(root.path(), run)[0], 0, "no entry names them");
+    drop(store);
 }
