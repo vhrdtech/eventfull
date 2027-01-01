@@ -1,5 +1,5 @@
 //! What a track's writer keeps of a chain of its own in a memory project ([SeriesChain::Pieces](crate::SeriesChain::Pieces),
-//! [EventsChain::Pieces](crate::EventsChain::Pieces)), CORE-277: when a piece is cut for the track's keep rules, and from which
+//! [EventsChain::Pieces](crate::EventsChain::Pieces), [BankChain::Pieces](crate::BankChain::Pieces)), CORE-277: when a piece is cut for the track's keep rules, and from which
 //! item a rule set meanwhile covers.
 //!
 //! A rule covers no item recorded before it. The writer looks for a new rule at each push, before it takes the items: those

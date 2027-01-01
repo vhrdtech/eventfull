@@ -33,6 +33,10 @@ mod of_bank_in_a_file_of_its_own {
     eventfull_signal_testkit::signal_promises!(crate::in_banks::BankMaker::own(5));
 }
 
+mod of_bank_in_pieces_of_its_own {
+    eventfull_signal_testkit::signal_promises!(crate::in_banks::BankMaker::pieces(5));
+}
+
 mod of_restarted_bank {
     eventfull_signal_testkit::signal_promises!(crate::in_banks::BankMaker::restarted(4));
 }

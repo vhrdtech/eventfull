@@ -47,7 +47,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `PermissionKind::Opener` and `Grants::openers`: a module asks for what the app opens; off until granted (MOD-30).
 - `GapCause::SourceLost` and `SourceLostUncounted`: what a live source lost, kept in the run as `LeftOutCause` (MOD-30).
 - `SetKeepRule`, `KeptStretch` and `Dropped`: the contract of rules by which a track's old data goes; a memory store applies the window (CORE-277).
-- `EventsChain::Pieces` and `SeriesChain::Pieces` give a track of a memory store pieces of its own, which a keep rule needs (CORE-277).
+- `EventsChain::Pieces`, `SeriesChain::Pieces` and `BankChain::Pieces` give a memory store's track its own pieces, which a keep rule needs (CORE-277).
 - A keep rule lets go of a bank's chunks without a change too; `DroppedSpan` may hold ticks and no item (CORE-277).
 - `Store::set_keep_rule` sets a rule and says what keeps it from taking effect; `Store::held_past_rule` lists such tracks (CORE-277).
 - `Store::dropped_by_rules` and `HoleWhy::Dropped` tell what a rule let go of, with the rule and the reason (CORE-277).

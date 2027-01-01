@@ -252,15 +252,7 @@ pub(crate) fn reopen(
                 let next = ends.next_item(track).unwrap_or(0);
                 let stream = reader.streams.get(&track);
                 let end = stream.unwrap_or(&reader.events).levels_ticks(track)?.map(|t| t.end().0);
-                let place = if let (Some(read), Some(files)) = (stream, &files) {
-                    let path = crate::layout::stream_file(files, id, track);
-                    let scope = (Scope::Stream(number), number_in(read, track)?, shared.producer());
-                    let mut chain = Chain::resume_stream((&path, shared.marks()), scope, id, track.0, &shared.options)?;
-                    chain.sync(&shared.core().describe)?;
-                    crate::bank::Retaken::Own(Box::new(chain))
-                } else {
-                    crate::bank::Retaken::Shared(Box::new(shared.core().project.retake_track(def, Sends::Levels, next)?))
-                };
+                let place = bank_place(&shared, def, stream, next)?;
                 shared.park(number, Parked::Bank(crate::bank::BankTrack::reopened(&shared, def, (next, end), place)?));
             }
             // a kind a run writer doesn't write: nothing to write on
@@ -278,13 +270,7 @@ fn series_place(
     stream: Option<&crate::ChainReader<ProjectPieces>>,
     next: u64,
 ) -> Result<Retaken, StoreError> {
-    let track = track_def_id(def);
-    let files = shared.core().project.project().files_dir();
-    if let (Some(read), Some(files)) = (stream, &files) {
-        let path = crate::layout::stream_file(files, shared.id, track);
-        let scope = (Scope::Stream(def.number.get()), number_in(read, track)?, shared.producer());
-        let mut chain = Chain::resume_stream((&path, shared.marks()), scope, shared.id, track.0, &shared.options)?;
-        chain.sync(&shared.core().describe)?;
+    if let Some(chain) = stream_again(shared, def, stream)? {
         return Ok(Retaken::Own(Box::new(chain)));
     }
     if let Some(own) = own_again(shared, def, stream)? {
@@ -292,6 +278,41 @@ fn series_place(
     }
     let sends = Sends::Series { summaries: def_summaries(def) };
     Ok(Retaken::Out(Box::new(shared.core().project.retake_track(def, sends, next)?)))
+}
+
+/// Where the chunks of bank `def` of the run taken up again go on, as [series_place] says it, its next change `next`.
+fn bank_place(
+    shared: &Shared,
+    def: &TrackDefOwned,
+    stream: Option<&crate::ChainReader<ProjectPieces>>,
+    next: u64,
+) -> Result<crate::bank::Retaken, StoreError> {
+    use crate::bank::{Pieces, Retaken};
+    if let Some(chain) = stream_again(shared, def, stream)? {
+        return Ok(Retaken::Own(Box::new(chain)));
+    }
+    if let Some(own) = own_again(shared, def, stream)? {
+        return Ok(Retaken::Pieces(Box::new(Pieces { chain: own.chain, of: own.pieces })));
+    }
+    Ok(Retaken::Shared(Box::new(shared.core().project.retake_track(def, Sends::Levels, next)?)))
+}
+
+/// The stream file of track `def` of the run taken up again, read through `stream`, to write on; None for a track without one.
+fn stream_again(
+    shared: &Shared,
+    def: &TrackDefOwned,
+    stream: Option<&crate::ChainReader<ProjectPieces>>,
+) -> Result<Option<Chain>, StoreError> {
+    let track = track_def_id(def);
+    let files = shared.core().project.project().files_dir();
+    let (Some(read), Some(files)) = (stream, &files) else {
+        return Ok(None);
+    };
+    let path = crate::layout::stream_file(files, shared.id, track);
+    let scope = (Scope::Stream(def.number.get()), number_in(read, track)?, shared.producer());
+    let mut chain = Chain::resume_stream((&path, shared.marks()), scope, shared.id, track.0, &shared.options)?;
+    chain.sync(&shared.core().describe)?;
+    Ok(Some(chain))
 }
 
 /// What the item tree of events track `def` with a chain of its own keeps; None for a track without one.

@@ -8,14 +8,14 @@
 //! of the window's bytes, or [DROP_BATCH_TIME] after the first came due. So a track holds at most its window, the piece partly
 //! in it, one batch, the piece being written and the open chunk.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use eventfull_core::{DROP_BATCH_PIECES, DROP_BATCH_TIME, FactRef, KeepWindow, RuleSince};
 use eventfull_time::{Clock, Tick, TickSpan};
 use exact_units::Rounding;
 
 use super::keep_apply::KeptBy;
-use super::own_chains::OwnPiece;
+use super::own_chains::{Items, OwnPiece};
 
 /// Least and most bytes a piece of a track with a rule is cut at, past its definitions: 1/32 of its window between them.
 pub(crate) const KEPT_PIECE_BYTES_MIN: u64 = 1 << 20;
@@ -31,6 +31,8 @@ pub(crate) struct Keeping {
     clock: Option<Clock>,
     /// As the run's state has them ([KeepState::rules](eventfull_core::KeepState::rules))
     rules: Vec<RuleSince>,
+    /// The first piece written under each rule: a number alone does not tell whether one without an item was before it
+    from_piece: BTreeMap<FactRef, u64>,
     /// The wall time at which the oldest piece due was seen so
     due_since: Option<Tick>,
     /// A kept stretch holds the oldest piece due: asked again once a stretch or a rule changed
@@ -57,11 +59,17 @@ impl Keeping {
         Self { clock, ..Self::default() }
     }
 
-    /// The track's rules are `rules` from now on, or a stretch kept of it changed. Whether another rule is in force.
-    pub(crate) fn set(&mut self, rules: &[RuleSince]) -> bool {
+    /// The track's rules are `rules` from now on, or a stretch kept of it changed; the next piece is `next_piece`. Whether another
+    /// rule is in force.
+    pub(crate) fn set(&mut self, rules: &[RuleSince], next_piece: u64) -> bool {
         let in_force = |rules: &[RuleSince]| rules.last().map(|r| r.by);
         let changed = in_force(&self.rules) != in_force(rules);
         self.rules = rules.to_vec();
+        self.from_piece.retain(|by, _| rules.iter().any(|r| r.by == *by));
+        for r in rules.iter().filter(|r| r.next.is_some()) {
+            // its writer cut a piece just before it said so
+            self.from_piece.entry(r.by).or_insert(next_piece);
+        }
         self.held_by = None;
         changed
     }
@@ -96,9 +104,13 @@ impl Keeping {
         Some(self.clock.as_ref()?.ticks_in(seconds, Rounding::Ceil)?.0.max(1))
     }
 
-    /// The rules item `first` is under ([KeepState::rules_over](eventfull_core::KeepState::rules_over)).
-    fn over(&self, first: u64) -> &[RuleSince] {
-        let from = self.rules.iter().rposition(|r| r.next.is_some_and(|n| n <= first));
+    /// The rules `piece` of `items` is under ([KeepState::rules_over](eventfull_core::KeepState::rules_over)); one without an item
+    /// that was written before a rule is not under it, though the rule starts at its number.
+    fn over(&self, piece: &OwnPiece, items: Items) -> &[RuleSince] {
+        let was_before = |r: &RuleSince, n: u64| {
+            n == items.first && items.first == items.end && self.from_piece.get(&r.by).is_some_and(|from| piece.seq < *from)
+        };
+        let from = self.rules.iter().rposition(|r| r.next.is_some_and(|n| n <= items.first && !was_before(r, n)));
         from.and_then(|i| self.rules.get(i..)).unwrap_or_default()
     }
 
@@ -112,7 +124,7 @@ impl Keeping {
             let by_age = self.age_ticks(window).is_some_and(|age| newest.saturating_sub(items.starts.1) > age);
             by_bytes || by_age
         };
-        let over = self.over(items.first);
+        let over = self.over(piece, items);
         if over.is_empty() || !over.iter().all(lets_go) {
             return None;
         }
@@ -200,8 +212,8 @@ impl Keeping {
 
     /// Whether no rule covers the oldest items of `pieces`; None for pieces without an item.
     pub(crate) fn starts_without_rule(&self, pieces: &VecDeque<OwnPiece>) -> Option<bool> {
-        let first = pieces.iter().find_map(|p| p.items)?.first;
-        Some(self.over(first).is_empty())
+        let (piece, items) = pieces.iter().find_map(|p| Some((p, p.items?)))?;
+        Some(self.over(piece, items).is_empty())
     }
 
     /// How many of `spans`, the oldest first, no stretch of `held` touches; `held` in order and apart.

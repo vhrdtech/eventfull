@@ -294,8 +294,8 @@ impl ProjectInner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoKeepRule {
     /// Its chunks lie among those of other tracks, so they can't go alone: add it with
-    /// [SeriesChain::Pieces](crate::SeriesChain::Pieces) or [EventsChain::Pieces](crate::EventsChain::Pieces). A grid has no
-    /// such chain yet.
+    /// [SeriesChain::Pieces](crate::SeriesChain::Pieces), [EventsChain::Pieces](crate::EventsChain::Pieces) or
+    /// [BankChain::Pieces](crate::BankChain::Pieces). A grid has no such chain yet.
     SharedChain,
     /// A state track, keyed or not: its value in force goes with every piece, and no rule covers that yet.
     State,
@@ -311,7 +311,7 @@ impl core::fmt::Display for NoKeepRule {
 }
 
 /// The span an entry names for a piece of `items` and `bytes`, the next item held after it starting at `next`: the ticks where its
-/// items started, up to that one.
+/// items started, up to that one. Of a bank's chunks without a change a span without an item.
 pub(super) fn dropped_span(items: Items, bytes: u64, next: Option<i64>) -> Option<DroppedSpan> {
     // items may share the last tick with the next one's first: it is told gone too
     let past = items.starts.1.saturating_add(1);

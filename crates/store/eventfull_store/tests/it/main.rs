@@ -47,6 +47,7 @@ mod handles;
 mod input;
 mod join;
 mod joined_pieces;
+mod keep_banks;
 mod keep_window;
 mod keeps;
 mod keyed;

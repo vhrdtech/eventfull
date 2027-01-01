@@ -14,7 +14,8 @@ use crate::store::{Inner, Store};
 pub struct KeepHole {
     /// Where its items started, on the run's clock.
     pub span: TickSpan,
-    /// The numbers of its items: from the first to the one past the last.
+    /// The numbers of its items: from the first to the one past the last. Both that of the next item for a stretch of a bank of
+    /// digital signals in which no level changed.
     pub items: (u64, u64),
     pub bytes: Bytes<u64>,
     /// The entry that set the rule.
@@ -70,7 +71,8 @@ pub(crate) struct Gone(Vec<(u64, u64)>);
 impl Gone {
     /// Those of `holes`, in order of item number.
     pub(crate) fn of<'a>(holes: impl Iterator<Item = &'a KeepHole>) -> Self {
-        Self(holes.map(|h| h.items).collect())
+        // one without an item, of a bank, has no number
+        Self(holes.map(|h| h.items).filter(|(first, end)| first < end).collect())
     }
 
     pub(crate) fn has(&self, number: u64) -> bool {

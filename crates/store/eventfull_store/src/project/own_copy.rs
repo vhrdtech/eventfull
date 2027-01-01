@@ -46,6 +46,13 @@ impl SentAs {
     }
 }
 
+/// Where a chunk is in its chain: its first item and its first tick. Chunks of a bank without a change share the first.
+type ChunkAt = (u64, i64);
+
+fn place_of(c: &ChunkRef) -> ChunkAt {
+    (c.first_item, c.first_tick)
+}
+
 /// A chain of its own read for a copy.
 struct Reading {
     chain: ChainReader<ProjectPieces>,
@@ -66,10 +73,10 @@ impl Reading {
         Ok(Self { chain, track: TrackId(track) })
     }
 
-    /// Its chunks from item `next` on, in order of their items.
-    fn chunks_from(&self, next: u64) -> Result<Vec<ChunkRef>, StoreError> {
+    /// Its chunks behind the one at `last`, all of them for None, in order of their items.
+    fn chunks_after(&self, last: Option<ChunkAt>) -> Result<Vec<ChunkRef>, StoreError> {
         let chunks = self.chain.chunks(self.track)?;
-        Ok(chunks.iter().filter(|c| c.first_item >= next).copied().collect())
+        Ok(chunks.iter().filter(|c| last.is_none_or(|last| place_of(c) > last)).copied().collect())
     }
 
     /// Chunk `c` through `to`: its head, its columns, its leaves.
@@ -136,7 +143,7 @@ fn leaves_of<T: Scalar + Sample>(chunk: &ParsedChunk, to: &To, shape: SampleShap
 /// project's.
 pub(super) fn send_all(mux: &TapeMux<RunTapes>, tapes: &MemTapes, key: OwnKey, sent_as: SentAs) -> Result<(), StoreError> {
     let reading = Reading::open(tapes, key)?;
-    let chunks = reading.chunks_from(0)?;
+    let chunks = reading.chunks_after(None)?;
     let Some(first) = chunks.first() else { return Ok(()) };
     let mut to = sent_as.to(mux, first.first_item)?;
     for c in &chunks {
@@ -152,6 +159,8 @@ pub(crate) struct Moving {
     /// Where each chunk copied is now and the length of its block, by its first item
     placed: BTreeMap<u64, (Placed, u32)>,
     next: u64,
+    /// The last one copied
+    last: Option<ChunkAt>,
 }
 
 impl Moving {
@@ -162,7 +171,7 @@ impl Moving {
         loop {
             let reading = Reading::open(tapes, key)?;
             let mut lost = false;
-            for c in reading.chunks_from(self.next)? {
+            for c in reading.chunks_after(self.last)? {
                 let unsent = match reading.send(&c, self.out.to_mut(), shape) {
                     Err(StoreError::NoLongerHeld { .. }) => {
                         lost = true;
@@ -174,6 +183,7 @@ impl Moving {
                 let len = u32::try_from(chunk_len(&unsent.0, &specs, 0)).expect("a chunk block is at most MAX_BLOCK_LEN");
                 let placed = self.out.send(&unsent.0, unsent.1, unsent.2)?;
                 self.next = c.end_item();
+                self.last = Some(place_of(&c));
                 copied += 1;
                 self.placed.insert(c.first_item, (placed, len));
             }
@@ -214,13 +224,15 @@ fn move_one(project: &Arc<ProjectInner>, key: OwnKey) -> Result<(), StoreError> 
     let from = project.ring().and_then(|r| r.own().get(key)?.moving.as_ref().map(|m| m.next));
     let first = match from {
         Some(next) => next,
-        None => Reading::open(&tapes, key)?.chunks_from(0)?.first().map_or(0, |c| c.first_item),
+        None => Reading::open(&tapes, key)?.chunks_after(None)?.first().map_or(0, |c| c.first_item),
     };
     // sent anew after a failure: the summary leaves made for a chunk that was not written are none of the track's
     let out = TrackOut::of_own(project, key.0, sent_as.to(&*project.mux()?, first)?)?;
     let taken = project.ring().and_then(|mut r| r.own_mut().get_mut(key).and_then(|c| c.moving.take()));
-    let (placed, next) = taken.map_or_else(|| (BTreeMap::new(), first), |m| (m.placed, m.next));
-    let mut moving = Moving { out, placed, next };
+    let mut moving = match taken {
+        Some(m) => Moving { out, ..m },
+        None => Moving { out, placed: BTreeMap::new(), next: first, last: None },
+    };
     let copied = (0..COPY_ROUNDS_MAX).try_for_each(|_| match moving.round(&tapes, key, sent_as.shape) {
         Ok(0 | 1) => Err(None),
         Ok(_) => Ok(()),

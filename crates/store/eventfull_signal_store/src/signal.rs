@@ -155,8 +155,8 @@ impl RunSignals {
 
     /// Bank `track` of digital signals, whose signals [BankSignals::signal] gives.
     ///
-    /// `store` is the one the run was opened from. It says which data a memory bound dropped, and where the source
-    /// recorded nothing.
+    /// `store` is the one the run was opened from. It says which data a memory bound or a keep rule dropped, and where the
+    /// source recorded nothing.
     pub fn bank(&self, store: &Store, track: TrackId) -> Result<BankSignals, OpenError> {
         let described = self.run.chain_of(track).described();
         let def = described.track_by_id(track).ok_or(OpenError::NoTrack)?;
@@ -165,11 +165,13 @@ impl RunSignals {
         }
         let clock = described.clocks.get(&def.clock.get()).ok_or(OpenError::Clock)?.key();
         let evicted = store.evicted(self.id, track).into_iter().map(|e| e.span);
-        let by_rules = store.dropped_by_rules(self.id, track).into_iter().map(|h| h.span);
-        let mut dropped: Vec<TickSpan> = evicted.chain(by_rules).collect();
+        let holes = store.dropped_by_rules(self.id, track);
+        let mut bank = self.run.bank(track)?;
+        bank.leave_out(&holes);
+        let mut dropped: Vec<TickSpan> = evicted.chain(holes.iter().map(|h| h.span)).collect();
         dropped.sort_by_key(|s| s.start());
         let held = HeldBank {
-            bank: self.run.bank(track)?,
+            bank,
             dropped,
             paused: store.gaps(self.id, track),
             run: Arc::clone(&self.run),

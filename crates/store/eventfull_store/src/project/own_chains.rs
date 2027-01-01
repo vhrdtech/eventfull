@@ -1,5 +1,5 @@
 //! The tracks of a memory project in a chain of their own ([SeriesChain::Pieces](crate::SeriesChain::Pieces),
-//! [EventsChain::Pieces](crate::EventsChain::Pieces)), CORE-277.
+//! [EventsChain::Pieces](crate::EventsChain::Pieces), [BankChain::Pieces](crate::BankChain::Pieces)), CORE-277.
 //!
 //! The project's pieces hold every track mixed, so none can go for one track alone. A track in a chain of its own has pieces
 //! that hold nothing else: its keep rules let go of its oldest ones ([Keeping]) while every other track stays. The project's
@@ -86,13 +86,14 @@ impl OwnTold {
     }
 }
 
-/// The items of one chunk, or of all chunks of a piece.
+/// The items of one chunk, or of all chunks of a piece. Of a bank of digital signals its changes: a chunk without one has the
+/// number of the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Items {
     /// Their numbers: from the first up to the end, not with it.
     pub first: u64,
     pub end: u64,
-    /// The earliest and the latest tick one of them starts at.
+    /// The earliest and the latest tick one of them starts at; of a bank the first and the last tick the chunks say something of.
     pub starts: (i64, i64),
 }
 
@@ -266,7 +267,9 @@ impl OwnChains {
             let keep = |run: &RunId| model.state.runs.get(run).map(|r| &r.keep);
             let rules = keep(run).and_then(|k| k.rules.get(&TrackId(*track))).map_or(&[][..], Vec::as_slice);
             let of = c.late_of.and_then(|of| keep(&of)?.rule(TrackId(*track)).map(|r| r.rule));
-            let changed = c.keeping.set(rules) || c.wanted != of;
+            // the piece being written is the next one until it has a chunk
+            let next_piece = c.pieces.back().map_or(0, |p| if p.items.is_some() { p.last + 1 } else { p.seq });
+            let changed = c.keeping.set(rules, next_piece) || c.wanted != of;
             c.wanted = of;
             if changed {
                 c.tell(piece_bytes);

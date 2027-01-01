@@ -2206,9 +2206,15 @@ impl LiveRun {
         self.track(id)?.with_open(|o| Some((*o.starts.iter().min()?, *o.starts.iter().max()?)))
     }
 
-    /// Whether track `id` has items in no chunk yet.
+    /// Whether track `id` has items in no chunk yet, or a bank ticks it is known over.
     pub(crate) fn has_open(&self, id: TrackId) -> bool {
-        self.track(id).is_some_and(|t| t.with_open(|o| !o.starts.is_empty())) || self.series_open_of(id).is_some()
+        let bank = self.banks.held("no panic holds the banks' open changes").get(&id).map(Arc::clone);
+        self.track(id).is_some_and(|t| t.with_open(|o| !o.starts.is_empty()))
+            || self.series_open_of(id).is_some()
+            || bank.is_some_and(|b| {
+                let open = b.open();
+                !open.is_empty() || open.known_to() > open.start()
+            })
     }
 
     /// The open changes of bank `id` are `bank`'s, from now on.

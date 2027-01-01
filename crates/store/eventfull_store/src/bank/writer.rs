@@ -25,6 +25,9 @@ use super::{BankChain, BankOptions, BankRefused, OpenBank};
 use crate::chain::{Chain, ClosedPiece};
 use crate::describe::{DescribeState, Scope};
 use crate::error::{CodecError, Refused, StoreError};
+use crate::kinds::last_said;
+use crate::pieces_writer::PiecesWriter;
+use crate::project::own_chains::{Gate, Items, OwnTold};
 use crate::project::run::{Sends, TrackOut};
 use crate::sync::Mutex;
 use crate::write::{Parked, Shared};
@@ -61,18 +64,46 @@ struct Own {
     summaries: LevelsSummaries,
 }
 
+/// A bank's pieces in a memory project ([BankChain::Pieces]).
+pub(crate) struct Pieces {
+    pub chain: Chain,
+    pub of: PiecesWriter,
+}
+
+impl Pieces {
+    /// Write the chunk of `columns`, its first change number `first`, after a cut where one is due.
+    fn write(&mut self, shared: &Shared, id: u64, columns: &LevelsColumns, first: u64) -> Result<(), StoreError> {
+        let head = columns.head(ww_tape::TrackId::new(id), self.chain.track(), ItemNum::new(first));
+        // it says what the signals are up to its end, a change there or not
+        let ticks = (head.first_tick, last_said(head.kind, head.last_tick, head.latest_end));
+        let of_rules = self.of.cut_due(&mut self.chain, ticks);
+        if of_rules || self.chain.cut_due(Some(self.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
+            self.chain.cut()?;
+            self.of.cut();
+        }
+        shared.sync_stream(&mut self.chain)?;
+        self.of.before_chunk(first, ticks.0)?;
+        self.chain.out()?.write_chunk(&head, &columns.columns())?;
+        let end = first + u64::from(head.count);
+        self.of.wrote(self.chain.seq(), Items { first, end, starts: ticks })
+    }
+}
+
 /// Where a bank's chunks go.
 enum To {
     /// The project file, through its mux
     Shared(Box<TrackOut>),
     /// A stream file of its own
     Own(Box<Own>),
+    /// Pieces of its own in a memory project
+    Pieces(Box<Pieces>),
 }
 
 /// Where the chunks of a bank of a run taken again go.
 pub(crate) enum Retaken {
     Shared(Box<TrackOut>),
     Own(Box<Chain>),
+    Pieces(Box<Pieces>),
 }
 
 /// A bank's writer: what its handle holds, and the run while no handle does.
@@ -183,6 +214,7 @@ impl BankTrack {
         let to = match place {
             Retaken::Shared(out) => To::Shared(out),
             Retaken::Own(chain) => To::Own(Box::new(Own { chain: *chain, summaries: LevelsSummaries::default() })),
+            Retaken::Pieces(own) => To::Pieces(own),
         };
         let shape = shape_of(def)?;
         let mut t = Self::new(shared, def, (shape, end.unwrap_or(i64::MIN)), BankOptions::default(), to);
@@ -256,6 +288,15 @@ impl BankTrack {
 
     /// Write the chunk made, if there is one, and let go of the open changes it holds.
     fn write_made(&mut self, shared: &Shared) -> Result<(), StoreError> {
+        if self.made.is_none() {
+            return Ok(());
+        }
+        let told = self.told();
+        // the chain moves into the project's between two chunks
+        let mut gate = told.as_ref().map(|t| t.gate());
+        if let Some(out) = gate.as_mut().and_then(|g| g.take()) {
+            self.to = To::Shared(out);
+        }
         let Some(made) = &self.made else { return Ok(()) };
         let (columns, first) = (&made.columns, ItemNum::new(self.next_item));
         let due = match &mut self.to {
@@ -268,6 +309,10 @@ impl BankTrack {
             To::Own(own) => {
                 let open = self.live.open();
                 own.write(shared, (self.id, &open.places().shape), columns, first)?
+            }
+            To::Pieces(own) => {
+                own.write(shared, self.id, columns, self.next_item)?;
+                Vec::new()
             }
         };
         self.next_item += u64::from(columns.changes);
@@ -282,6 +327,29 @@ impl BankTrack {
             To::Own(own) if !due.is_empty() => own.put(self.id, self.live.open().places().shape.check(), due),
             _ => Ok(()),
         }
+    }
+
+    /// What the chain of a bank in pieces of its own shares with who moves it.
+    fn told(&self) -> Option<Arc<OwnTold>> {
+        match &self.to {
+            To::Pieces(own) => Some(own.of.told()),
+            To::Shared(_) | To::Own(_) => None,
+        }
+    }
+
+    /// Before something new is taken: a keep rule set meanwhile covers none of what is open. What is known of it is written
+    /// now, and the rule covers from the first chunk that starts behind the last tick said.
+    fn look_at_rules(&mut self, shared: &Shared) -> Result<(), StoreError> {
+        let To::Pieces(own) = &mut self.to else { return Ok(()) };
+        if !own.of.rules_changed() {
+            return Ok(());
+        }
+        self.seal(shared)?;
+        let last = self.end().saturating_sub(1);
+        if let To::Pieces(own) = &mut self.to {
+            own.of.cover_after(Some(last));
+        }
+        Ok(())
     }
 
     /// Write what is known as a chunk; nothing where no tick passed since the last one.
@@ -347,6 +415,7 @@ impl BankTrack {
         if self.live.open().known_to() >= to {
             return Ok(());
         }
+        self.look_at_rules(shared)?;
         self.live.change(|open| open.advance(to));
         if self.since.is_none() {
             self.since = shared.log_at().map(|log| log.now);
@@ -362,6 +431,7 @@ impl BankTrack {
     }
 
     fn restart(&mut self, shared: &Shared, at: i64, cause: GapCause) -> Result<(), StoreError> {
+        self.look_at_rules(shared)?;
         let open = self.live.open();
         // a run's chunks end where its writer went: the levels there are not known to be those here
         let from = if self.needs_start {
@@ -395,14 +465,30 @@ impl BankTrack {
     }
 
     /// Close the stream file for `close`: the summaries ended, what the run added since it last took it, the close.
-    /// None for a bank in the project file, which ends with it.
+    /// None for a bank in the project's own chain or pieces, which end with it.
     pub(crate) fn finish_own(
         self: Box<Self>,
         describe: &DescribeState,
         close: CloseReason,
     ) -> Result<Option<Vec<ClosedPiece>>, StoreError> {
+        let told = self.told();
+        let gate = told.as_ref().map(|t| t.gate());
         let check = self.live.open().places().shape.check();
-        let To::Own(mut own) = self.to else { return Ok(None) };
+        let mut own = match self.to {
+            To::Shared(_) => return Ok(None),
+            To::Pieces(_) if gate.as_ref().is_some_and(|g| matches!(**g, Gate::Moved(_))) => return Ok(None),
+            To::Pieces(own) => {
+                let Pieces { mut chain, of } = *own;
+                if chain.close_cut_due() {
+                    chain.cut()?;
+                }
+                chain.sync(describe)?;
+                chain.declare()?;
+                chain.close(close)?;
+                return of.closed().map(|()| None);
+            }
+            To::Own(own) => own,
+        };
         if own.chain.close_cut_due() {
             own.end_summaries(self.id, check)?;
             own.chain.cut()?;
@@ -446,6 +532,9 @@ impl BankWriter {
         let to = if is_own {
             let (chain, _) = shared.add_stream_track(def, None)?;
             To::Own(Box::new(Own { chain, summaries: LevelsSummaries::default() }))
+        } else if options.chain == BankChain::Pieces && shared.takes_pieces()? {
+            let (chain, of, _) = shared.add_pieces_track(def, None, Sends::Levels)?;
+            To::Pieces(Box::new(Pieces { chain, of }))
         } else {
             let mut core = shared.core();
             let id = shared.add_track(&mut core, def, Scope::Shared, None)?;
@@ -490,7 +579,7 @@ impl BankWriter {
         t.options = BankOptions { chain: t.options.chain, ..options };
     }
 
-    /// Whether the bank has a stream file of its own.
+    /// Whether the bank has a stream file of its own; pieces of a memory project are none.
     pub fn has_own_chain(&self) -> bool {
         matches!(self.track().to, To::Own(_))
     }
@@ -517,8 +606,10 @@ impl BankWriter {
     /// the same again.
     pub fn push(&mut self, signal: u32, ticks: &[i64], levels: Planes<'_>) -> Result<usize, StoreError> {
         self.shared.check_data()?;
+        let shared = Arc::clone(&self.shared);
         let t = self.t();
         t.check_started()?;
+        t.look_at_rules(&shared)?;
         let instants = t.options.instants;
         let taken = t.live.change(|open| open.push(signal, (ticks, levels), instants));
         let taken = taken.map_err(|why| {
@@ -549,8 +640,10 @@ impl BankWriter {
     /// known already.
     pub fn gap(&mut self, signal: u32, from: Tick, cause: GapCause) -> Result<(), StoreError> {
         self.shared.check_data()?;
+        let shared = Arc::clone(&self.shared);
         let t = self.t();
         t.check_started()?;
+        t.look_at_rules(&shared)?;
         t.live.change(|open| open.gap(signal, from.0, cause)).map_err(|why| {
             t.is_wanted |= matches!(why, BankRefused::OpenFull { .. });
             t.refuse(why)

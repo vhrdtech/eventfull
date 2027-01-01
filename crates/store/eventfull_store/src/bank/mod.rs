@@ -20,7 +20,7 @@ pub use open::{BankRun, OpenBank};
 pub(crate) use read::Banks;
 pub use read::{BankChunk, BankReader, BankReads};
 pub use writer::BankWriter;
-pub(crate) use writer::{BankTrack, LiveBank, Retaken};
+pub(crate) use writer::{BankTrack, LiveBank, Pieces, Retaken};
 
 /// What a bank keeps of several changes of one signal at one tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,6 +43,10 @@ pub enum BankChain {
     /// A stream file of its own, counted by [RunOptions::own_chains_max](crate::RunOptions::own_chains_max). It alone has
     /// summaries: per signal, what it did over 16, 256 and more chunks. A memory project keeps the bank in its pieces.
     Own,
+    /// Of a memory project, pieces that hold nothing else: what a keep rule needs
+    /// ([Store::set_keep_rule](crate::Store::set_keep_rule)). In a file it is [Self::Shared], also once the project moved to
+    /// one. Refused for a run of its own, which has no project.
+    Pieces,
 }
 
 /// How a bank is written ([RunWriter::add_bank_track](crate::RunWriter::add_bank_track)).

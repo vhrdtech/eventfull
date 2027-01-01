@@ -2059,8 +2059,8 @@ checked against the code on 3 Dec 2026.
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
     is the permission to remove; no track has one by default. A memory project applies the window; a project file keeps a rule and
     removes nothing yet.
-  - A track to have a rule is added in pieces of its own (`EventsChain::Pieces`, `SeriesChain::Pieces`). A rule on a track in the
-    shared chain, a state track or a grid is refused with its reason (`NoKeepRule`).
+  - A track to have a rule is added in pieces of its own (`EventsChain::Pieces`, `SeriesChain::Pieces`,
+    `BankChain::Pieces`). A rule on a track in the shared chain, a state track or a grid is refused with its reason (`NoKeepRule`).
   - A piece is a 32nd of the window, 1 to 4 MiB, and never longer than its age. It goes once every rule over it lets it go: the
     entry first, then readers are told, then its bytes are freed. A closed run lets go of nothing.
   - A track's bytes stay below the window, a batch and two pieces, its definitions counted. Late items have the same bound once more.
@@ -2106,7 +2106,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`.
   - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
-    `eventfull_store/tests/it/keep_window.rs`.
+    `eventfull_store/tests/it/keep_window.rs`, `keep_banks.rs`; `BankOp` under a rule.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.

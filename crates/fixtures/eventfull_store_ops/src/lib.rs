@@ -33,7 +33,7 @@ mod shows;
 mod unsaved;
 mod windows;
 
-pub use banks::{BANK_SIGNALS, BankOp, BanksMismatch, Said, check_banks};
+pub use banks::{BANK_SIGNALS, BankOp, BanksMismatch, Said, check_banks, check_banks_seen};
 pub use drive::{Backing, Mismatch};
 pub use dropping::{
     DROPPING_OPS_MAX, DROPPING_TRACKS, DroppingMismatch, DroppingOp, DroppingSeen, check_dropping, decode_dropping, encode_dropping,
