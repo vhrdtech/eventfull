@@ -99,7 +99,9 @@ fn planes(letters: &str) -> [Vec<u64>; 4] {
             other => panic!("no level: {other}"),
         };
         for (plane, bit) in planes.iter_mut().zip(code) {
-            plane[wire / 64] |= bit << (wire % 64);
+            if let Some(word) = plane.get_mut(wire / 64) {
+                *word |= bit << (wire % 64);
+            }
         }
     }
     planes

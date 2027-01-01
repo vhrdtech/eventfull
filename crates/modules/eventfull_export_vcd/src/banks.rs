@@ -409,16 +409,13 @@ impl<'a> BankDump<'a> {
         };
         let Some(held) = self.held.get_mut(at) else { return Ok(()) };
         let wires = held.letters.len();
-        let new = match run.changes.level(k) {
-            Some(level) => {
-                let mut new = Held::default();
-                self.lost.strength |= letters(planes_of(level), wires, &mut new.letters);
-                new
-            }
-            None => {
-                self.lost.unrecorded = true;
-                Held::unknown(wires)
-            }
+        let new = if let Some(level) = run.changes.level(k) {
+            let mut new = Held::default();
+            self.lost.strength |= letters(planes_of(level), wires, &mut new.letters);
+            new
+        } else {
+            self.lost.unrecorded = true;
+            Held::unknown(wires)
         };
         // what reads the same is not written again, so that the file does not depend on where the blocks end
         let was = core::mem::replace(held, new);
