@@ -17,6 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `KeepRule::around`: a keep rule says to keep the data around errors or warnings, and how much; empty by default (CORE-277).
 - `Store::around_judge` and `AroundItems` keep the data around a decoder's flagged items, by the margins of the rule (CORE-277).
 - `KeepNow::around` counts stretches named, cut and refused, and items not looked at; literals add it (CORE-277).
+- A pipeline job is a judge of its live inputs, over restarts: the data around its errors stays (CORE-277).
+- `StoreRuns::with_judge_name` names a job as a judge; without it the name is that of its attachment (CORE-277).
+- `Runs` has `for_job`, `worked` and `over`, with defaults; runs that wrap others pass them on (CORE-277).
 - A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
 - `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
@@ -124,6 +127,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `ViewInfo` gains `path` and `own_group`, `ViewCx` gains `clock`, `own`, `cursor` and `signals`; literals set them (TL-394).
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
 - **Breaking:** `KeepRule`, `RuleSince` and `SetKeepRule` are no longer `Copy` or `Hash`; literals add `around` (CORE-277).
+- **Breaking:** `OutputError` has the variant `Keep`; exhaustive matches add it (CORE-277).
 - `eventfull_core` is at wire `w4.28`; only a project with a rule that keeps around items states it (CORE-277).
 - **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).
 - **Breaking:** `Attached` and `Begin` have `wanted`; literals add an empty list, hosts pass `eventfull_feed::wanted` (FEED-11).

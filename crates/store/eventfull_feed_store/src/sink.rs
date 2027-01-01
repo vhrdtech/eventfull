@@ -11,7 +11,7 @@ use eventfull_feed_api::{Gap, HowOwned, Input, Late};
 use eventfull_look::{LookError, RunLookOwned, is_run_look};
 use eventfull_store::describe::{clock_from_tape, segment_from_tape, track_def_id};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, Refused, RunClosed, SeriesChain, SeriesWriter, StoreError, StoreWriter};
-use eventfull_time::{Clock, ClockMap, MapError, Tick};
+use eventfull_time::{Clock, ClockKey, ClockMap, MapError, Tick};
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_tape::{
@@ -678,6 +678,21 @@ impl StoreSink {
     /// The sink knows every number of the feed, also where the run no longer holds the item or the list of numbers.
     pub fn stored_item(&self, track: TrackNum, item: ItemNum) -> Option<StoredItem> {
         self.tracks.get(&track).map(|t| t.numbers.find(item))
+    }
+
+    /// The track of the run that holds `track` of the feed, a bank too; None before it is defined.
+    pub(crate) fn stored_track(&self, track: TrackNum) -> Option<TrackId> {
+        self.tracks.get(&track).map(|t| t.id).or_else(|| self.banks.get(&track).map(SinkBank::id))
+    }
+
+    /// The number that the next item of `track` gets in the run; None before it is defined, and for a bank.
+    pub(crate) fn next_stored(&self, track: TrackNum) -> Option<ItemNum> {
+        self.tracks.get(&track).map(|t| t.numbers.stored())
+    }
+
+    /// The key of `clock` of the feed; None before it is defined.
+    pub(crate) fn clock_key(&self, clock: ClockNum) -> Option<ClockKey> {
+        self.clocks.get(&clock).map(|(_, clock)| clock.key())
     }
 
     /// Closes the run: as whole when the feed and every track of it finished, else as aborted, and why.

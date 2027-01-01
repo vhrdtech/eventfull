@@ -7,6 +7,7 @@
 mod bank_sink;
 mod banks;
 mod define;
+mod notes;
 mod numbering;
 mod numbers;
 mod reader;

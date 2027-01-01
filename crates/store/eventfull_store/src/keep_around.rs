@@ -72,6 +72,8 @@ pub struct AroundJudge {
     clock: Option<(ClockKey, Clock)>,
     /// The ways from the clocks of decoders' tracks, None for one on the track's own clock; kept until the mark moves
     routes: BTreeMap<(RunId, TrackId), Option<Route>>,
+    /// The clocks of decoders' tracks that the store may not know
+    told: BTreeMap<(RunId, TrackId), ClockKey>,
     flags: AroundFlags,
     pending: Pending,
     /// An item whose stretch starts before this was looked at by the reader whose place this one took
@@ -261,10 +263,18 @@ impl AroundJudge {
         self
     }
 
+    /// Decoder track `of` counts clock `clock`, by its key as the run kept defines it. It holds where the store does not know
+    /// the decoder's run, as one in another store. Without it such a track counts the clock of the track kept.
+    pub fn on_clock(&mut self, of: (RunId, TrackId), clock: ClockKey) {
+        self.told.insert(of, clock);
+    }
+
     /// Its items come again, from before its mark on, as a job does that is started again: one whose stretch starts before the
     /// mark was looked at, and names nothing a second time.
     pub fn resume(&mut self) {
         self.resumed = self.mark().max(self.resumed);
+        // they come in another run
+        self.told.clear();
     }
 
     /// Looks at `item`. One that the rule keeps data around is named at the next [Self::passed] that no other can join it after.
@@ -404,7 +414,7 @@ impl AroundJudge {
         };
         if !self.routes.contains_key(&of) {
             let inner = self.inner()?;
-            let clock = inner.track_clock(of.0, of.1).unwrap_or(own);
+            let clock = self.clock_of(&inner, of).unwrap_or(own);
             let route = if clock == own {
                 None
             } else {
@@ -415,10 +425,15 @@ impl AroundJudge {
         let Some(Some(route)) = self.routes.get(&of) else {
             return Ok((tick, 0));
         };
-        let clock = self.inner()?.track_clock(of.0, of.1).unwrap_or(own);
+        let clock = self.clock_of(&self.inner()?, of).unwrap_or(own);
         let to = route.convert(At { clock, tick }, rounding);
         let to = to.map_err(|e| StoreError::NoRoute(crate::RouteRefused::Convert(e)))?;
         Ok((to.mapped.at.tick, to.mapped.error))
+    }
+
+    fn clock_of(&self, inner: &Inner, of: (RunId, TrackId)) -> Option<ClockKey> {
+        let told = || self.told.get(&of).map(|key| inner.clock_names().name(self.at.0, *key));
+        inner.track_clock(of.0, of.1).or_else(told)
     }
 
     fn inner(&self) -> Result<Arc<Inner>, StoreError> {
@@ -487,6 +502,7 @@ impl Store {
             judge,
             clock,
             routes: BTreeMap::new(),
+            told: BTreeMap::new(),
             flags: AroundFlags::default(),
             pending: Pending::default(),
             resumed,

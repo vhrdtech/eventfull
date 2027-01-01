@@ -17,6 +17,7 @@ use ww_tape::{DescribeError, ItemNum, TrackNum};
 
 use crate::banks::{LevelsRefused, Wanted};
 use crate::define::Definer;
+use crate::notes::Notes;
 use crate::numbering::CopiedRun;
 use crate::sink::SinkError;
 use crate::steps::{Step, Steps};
@@ -56,6 +57,8 @@ pub struct StoreSource {
     definer: Definer,
     /// None before it begins
     steps: Option<Steps>,
+    /// Where the ticks of the items' numbers are noted
+    notes: Option<Notes>,
     cutter: Cutter,
     /// Up to where the sealed chunks of each track have gone out, since the source was made
     sent: BTreeMap<TrackNum, ItemNum>,
@@ -187,12 +190,18 @@ impl StoreSource {
             pressure,
             definer: Definer::default(),
             steps: None,
+            notes: None,
             cutter: Cutter::new(CutLimits::of(&eventfull_feed_api::Limits::DEFAULT)),
             sent: BTreeMap::new(),
             sent_to: BTreeMap::new(),
             wanted: Wanted::new(),
             ready: VecDeque::new(),
         }
+    }
+
+    /// The same, with the ticks of the items' numbers noted in `notes`.
+    pub(crate) fn noting(self, notes: Notes) -> Self {
+        Self { notes: Some(notes), ..self }
     }
 
     /// What the other side attaches to get the tracks: whose numbers each has, and its first item in them.
@@ -355,7 +364,14 @@ impl Source for StoreSource {
             self.definer = steps.into_definer();
         }
         self.cutter = Cutter::new(CutLimits::of(&begin.limits));
-        let steps = Steps::begin(&mut self.definer, &self.store, &self.tracks, self.pressure, &begin.go_on, begin.delay_max)?;
+        let steps = Steps::begin(
+            &mut self.definer,
+            &self.store,
+            &self.tracks,
+            self.pressure,
+            &begin.go_on,
+            (begin.delay_max, self.notes.clone()),
+        )?;
         for wanted in &begin.wanted {
             let track = wanted.track;
             let picked = steps

@@ -2186,6 +2186,11 @@ checked against the code on 3 Dec 2026.
     is cut at 16 stretches, so a storm of errors holds no data back.
   - `KeepNow::around` counts stretches named and refused, cuts, items nobody could look at or that came late (CORE-285), and names
     the readers that are no judge because the track has 16 already. With a rule such a reader is refused.
+  - A pipeline job is a judge of each live input by itself (`runs/judging.rs` in `eventfull_feed_store`): its mark follows what its
+    outputs are complete up to, never the job's word alone. An error is looked at as it is written, before any mark passes it.
+  - The judge stays over the restarts of a job. An error from before a program died is named, or its batch is read again. A job that
+    finished or was stopped holds nothing; one that failed has its errors named and leaves its mark to the next of its name.
+  - A job whose outputs share no clock with an input moves that input's mark one status late, by what it had worked off.
   - A track holds at most its window, `wait_max`, `kept_max`, the piece being written and a batch of pieces on their way out.
   - Open: marks are not saved, so a judge begins anew after the app starts again.
   - Open: the overview is not kept, and a project file applies no rule. So no kept stretch is written to disk by itself.

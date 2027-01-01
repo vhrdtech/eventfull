@@ -3,8 +3,10 @@
 //! - An output names its attachment and its input runs from its first moment on ([mark]), so a later start of the app finds
 //!   what a crash left.
 //! - A recording of a file does the same with the name of its import ([recordings]).
+//! - A job is a judge of its live inputs, and what it marks as an error keeps the data around it ([judging]).
 //! - An output that nobody needs is hidden by entries of the machine ([shown]): no Undo of a person steps on them.
 
+mod judging;
 mod mark;
 mod output;
 mod recordings;
@@ -27,6 +29,7 @@ use crate::reader::StoreReader;
 use crate::sink::{FeedEnd, OUTPUT_BYTES_MAX, StoreSink};
 use crate::source::{StoreSource, StoreTrack};
 
+use self::judging::Judging;
 use self::output::MayWrite;
 
 pub use self::output::{OutputError, StoreOutput};
@@ -52,7 +55,14 @@ pub struct StoreRuns {
     /// Whose outputs they are; None for a job that nobody looks for later
     attachment: Option<String>,
     room: Option<Arc<MayWrite>>,
+    /// Its name as a judge, where it is not that of its attachment
+    judge_name: Option<String>,
+    /// None where no job was begun ([Runs::for_job]): nobody would say then how far the inputs are worked off
+    judging: Option<Arc<Judging>>,
 }
+
+/// A job's name as a judge where the app gave none.
+const JUDGE_NAME: &str = "job";
 
 impl StoreRuns {
     /// `tracks` of `store` go in, and `begin` begins each run that comes out, in this store or another.
@@ -72,6 +82,8 @@ impl StoreRuns {
             begin: Arc::new(begin),
             origin: Vec::new(),
             bytes_max: OUTPUT_BYTES_MAX,
+            judge_name: None,
+            judging: None,
         }
     }
 
@@ -112,6 +124,15 @@ impl StoreRuns {
     #[must_use]
     pub fn with_room(self, may_write: impl Fn(Bytes<u64>) -> bool + Send + Sync + 'static) -> Self {
         Self { room: Some(Arc::new(may_write)), ..self }
+    }
+
+    /// The job is called `name` as a judge of its live inputs, where a keep rule names whom it waits for. Without this it has the
+    /// name of its attachment. A name in use gets a number.
+    ///
+    /// A job that ended in an error leaves its place and its mark to the next of its name, so a name is the same at each start.
+    #[must_use]
+    pub fn with_judge_name(self, name: impl Into<String>) -> Self {
+        Self { judge_name: Some(name.into()), ..self }
     }
 
     /// What the hidden runs of the outputs' store take, on disk or in memory: replaced outputs, those taken back, and runs
@@ -188,16 +209,26 @@ impl Runs for StoreRuns {
     }
 
     fn source(&self) -> Result<StoreSource, RunsError> {
-        Ok(StoreSource::new(Arc::clone(&self.store), self.tracks.clone(), self.pressure))
+        let source = StoreSource::new(Arc::clone(&self.store), self.tracks.clone(), self.pressure);
+        Ok(match &self.judging {
+            Some(judging) => source.noting(judging.notes()),
+            None => source,
+        })
     }
 
     fn reader(&self) -> Result<StoreReader, RunsError> {
-        StoreReader::new(&self.store, &self.tracks, self.pressure).map_err(runs)
+        let notes = self.judging.as_ref().map(|judging| judging.notes());
+        StoreReader::noting(&self.store, &self.tracks, self.pressure, notes).map_err(runs)
     }
 
     fn begin(&self) -> Result<(eventfull_feed_api::RunId, StoreOutput), RunsError> {
         let inputs = self.inputs()?;
         let mark = self.attachment.as_deref().map(|name| mark::rows(name, &self.input_runs())).transpose()?;
+        if let Some(judging) = &self.judging {
+            let live: Vec<StoreTrack> = self.tracks.iter().filter(|t| self.is_live(t.run)).copied().collect();
+            let name = self.judge_name.as_deref().or(self.attachment.as_deref()).unwrap_or(JUDGE_NAME);
+            judging.begin(&self.store, &live, name).map_err(runs)?;
+        }
         let mut writer = (self.begin)().map_err(RunsError)?;
         if let Some(rows) = mark
             && let Err(refused) = writer.origin(mark::MARK, &rows)
@@ -209,7 +240,7 @@ impl Runs for StoreRuns {
         let run = writer.id();
         let sink = StoreSink::for_module(writer, &inputs).map_err(runs)?;
         let sink = sink.with_origin(self.origin.clone()).with_bytes_max(self.bytes_max);
-        Ok((of_feed(run), StoreOutput::new(sink, self.room.clone())))
+        Ok((of_feed(run), StoreOutput::new(sink, self.room.clone()).judged_by(self.judging.clone())))
     }
 
     fn end(&self, writer: StoreOutput, how: &HowOwned) -> Result<(), RunsError> {
@@ -230,6 +261,18 @@ impl Runs for StoreRuns {
             }
         }
         Ok(Self { tracks, ..self.clone() })
+    }
+
+    fn for_job(&self) -> Result<Self, RunsError> {
+        Ok(Self { judging: Some(Arc::default()), ..self.clone() })
+    }
+
+    fn worked(&self, done: &[Position]) -> Result<(), RunsError> {
+        self.judging.as_ref().map_or(Ok(()), |judging| judging.worked(done)).map_err(runs)
+    }
+
+    fn over(&self, how: &HowOwned) -> Result<(), RunsError> {
+        self.judging.as_ref().map_or(Ok(()), |judging| judging.over(how)).map_err(runs)
     }
 
     fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {

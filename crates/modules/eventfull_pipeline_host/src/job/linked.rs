@@ -15,7 +15,7 @@ use ww_tape::TrackNum;
 
 use super::deaths::Spot;
 use super::desk::Desk;
-use super::{Ended, words};
+use super::{Ended, why, words};
 use crate::ends::{Earlier, Ends, Home, take_home};
 use crate::openers::Shown;
 use crate::{HostError, Linked, Openers, State};
@@ -64,6 +64,18 @@ impl<R: Runs> Runs for Lent<R> {
         Ok(Self { runs: self.runs.after(done)?, home: Arc::clone(&self.home) })
     }
 
+    fn for_job(&self) -> Result<Self, RunsError> {
+        Ok(Self { runs: self.runs.for_job()?, home: Arc::clone(&self.home) })
+    }
+
+    fn worked(&self, done: &[Position]) -> Result<(), RunsError> {
+        self.runs.worked(done)
+    }
+
+    fn over(&self, how: &HowOwned) -> Result<(), RunsError> {
+        self.runs.over(how)
+    }
+
     fn newest(&self) -> Result<Vec<(TrackNum, Tick)>, RunsError> {
         self.runs.newest()
     }
@@ -91,15 +103,21 @@ struct Teller<'a, R> {
 
 impl<R: Runs> Teller<'_, R> {
     /// By `&mut`, so the task of the job can go to another thread though the runs are for one at a time.
-    fn tell(&mut self) {
+    ///
+    /// # Errors
+    ///
+    /// The runs cannot take how far the job is.
+    fn tell(&mut self) -> Result<(), RunsError> {
         let status = self.control.status().shown();
         // a lag that cannot be read is not known
         let behind = crate::lag::lag(&self.own, &status).ok().flatten();
+        let done = status.done.clone();
         self.desk.tell(|view| {
             view.status = status;
             view.behind = behind;
             view.opened = self.shown.view();
         });
+        self.own.worked(&done)
     }
 }
 
@@ -192,7 +210,9 @@ pub async fn run<R: Runs>(
         let due = told.map(|at| at.saturating_add(STATUS_EVERY_MIN)).filter(|due| *due > now);
         if due.is_none() {
             told = Some(now);
-            teller.tell();
+            if let Err(error) = teller.tell() {
+                return Poll::Ready(Ok(Err(error.into())));
+            }
         }
         // a time that brought nothing: the job waits for its runs too
         let at = first_of(job.wake_at().filter(|at| Some(*at) != woken_at), due);
@@ -203,10 +223,22 @@ pub async fn run<R: Runs>(
         Poll::Pending
     })
     .await;
-    teller.tell();
+    let last = teller.tell();
     let own = teller.own;
     let how = match worked {
-        Ok(ended) => ended?,
+        Ok(Ok(how)) => {
+            last?;
+            how
+        }
+        Ok(Err(error)) => {
+            drop(job);
+            // one that ended its run itself left no writer
+            if let Some(writer) = take_home(&home) {
+                // the first error is the one to tell
+                drop(own.end(writer, &why(&error)));
+            }
+            return Err(error);
+        }
         Err(said) => {
             // the author's code runs here too
             if catch_unwind(AssertUnwindSafe(move || drop(job))).is_err() {

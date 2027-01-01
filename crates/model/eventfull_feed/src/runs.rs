@@ -75,6 +75,40 @@ pub trait Runs: Send + 'static {
     where
         Self: Sized;
 
+    /// The same runs for one job, from its first start to its end: a job takes them once, before it begins. What is made of
+    /// them by [after](Self::after) belongs to the same job. By default nothing is kept between its starts.
+    ///
+    /// # Errors
+    ///
+    /// They cannot be read.
+    fn for_job(&self) -> Result<Self, RunsError>
+    where
+        Self: Sized,
+    {
+        self.after(&[])
+    }
+
+    /// The job has worked off everything before `done`, and a new start would go on there. It is said some times a second while
+    /// the job works. By default nobody waits for it.
+    ///
+    /// # Errors
+    ///
+    /// What follows from it cannot be written.
+    fn worked(&self, done: &[Position]) -> Result<(), RunsError> {
+        let _ = done;
+        Ok(())
+    }
+
+    /// The job is over and is not started again. It is said once, after each output was ended. By default nobody waits for it.
+    ///
+    /// # Errors
+    ///
+    /// What follows from it cannot be written.
+    fn over(&self, how: &HowOwned) -> Result<(), RunsError> {
+        let _ = how;
+        Ok(())
+    }
+
     /// The start of the newest final item of each track, where it is known: what a job is behind. By default none is.
     ///
     /// # Errors

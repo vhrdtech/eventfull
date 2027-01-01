@@ -400,6 +400,7 @@ impl<R: Runs, P: Programs> ProgramJob<R, P> {
             view.behind = behind;
             view.opened = opened;
         });
+        self.runs.worked(&status.done)?;
         Ok(())
     }
 
