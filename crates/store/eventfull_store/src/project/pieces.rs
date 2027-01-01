@@ -288,7 +288,7 @@ impl InStreams {
     }
 
     fn all_there(&self, run: RunId, tracks: &BTreeSet<TrackId>) -> bool {
-        !tracks.is_empty() && tracks.iter().all(|t| crate::layout::stream_file(&self.files, run, *t).exists())
+        !tracks.is_empty() && tracks.iter().all(|t| crate::stream_place::is_there(&self.files, run, *t))
     }
 
     /// Look at `closed`: runs, the place of their last close and their tracks.
@@ -532,7 +532,7 @@ fn runs_trimmed(m: &ProjectModel, folder: &Path) -> Result<Vec<RunId>, StoreErro
     let gone = |(id, r): (&RunId, &RunState)| {
         let left = m.data_in(*id) == Some(m.project) && r.is_closed() && r.last_closed.is_some_and(|c| c < start);
         // the files of a run that stays are not looked for
-        let gone = left && !r.tracks.iter().any(|t| crate::layout::stream_file(&files, *id, *t).exists());
+        let gone = left && !r.tracks.iter().any(|t| crate::stream_place::is_there(&files, *id, *t));
         gone.then_some(*id)
     };
     Ok(m.state.runs.iter().filter_map(gone).collect())

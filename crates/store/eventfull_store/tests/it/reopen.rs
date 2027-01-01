@@ -105,17 +105,19 @@ fn a_run_a_writer_holds_is_not_reopened() {
 /// The chain a series' samples are in: the project file or its stream file.
 fn series_chain(root: &std::path::Path, run: eventfull_core::RunId, chain: SeriesChain) -> ChainReader<eventfull_store::PieceFiles> {
     match chain {
-        SeriesChain::Own => common::open_stream(root, run, id(&voltage()), ReadMode::Prefix).expect("the stream file"),
+        SeriesChain::Own | SeriesChain::Pieces => {
+            common::open_stream(root, run, id(&voltage()), ReadMode::Prefix).expect("the stream file")
+        }
         _ => common::read_run(root, run),
     }
 }
 
+crate::common::on_both_layouts! {
 /// A series written, closed and reopened: samples before it is told when the next one is are refused, so is a
 /// rescale; after `continue_grid` they go on the last grid at the next index, after `gap` on a new grid at the tick
 /// given. In the project file and in a stream file.
-#[test]
 fn a_reopened_series_takes_samples_once_told_when() {
-    for chain in [SeriesChain::Shared, SeriesChain::Own] {
+    for chain in [SeriesChain::Shared, crate::common::own_series()] {
         for go_on in ["continue", "gap"] {
             let root = tempfile::tempdir().expect("scratch");
             let mut w = common::start(root.path(), 44, RunOptions::deterministic());
@@ -160,10 +162,11 @@ fn a_reopened_series_takes_samples_once_told_when() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// Tracks with no data keep their definitions over a close: an events track, a series in the project file and one
 /// with a stream file take their handles again after each reopen. Written on at last, their items read.
-#[test]
 fn tracks_with_no_data_are_reopened() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 45, RunOptions::deterministic());
@@ -175,7 +178,7 @@ fn tracks_with_no_data_are_reopened() {
     w.chain = SeriesChain::Shared;
     w.add_series_track(&voltage(), Tick(1_000), default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&iq(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
         .expect("track");
     let done = w.close(CloseAs::Closed).expect("close");
@@ -209,12 +212,13 @@ fn tracks_with_no_data_are_reopened() {
     let r = common::read_run(root.path(), done.id);
     assert_eq!(common::starts_payloads(&r.items(id(&rx), None).expect("items").items), [(7, b"y".to_vec())]);
 }
+}
 
+crate::common::on_both_layouts! {
 /// A series with no sample reopened has no grid to go on with: `continue_grid` is refused, and a gap names its first
 /// tick. In the project file and in a stream file.
-#[test]
 fn a_reopened_series_with_no_sample_is_told_its_first_tick() {
-    for chain in [SeriesChain::Shared, SeriesChain::Own] {
+    for chain in [SeriesChain::Shared, crate::common::own_series()] {
         let root = tempfile::tempdir().expect("scratch");
         let mut w = common::start(root.path(), 47, RunOptions::deterministic());
         w.chain = chain;
@@ -234,6 +238,7 @@ fn a_reopened_series_with_no_sample_is_told_its_first_tick() {
         let grids: Vec<_> = timeline.stretches().iter().map(|s| s.grid).collect();
         assert_eq!(grids, [SeriesGrid::start(0, 1_000, Magnitude::pow10(-3))], "{chain:?}");
     }
+}
 }
 
 crate::common::on_both! {
@@ -342,14 +347,14 @@ fn a_store_reopens_a_run_and_its_backfill_run(b) {
 }
 }
 
+crate::common::on_both_layouts! {
 /// Sessions that write nothing add no piece: every item reads as before and each session's close is an entry. A
 /// session that writes adds its items and samples, in the project file and a stream file.
-#[test]
 fn a_reopen_that_writes_nothing_adds_no_piece() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 46, RunOptions::deterministic());
     let mut written = common::push_events(&mut w, 100, 46);
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&voltage(), Tick(1_000), default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     w.push_samples(10, &wave_i32(500, 1)).expect("samples");
@@ -379,6 +384,7 @@ fn a_reopen_that_writes_nothing_adds_no_piece() {
     let v = common::open_stream(root.path(), done.id, id(&voltage()), ReadMode::Prefix).expect("open");
     let read = v.samples::<i32>(id(&voltage()), None).expect("samples");
     assert_eq!(read.runs.iter().map(|run| run.values.len()).sum::<usize>(), 600);
+}
 }
 
 /// A session's options with wall time `wall`.

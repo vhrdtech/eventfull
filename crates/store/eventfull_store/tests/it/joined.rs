@@ -4,8 +4,8 @@
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::files::MovedFiles;
 use eventfull_store::{
-    Aborted, CloseAs, EventsChain, EventsOptions, Follow, JoinedReads, LATE_ITEMS_FRAME_MAX, LateRead, LateSeen, RunOptions, Segment,
-    Store, StoreError, StoreOptions, StoreWriter,
+    Aborted, CloseAs, EventsOptions, Follow, JoinedReads, LATE_ITEMS_FRAME_MAX, LateRead, LateSeen, RunOptions, Segment, Store, StoreError,
+    StoreOptions, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 
@@ -255,13 +255,13 @@ fn late_items_in_a_damaged_chunk_are_said() {
     assert_eq!(names(&reads).len(), 68, "the others are joined");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_backfill_run_that_does_not_read_is_named() {
     let root = common::At::file();
     let store = root.store(StoreOptions::deterministic());
     let mut w = W::new(store.begin_run(&common::run_record(1), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
-    let own = EventsOptions { chain: EventsChain::Own, ..EventsOptions::default() };
+    let own = EventsOptions { chain: crate::common::own_events(), ..EventsOptions::default() };
     let mut h = w.add_events_track_with(&common::track(1, 1, "rx", "a", DEF), own).expect("track");
     for s in (0..20).map(|i| i * 100).chain([10, 20, 30]) {
         h.push(Tick(s), Tick(s), 0, b"x").expect("push");
@@ -281,6 +281,7 @@ fn a_backfill_run_that_does_not_read_is_named() {
     store.set_current(run).expect("shown");
     let read = store.timeline().expect("timeline").track(track_id()).expect("track").items(None).expect("items");
     assert_eq!(read.items.len(), 20, "the timeline gives the run's own items too");
+}
 }
 
 /// Which backfill run a run of tracks `defs` has after `puts`, and the late items the store finds for `track`.

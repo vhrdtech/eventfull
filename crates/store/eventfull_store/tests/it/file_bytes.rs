@@ -259,7 +259,7 @@ fn bytes_above_the_bound_are_refused() {
     bound(len).expect("at the bound");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_project_with_stream_files_is_refused_until_they_are_pruned() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("streams.wwt");
@@ -288,6 +288,7 @@ fn a_project_with_stream_files_is_refused_until_they_are_pruned() {
     let r = loaded.read_run(run).expect("read");
     assert!(r.chain_of(id(&volts())).is_pruned(), "its head is kept in the bytes");
     assert_eq!(starts_of(&loaded, run).len(), 100);
+}
 }
 
 #[test]

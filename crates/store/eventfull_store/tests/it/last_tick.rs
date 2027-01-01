@@ -94,13 +94,13 @@ fn the_newer_run_owns_the_last_tick() {
     }
 }
 
+crate::common::on_both_layouts! {
 /// Samples of which one has no tick are refused whole, and the run closes with what it took.
-#[test]
 fn samples_past_the_last_tick_are_refused_when_pushed() {
     let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
     let dir = tempfile::tempdir().expect("scratch");
     for store in stores(&dir) {
-        for (seed, chain) in [(1, SeriesChain::Shared), (2, SeriesChain::Own)] {
+        for (seed, chain) in [(1, SeriesChain::Shared), (2, crate::common::own_series())] {
             let mut w = store.begin_run(&common::run_record(seed), options(1, 0)).expect("begin");
             w.add_clock(&common::clock(HOST, "host")).expect("clock");
             let def = crate::series::series_track(10, 1, "adc.v", shape, Ratio64::ONE, Magnitude::ONE);
@@ -120,4 +120,5 @@ fn samples_past_the_last_tick_are_refused_when_pushed() {
         }
         store.close().expect("closes");
     }
+}
 }

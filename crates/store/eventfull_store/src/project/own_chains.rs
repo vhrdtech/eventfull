@@ -1,10 +1,14 @@
-//! The tracks of a memory project in a chain of their own ([SeriesChain::Pieces](crate::SeriesChain::Pieces),
+//! The tracks in a chain of their own whose pieces may go alone ([SeriesChain::Pieces](crate::SeriesChain::Pieces),
 //! [EventsChain::Pieces](crate::EventsChain::Pieces), [BankChain::Pieces](crate::BankChain::Pieces)), CORE-277.
 //!
 //! The project's pieces hold every track mixed, so none can go for one track alone. A track in a chain of its own has pieces
 //! that hold nothing else: its keep rules let go of those past the window ([Keeping]) while every other track stays. What a kept
 //! stretch holds stays with pieces gone before and behind it: readers see the hole by the numbers the pieces' heads state. The
 //! project's entries name the track as any other.
+//!
+//! In a memory project the pieces are tapes in memory. In one of a file they are piece files in a folder of the track's own
+//! ([super::own_files]): this counts them alike, and hands the numbers of those that go to the track's writer, which names them
+//! in its chain before their files are deleted.
 //!
 //! The bound of the project ([MemoryBound](crate::MemoryBound)) stands above the rules and counts these pieces with its own: it
 //! takes the oldest, kept or not.
@@ -13,11 +17,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, Weak};
 
-use eventfull_core::{DroppedSpan, FactRef, KeepRule, KeptStretchOwned, NamedByOwned, ProjectModel, RunId, TrackId};
+use eventfull_core::{DroppedSpan, FactRef, KeepRule, KeptStretchOwned, MarkOfJudgeOwned, NamedByOwned, ProjectModel, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
-use ww_tape::ByteSource;
 use ww_tape::sink::{MemPiece, MemPieces};
+use ww_tape::{ByteSource, Deleted};
 
 use super::judges::{JudgeMark, Judges, NoJudge};
 use super::keep_apply::{Going, dropped_span};
@@ -26,10 +30,10 @@ use super::memory::{InPiece, mem_err};
 use super::own_copy::{Moving, SentAs};
 use super::run::TrackOut;
 use crate::error::{Refused, StoreError};
-use crate::judge::{JudgeNotice, JudgeNoticeWhat};
-use crate::live::{LiveRun, MemoryHome, Stopped};
+use crate::judge::{JudgeNotice, JudgeNoticeWhat, Undeleted};
+use crate::live::{LiveRun, PieceHome, Stopped};
 use crate::marks::Marks;
-use crate::sink::MemTapes;
+use crate::sink::{MemTapes, SinkError};
 use crate::sync::Mutex;
 
 /// A track in a chain of its own, by run and track id.
@@ -45,6 +49,12 @@ pub(crate) struct OwnTold {
     piece_ticks: std::sync::atomic::AtomicI64,
     /// Held while a chunk is written: the chain moves into the project's between two
     gate: Mutex<Gate>,
+    /// The piece files let go of that no close of the chain names yet; none in memory
+    to_name: Mutex<Vec<u64>>,
+    /// What came of the files handed out to delete, for the chain
+    deleted: Mutex<Vec<Deleted<u64, SinkError>>>,
+    /// The files that the last try did not delete
+    undeleted: Mutex<Option<Undeleted>>,
 }
 
 /// Where the chunks of a track go that began in a chain of its own.
@@ -91,6 +101,40 @@ impl OwnTold {
 
     pub(crate) fn piece_ticks(&self) -> i64 {
         self.piece_ticks.load(Ordering::Acquire)
+    }
+
+    /// The pieces `seqs` are let go of: the writer names them in its chain's next close.
+    pub(crate) fn let_go(&self, seqs: impl IntoIterator<Item = u64>) {
+        self.to_name.held("no panic holds the pieces to name").extend(seqs);
+    }
+
+    /// The pieces let go of since the last call.
+    pub(crate) fn take_let_go(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.to_name.held("no panic holds the pieces to name"))
+    }
+
+    /// Every file handed out to delete is gone.
+    pub(crate) fn all_deleted(&self) {
+        *self.undeleted.held("no panic holds the pieces not deleted") = None;
+    }
+
+    /// The files of `deleted` are gone: the chain is told at its next cut.
+    pub(crate) fn deleted(&self, deleted: Deleted<u64, SinkError>) {
+        self.deleted.held("no panic holds the pieces deleted").push(deleted);
+    }
+
+    pub(crate) fn take_deleted(&self) -> Vec<Deleted<u64, SinkError>> {
+        std::mem::take(&mut *self.deleted.held("no panic holds the pieces deleted"))
+    }
+
+    /// The files of the pieces `seqs` are there still, as `error` says.
+    pub(crate) fn not_deleted(&self, pieces: Vec<u64>, error: &StoreError) {
+        let why = crate::error::with_causes(error);
+        *self.undeleted.held("no panic holds the pieces not deleted") = Some(Undeleted { pieces, why });
+    }
+
+    pub(crate) fn undeleted(&self) -> Option<Undeleted> {
+        self.undeleted.held("no panic holds the pieces not deleted").clone()
     }
 }
 
@@ -140,7 +184,9 @@ impl OwnPiece {
 
 /// One chain: its pieces and its rules.
 pub(crate) struct OwnChain {
-    home: MemoryHome,
+    home: PieceHome,
+    /// Bytes a piece is cut at where no rule says otherwise; None for what the project says
+    piece_bytes: Option<u64>,
     live: Weak<LiveRun>,
     /// In order of seq; the last one is being written while [Self::writing]
     pub(super) pieces: VecDeque<OwnPiece>,
@@ -171,6 +217,10 @@ pub(crate) struct OwnChain {
 /// What a new chain is made for.
 pub(crate) struct OwnAsk<'a> {
     pub key: OwnKey,
+    /// Where its pieces go: memory, or a folder.
+    pub home: PieceHome,
+    /// Bytes a piece is cut at where no rule says otherwise; None for what the project says.
+    pub piece_bytes: Option<u64>,
     pub live: &'a Arc<LiveRun>,
     /// The run it takes the late items of.
     pub late_of: Option<RunId>,
@@ -205,23 +255,29 @@ impl OwnChains {
         self.chains.is_empty()
     }
 
-    /// A chain for a new track, with no piece yet: where its pieces go, and what its writer reads of its rules.
-    pub(crate) fn add(&mut self, ask: OwnAsk<'_>) -> Result<(MemoryHome, Arc<OwnTold>), StoreError> {
-        if self.chains.contains_key(&ask.key) {
-            return Err(StoreError::Refused(Refused::Exists));
-        }
-        let home = MemoryHome {
-            tapes: MemTapes::new(MemPieces::new(), ask.marks),
-            gone: Arc::default(),
+    /// A chain for a new track, with no piece yet: what its writer reads of its rules.
+    pub(crate) fn add(&mut self, ask: OwnAsk<'_>) -> Result<Arc<OwnTold>, StoreError> {
+        let in_files = matches!(ask.home, PieceHome::Folder(_));
+        // a folder's track is written again by a run reopened: its judges are those it had
+        let judges = match self.chains.remove(&ask.key) {
+            Some(c) if !in_files || c.writing => {
+                self.chains.insert(ask.key, c);
+                return Err(StoreError::Refused(Refused::Exists));
+            }
+            c => c.map(|c| c.judges).unwrap_or_default(),
         };
         let told = Arc::new(OwnTold {
             changes: AtomicU64::new(0),
-            piece_bytes: AtomicU64::new(self.piece_bytes),
+            piece_bytes: AtomicU64::new(ask.piece_bytes.unwrap_or(self.piece_bytes)),
             piece_ticks: i64::MAX.into(),
             gate: Mutex::new(ask.marks.lock("own.gate"), Gate::Own),
+            to_name: Mutex::new(ask.marks.lock("own.to_name"), Vec::new()),
+            deleted: Mutex::new(ask.marks.lock("own.deleted"), Vec::new()),
+            undeleted: Mutex::new(ask.marks.lock("own.undeleted"), None),
         });
         let chain = OwnChain {
-            home: home.clone(),
+            home: ask.home,
+            piece_bytes: ask.piece_bytes,
             live: Arc::downgrade(ask.live),
             pieces: VecDeque::new(),
             writing: true,
@@ -230,8 +286,8 @@ impl OwnChains {
             reached: Reached::default(),
             told: Arc::clone(&told),
             late_of: ask.late_of,
-            keeping: Keeping::new(ask.clock),
-            judges: Arc::default(),
+            keeping: Keeping::new(ask.clock, in_files),
+            judges,
             said: BTreeSet::new(),
             not_kept: BTreeSet::new(),
             wanted: None,
@@ -239,7 +295,7 @@ impl OwnChains {
             moving: None,
         };
         self.chains.insert(ask.key, chain);
-        Ok((home, told))
+        Ok(told)
     }
 
     /// Let go of the chain of the track `key`, which was not added after all.
@@ -260,10 +316,10 @@ impl OwnChains {
         self.chains.range((run, 0)..=(run, u64::MAX)).map(|((_, track), c)| (TrackId(*track), c))
     }
 
-    /// The pieces of each of run `run`'s chains that hold one.
+    /// The pieces of each of run `run`'s chains in memory that hold one.
     pub(crate) fn pieces_of(&self, run: RunId) -> Vec<(TrackId, MemPieces)> {
         let chains = self.of_run(run).filter(|(_, c)| !c.pieces.is_empty());
-        chains.map(|(track, c)| (track, c.home.tapes.memory.clone())).collect()
+        chains.filter_map(|(track, c)| Some((track, c.home.memory()?.tapes.memory.clone()))).collect()
     }
 
     /// Bytes the pieces of every chain hold, those a rule lets go of now left out.
@@ -316,6 +372,20 @@ impl OwnChains {
         }
     }
 
+    /// [Self::take_rules] for the track `key`, whose chain is written again after the project was opened: the stretches that were let
+    /// go before count as let go now, as no entry says how far the track was written then.
+    pub(super) fn take_rules_again(&mut self, model: &ProjectModel, key: OwnKey) {
+        let Some(c) = self.chains.get_mut(&key) else { return };
+        let runs = [Some(key.0), c.late_of].into_iter().flatten();
+        let keeps = runs.filter_map(|run| model.state.runs.get(&run)).map(|r| &r.keep);
+        let let_go = keeps.flat_map(|k| k.kept.values()).filter(|k| !k.held).flat_map(|k| &k.spans);
+        c.keeping.let_go_before(let_go.filter(|s| s.track.0 == key.1).map(|s| s.span), c.reached);
+        if let Some(judges) = model.state.runs.get(&key.0).and_then(|r| r.keep.judges.get(&TrackId(key.1))) {
+            Arc::make_mut(&mut c.judges).take_up(judges);
+        }
+        self.take_rules(model, Some(key));
+    }
+
     /// The stretch `kept` keeps its ticks from now on, its late items too. False when the stretches are to be taken anew
     /// ([Self::take_rules]).
     pub(super) fn keep(&mut self, kept: &KeptStretchOwned) -> bool {
@@ -341,7 +411,7 @@ impl OwnChains {
     }
 
     /// The track whose judges the track `key` has: of late items that of the run they came late to.
-    fn judged_as(&self, (run, track): OwnKey) -> OwnKey {
+    pub(super) fn judged_as(&self, (run, track): OwnKey) -> OwnKey {
         let late_of = self.chains.get(&(run, track)).and_then(|c| c.late_of);
         (late_of.unwrap_or(run), track)
     }
@@ -420,6 +490,11 @@ impl OwnChains {
         self.chains.get_mut(&of).map(|c| change(Arc::make_mut(&mut c.judges)))
     }
 
+    /// The judges of the track `key` as they may be written down; None for a track in no chain of its own.
+    pub(super) fn judges_to_write(&self, key: OwnKey) -> Option<Vec<MarkOfJudgeOwned>> {
+        self.chains.get(&self.judged_as(key)).map(|c| c.judges.to_write())
+    }
+
     /// The judges of the track `key`, the one furthest behind first.
     pub(super) fn judge_marks(&self, key: OwnKey) -> Vec<JudgeMark> {
         self.judges_of(key).marks()
@@ -447,6 +522,8 @@ impl OwnChains {
     /// together.
     pub(super) fn mark(&mut self, key: OwnKey, now: Tick) -> Vec<Going> {
         let (reached, judges) = (self.reached(key), self.judges_of(key));
+        let in_files = self.chains.get(&key).is_some_and(|c| matches!(c.home, PieceHome::Folder(_)));
+        let judges = if in_files { Arc::new(judges.as_synced()) } else { judges };
         let Some((reached, c)) = reached.zip(self.chains.get_mut(&key)) else {
             return Vec::new();
         };
@@ -567,22 +644,22 @@ impl OwnChains {
         self.chains.iter().filter(|(_, c)| c.sent_as.is_some()).map(|(k, _)| *k).collect()
     }
 
-    /// Every piece held.
+    /// Every piece held in memory.
     pub(super) fn pieces(&self) -> Result<Vec<MemPiece>, StoreError> {
         let mut out = Vec::new();
-        for c in self.chains.values() {
+        for (c, home) in self.chains.values().filter_map(|c| Some((c, c.home.memory()?))) {
             for p in &c.pieces {
                 for seq in p.seq..=p.last {
-                    out.extend(c.home.tapes.memory.get(&seq).map_err(mem_err("listing the pieces"))?);
+                    out.extend(home.tapes.memory.get(&seq).map_err(mem_err("listing the pieces"))?);
                 }
             }
         }
         Ok(out)
     }
 
-    /// Every chain whose track is in the project: its pieces, how its chunks are sent into the project's chain, its bytes.
+    /// Every chain in memory whose track is in the project: its pieces, how its chunks are sent into the project's chain, its bytes.
     pub(super) fn to_copy(&self) -> Vec<(OwnKey, MemTapes, SentAs, u64)> {
-        let of = |(key, c): (&OwnKey, &OwnChain)| Some((*key, c.home.tapes.clone(), c.sent_as?, c.bytes));
+        let of = |(key, c): (&OwnKey, &OwnChain)| Some((*key, c.home.memory()?.tapes.clone(), c.sent_as?, c.bytes));
         self.chains.iter().filter_map(of).collect()
     }
 
@@ -590,7 +667,7 @@ impl OwnChains {
     pub(super) fn moved(&mut self, key: OwnKey) -> Option<Arc<LiveRun>> {
         let c = self.chains.remove(&key)?;
         *self.moved.entry(key.0).or_default() += c.dropped + 1;
-        c.home.gone.clear();
+        c.home.gone().clear();
         c.live.upgrade()
     }
 
@@ -620,9 +697,14 @@ impl OwnChains {
 }
 
 impl OwnChain {
-    /// What a move into the project's chain reads and holds; None for a track not in the project yet.
+    /// What a move into the project's chain reads and holds; None for a track not in the project yet, and for one in files.
     pub(super) fn to_move(&self) -> Option<(MemTapes, Arc<OwnTold>, SentAs)> {
-        Some((self.home.tapes.clone(), Arc::clone(&self.told), self.sent_as?))
+        Some((self.home.memory()?.tapes.clone(), Arc::clone(&self.told), self.sent_as?))
+    }
+
+    /// Whether a writer adds to it.
+    pub(crate) fn is_written(&self) -> bool {
+        self.writing
     }
 
     /// Pieces that went from it, for whatever reason: a reader of its run reads it again when they change.
@@ -647,7 +729,7 @@ impl OwnChain {
 
     /// Tell the writer how its pieces are cut: as its rules say, else at `piece_bytes`.
     fn tell(&self, piece_bytes: u64) {
-        let (bytes, ticks) = self.keeping.piece_max(piece_bytes);
+        let (bytes, ticks) = self.keeping.piece_max(self.piece_bytes.unwrap_or(piece_bytes));
         self.told.piece_bytes.store(bytes, Ordering::Release);
         self.told.piece_ticks.store(ticks, Ordering::Release);
     }
@@ -693,16 +775,16 @@ impl OwnChain {
     /// Its writer closed it: its newest piece is finished too, at `stamp`.
     pub(super) fn closed(&mut self, stamp: &mut u64) -> Result<(), StoreError> {
         self.writing = false;
-        let keys = self.home.tapes.memory.keys().map_err(mem_err("listing the pieces"))?;
-        if let Some((p, newest)) = self.pieces.back_mut().zip(keys.last()) {
-            p.last = p.last.max(*newest);
+        let newest = self.newest()?;
+        if let Some((p, newest)) = self.pieces.back_mut().zip(newest) {
+            p.last = p.last.max(newest);
         }
         self.finish_last(stamp)
     }
 
     /// A closed chain is written again by the run `live`, from its last piece on: where its pieces are, what its writer and it
     /// share, the first start in that piece. None for one that the bound left no piece.
-    pub(super) fn reopened(&mut self, live: &Arc<LiveRun>) -> Option<(MemoryHome, Arc<OwnTold>, Option<i64>)> {
+    pub(super) fn reopened(&mut self, live: &Arc<LiveRun>) -> Option<(PieceHome, Arc<OwnTold>, Option<i64>)> {
         let last = self.pieces.back_mut()?;
         last.finished = None;
         let first = last.items.map(|i| i.starts.0);
@@ -721,13 +803,21 @@ impl OwnChain {
         let Some(p) = self.pieces.back_mut() else { return Ok(()) };
         let mut bytes = 0;
         for seq in p.seq..=p.last {
-            let tape = self.home.tapes.memory.get(&seq).map_err(mem_err("listing the pieces"))?;
-            bytes += tape.map_or(Ok(0), |t| t.size()).map_err(mem_err("sizing a piece"))?;
+            bytes += size_of(&self.home, seq)?;
         }
         self.bytes = self.bytes - p.bytes + bytes;
         self.reached.written += bytes.saturating_sub(p.bytes);
         p.bytes = bytes;
         Ok(())
+    }
+
+    /// The number of the newest piece there is; None without one.
+    fn newest(&self) -> Result<Option<u64>, StoreError> {
+        match &self.home {
+            PieceHome::Memory(home) => Ok(home.tapes.memory.keys().map_err(mem_err("listing the pieces"))?.last().copied()),
+            PieceHome::Folder(folder) => Ok(folder.listed()?.last().map(|f| f.seq)),
+            PieceHome::File(_) => Ok(None),
+        }
     }
 
     fn finish_last(&mut self, stamp: &mut u64) -> Result<(), StoreError> {
@@ -739,7 +829,8 @@ impl OwnChain {
         Ok(())
     }
 
-    /// Let go of the pieces `goes` is true of: readers are told first, then the bytes are freed. What went.
+    /// Let go of the pieces `goes` is true of: readers are told first, then the bytes are freed, those of a file once the chain's
+    /// writer named it. What went.
     pub(super) fn let_go(&mut self, track: TrackId, goes: impl Fn(&OwnPiece) -> bool) -> Result<Vec<OwnPiece>, StoreError> {
         let (gone, held): (VecDeque<OwnPiece>, VecDeque<OwnPiece>) = std::mem::take(&mut self.pieces).into_iter().partition(goes);
         self.pieces = held;
@@ -747,11 +838,12 @@ impl OwnChain {
         self.keeping.went();
         let first = self.pieces.front().map_or(last.last + 1, |p| p.seq);
         // what lay before the first piece held went with the pieces that held something
+        let told = self.home.gone();
         if gone.iter().any(|p| p.seq < first) {
-            self.home.gone.drop_before(first);
+            told.drop_before(first);
         }
         if last.seq > first {
-            self.home.gone.drop_between(gone.iter().filter(|p| p.seq > first).map(|p| p.seq..p.last + 1));
+            told.drop_between(gone.iter().filter(|p| p.seq > first).map(|p| p.seq..p.last + 1));
         }
         if let Some(live) = self.live.upgrade() {
             live.drop_own_pieces(track);
@@ -759,8 +851,14 @@ impl OwnChain {
         for p in &gone {
             self.bytes -= p.bytes;
             self.dropped += 1;
-            for seq in p.seq..=p.last {
-                self.home.tapes.memory.remove(&seq).map_err(mem_err("dropping a piece"))?;
+            match &self.home {
+                PieceHome::Memory(home) => {
+                    for seq in p.seq..=p.last {
+                        home.tapes.memory.remove(&seq).map_err(mem_err("dropping a piece"))?;
+                    }
+                }
+                PieceHome::Folder(_) => self.told.let_go(p.seq..=p.last),
+                PieceHome::File(_) => {}
             }
         }
         Ok(gone.into())
@@ -769,5 +867,17 @@ impl OwnChain {
     /// The first start of an item held; None without one.
     pub(super) fn first_tick(&self) -> Option<i64> {
         self.pieces.iter().find_map(|p| p.items).map(|i| i.starts.0)
+    }
+}
+
+/// Bytes of piece `seq` at `home`; 0 for one that is not there.
+fn size_of(home: &PieceHome, seq: u64) -> Result<u64, StoreError> {
+    match home {
+        PieceHome::Memory(home) => {
+            let tape = home.tapes.memory.get(&seq).map_err(mem_err("listing the pieces"))?;
+            tape.map_or(Ok(0), |t| t.size()).map_err(mem_err("sizing a piece"))
+        }
+        PieceHome::Folder(folder) => folder.size_of(seq),
+        PieceHome::File(_) => Ok(0),
     }
 }

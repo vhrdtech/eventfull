@@ -61,7 +61,7 @@ fn open_here(path: &Path) -> Store {
     Store::open_read(path, StoreOptions::deterministic(), Follow::OnRefresh).expect("open over the file system")
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_run_and_its_stream_files_read_the_same_through_other_files() {
     let moved = Moved::new();
     let project = common::project_path(&moved.real());
@@ -77,8 +77,9 @@ fn a_run_and_its_stream_files_read_the_same_through_other_files() {
     assert!(read.contains(&stream), "the packets' stream file: {read:?}");
     assert!(!moved.shown().exists(), "nothing was made where the files are shown");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_run_read_alone_through_other_files_reads_the_same() {
     let moved = Moved::new();
     let project = common::project_path(&moved.real());
@@ -93,6 +94,7 @@ fn a_run_read_alone_through_other_files_reads_the_same() {
     assert!(alone.missing.is_empty(), "every stream file is there: {:?}", alone.missing);
     let here = RunReader::open(&project, run, ReadMode::Prefix).expect("the run on the file system");
     assert_eq!(prune::reads_of(&alone), prune::reads_of(&here), "every track of the run");
+}
 }
 
 #[test]
@@ -180,7 +182,7 @@ fn an_open_to_write_over_other_files_is_refused_and_makes_nothing() {
     assert_eq!(std::fs::read_dir(moved.real()).expect("the folder").count(), 0, "nor where they are");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_check_and_a_measure_through_other_files_say_the_same() {
     let moved = Moved::new();
     let project = common::project_path(&moved.real());
@@ -200,6 +202,7 @@ fn a_check_and_a_measure_through_other_files_say_the_same() {
     }
     let want = Measure::new(&project, MEASURE_OPEN_MAX_DEFAULT).measure().expect("measured");
     assert_eq!(measured, want, "the same ends of the same files");
+}
 }
 
 #[test]
@@ -244,7 +247,7 @@ fn verdicts_are_shared_by_the_opens_of_one_file_and_by_no_other_files() {
 }
 
 /// The sources that name the file system themselves, from the crate's `src`: the seam, its files with their reads noted, and those that write.
-const NAME_THE_FILE_SYSTEM: [&str; 18] = [
+const NAME_THE_FILE_SYSTEM: [&str; 21] = [
     "attach.rs",
     "chain.rs",
     "contain.rs",
@@ -253,14 +256,17 @@ const NAME_THE_FILE_SYSTEM: [&str; 18] = [
     "head.rs",
     "held_open.rs",
     "join.rs",
+    "op_log.rs",
     "origin.rs",
     "project/compact.rs",
+    "project/judge_marks.rs",
     "project/mod.rs",
     "project/pieces.rs",
     "project/run_file.rs",
     "project/spill.rs",
     "store.rs",
     "straighten.rs",
+    "stream_place.rs",
     "unsaved.rs",
     "write.rs",
 ];

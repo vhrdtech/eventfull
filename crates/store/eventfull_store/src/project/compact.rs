@@ -35,7 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use eventfull_core::{
@@ -66,6 +66,7 @@ use crate::read::Damage;
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFile};
 use crate::spill_file::SpillFile;
+use crate::stream_place::StreamPlace;
 
 /// Why a compact is refused when the host's hook adjusts it: it removes every run it may or none.
 pub const COMPACT_ADJUSTED: &str = "a compact is made as asked or vetoed, never adjusted";
@@ -694,10 +695,10 @@ pub(crate) struct StreamFilesGone {
     pub left: Vec<RunHole>,
 }
 
-/// A stream file of a run, and its length where it can be told.
+/// A stream file of a run, or its track's folder of piece files, and its length where it can be told.
 struct StreamFile {
     run: RunId,
-    path: PathBuf,
+    place: StreamPlace,
     len: std::io::Result<u64>,
 }
 
@@ -719,32 +720,47 @@ fn stream_files(files: &Path, runs: &[RunId]) -> Result<Vec<StreamFile>, StoreEr
             .and_then(|n| n.split_once('-'))
             .and_then(|(run, _)| crate::layout::parse_run_name(run));
         if let Some(run) = run.filter(|r| runs.contains(r)) {
-            found.push(StreamFile { run, path: entry.path(), len: entry.metadata().map(|m| m.len()) });
+            let (path, meta) = (entry.path(), entry.metadata());
+            let is_folder = meta.as_ref().is_ok_and(std::fs::Metadata::is_dir);
+            let (place, len) = if is_folder {
+                let place = StreamPlace::Folder(path);
+                let len = folder_len(&place);
+                (place, len)
+            } else {
+                (StreamPlace::File(path), meta.map(|m| m.len()))
+            };
+            found.push(StreamFile { run, place, len });
         }
     }
     Ok(found)
 }
 
+/// The bytes of the piece files at `place`.
+fn folder_len(place: &StreamPlace) -> std::io::Result<u64> {
+    let files = place.files(&crate::files::FileSystem).map_err(std::io::Error::other)?;
+    files.iter().try_fold(0, |sum: u64, f| Ok(sum.saturating_add(std::fs::metadata(f)?.len())))
+}
+
 /// The bytes the stream files of `runs` in the project's folder `files` hold; a file whose length can't be told is the error.
 pub(super) fn stream_bytes(files: &Path, runs: &[RunId]) -> Result<u64, StoreError> {
     stream_files(files, runs)?.into_iter().try_fold(0, |sum: u64, f| {
-        let len = f.len.map_err(io("looking at a stream file", &f.path))?;
+        let len = f.len.map_err(io("looking at a stream file", f.place.path()))?;
         Ok(sum.saturating_add(len))
     })
 }
 
 /// Remove the stream files of `runs` from the project's folder `files`, each let go by `forget` first. A folder not
 /// there holds none; one that can't be listed is the error.
-pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(&Path)) -> Result<StreamFilesGone, StoreError> {
+pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(&StreamPlace)) -> Result<StreamFilesGone, StoreError> {
     let mut gone = StreamFilesGone::default();
     let mut removed = false;
-    for StreamFile { run, path, len } in stream_files(files, runs)? {
-        forget(&path);
-        match (std::fs::remove_file(&path), len) {
-            (Ok(()), Ok(len)) => (gone.bytes, removed) = (gone.bytes.saturating_add(len), true),
-            (Ok(()), Err(_)) => removed = true,
-            (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => {}
-            (Err(e), _) => gone.left.push(RunHole { run, why: io("removing a removed run's stream file", &path)(e) }),
+    for StreamFile { run, place, len } in stream_files(files, runs)? {
+        forget(&place);
+        match (place.remove_unsynced(), len) {
+            (Ok(true), Ok(len)) => (gone.bytes, removed) = (gone.bytes.saturating_add(len), true),
+            (Ok(true), Err(_)) => removed = true,
+            (Ok(false), _) => {}
+            (Err(why), _) => gone.left.push(RunHole { run, why }),
         }
     }
     if removed {

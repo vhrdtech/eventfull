@@ -2128,12 +2128,20 @@ checked against the code on 3 Dec 2026.
   - 📋 Summaries of a bank's own stream file used by `columns`, for runs of many thousand chunks.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
-    is the permission to remove; no track has one by default. A memory project applies the window; a project file keeps a rule and
-    removes nothing yet.
+    is the permission to remove; no track has one by default. It works in memory and in a project file.
   - A track to have a rule is added in pieces of its own (`EventsChain::Pieces`, `SeriesChain::Pieces`,
     `BankChain::Pieces`). A rule on a track in the shared chain, a state track or a grid is refused with its reason (`NoKeepRule`).
   - A piece is a 32nd of the window, 1 to 4 MiB, and never longer than its age. It goes once every rule over it lets it go: the
     entry first, then readers are told, then its bytes are freed. A closed run lets go of nothing.
+  - In a project file the track's pieces are files in a folder of its own, `<name>.files/<run>-<track>/00000000.wwt`, of 1 to 64 MiB.
+    Every reader of a stream file reads the folder too. A folder and a stream file of one track: refused (`Refused::TwoPlaces`).
+  - A bank in such a folder has the summaries of a stream file. A follower that opens one starts in its newest file.
+  - A file goes in this order: what the judges made and named is synced, then the `Dropped` entry with their marks, then the
+    close that names the piece, then the file is deleted on a thread of its own. Before the first piece that stays, the entry names it.
+  - A stop at any moment loses nothing that no entry names. The next open to write deletes what an entry names and a stop left.
+  - A delete that fails (a reader has the file open on Windows) is told by `Store::keep_now` (`Undeleted`) and tried again while the
+    project is open. One that failed until the end is tried when the run is written again.
+  - A reader in another process that has a file open reads on, or tells the hole with its rule.
   - A track's bytes stay below the window, a batch and two pieces, its definitions counted. Late items have the same bound once more.
   - What went reads as a hole with its rule and reason (`HoleWhy::Dropped`), at every open the same, also zoomed out.
   - `Store::spill` copies such a track into the file, `Store::write_file_bytes` into the bytes written: the same item numbers, holes
@@ -2179,8 +2187,13 @@ checked against the code on 3 Dec 2026.
   - `Store::take_judge_notices` tells each once: half of `wait_max` waits, data goes unjudged, the run stopped. `Store::keep_now`
     tells what the window, the judges and the stretches hold.
   - A track holds at most its window, `wait_max`, `kept_max`, the piece being written and a batch of pieces on their way out.
-  - Open: marks are not saved, so a judge begins anew after the app starts again.
-  - Open: the overview is not kept, and a project file applies no rule. So no kept stretch is written to disk by itself.
+  - Marks are kept over a restart in a project file, core wire `w4.27`. A saved judge counts as hung until one of its name begins;
+    `Store::let_judge_go` lets one go whose module is no more. At most 64 marks a judge wait for a sync.
+  - `Judge::makes` names a track a judge writes: its mark is saved only once what it wrote there up to the mark is on the disk.
+  - Open: with `KeepOnDisk::KeptWhileRecording` the whole window lies on the disk. `Store::set_keep_rule` says so
+    (`KeepRuleSet::writes_window`). `KeepOnDisk::Nothing` is refused in a project file (`NoKeepRule::NothingOnDisk`).
+  - Open: a spill of a memory project copies such a track into the project file, which keeps all of it from then on.
+  - Open: the overview is not kept.
   - Open: no rule for state tracks, keyed tracks and grids.
   - Open: no control of the timeline sets a rule.
   - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
@@ -2188,8 +2201,11 @@ checked against the code on 3 Dec 2026.
     late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
-    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`.
-  - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
+    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`; the folder: `stream_place.rs`,
+    `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`.
+  - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_kills.rs`: a stop after each operation on the files, with and without
+    the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
+    `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
     `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`; `WindowOp` (judges too)
     and `BankOp` under a rule.
 - 🚧 **CORE-236 dataset-paths**

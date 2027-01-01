@@ -58,8 +58,8 @@ fn a_dropped_stretch_reads_as_an_evicted_hole_its_run_owns() {
     w.close(CloseAs::Closed).expect("close");
 }
 
+crate::common::on_both_layouts! {
 /// A series track's dropped samples read as an [Evicted](HoleWhy::Evicted) hole of its merge, its stretches after it.
-#[test]
 fn a_series_merge_holds_an_evicted_hole_before_its_samples() {
     use ww_tape::{Element, ElementDesc};
     let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
@@ -88,4 +88,5 @@ fn a_series_merge_holds_an_evicted_hole_before_its_samples() {
     let first_tick = i64::try_from(first.stretch.first_item.get()).expect("small") * 1_000_000;
     assert_eq!(Tick(first_tick), e.span.end(), "the first sample held starts where the hole ends: {first:?}");
     w.close(CloseAs::Closed).expect("close");
+}
 }

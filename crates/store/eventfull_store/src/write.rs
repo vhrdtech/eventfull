@@ -65,14 +65,14 @@ use crate::events::{EventTrack, EventsWriter};
 use crate::grid_tiles::GridTiles;
 use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
-use crate::live::{LiveRun, LogAt};
+use crate::live::{LiveRun, LogAt, PieceHome};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
 use crate::marks::Marks;
 use crate::pieces_writer::PiecesWriter;
 use crate::project::own_chains::OwnAsk;
 use crate::project::own_copy::SentAs;
 use crate::project::run::{Sends, TrackOut};
-use crate::project::{MemoryHeld, Outlasts, ProjectOptions};
+use crate::project::{MemoryHeld, Outlasts, ProjectInner, ProjectOptions};
 use crate::series_writer::{SeriesTrack, SeriesWriter};
 use crate::sources::MemoryChain;
 use crate::sync::Mutex;
@@ -339,8 +339,7 @@ pub enum EventsChain {
     /// The shared chain, the project file, with the other events tracks and the slow series.
     #[default]
     Shared,
-    /// A chain of pieces of its own in a memory project, as [SeriesChain::Pieces]: what a keep rule asks for. A state track is
-    /// refused it.
+    /// A chain of pieces of its own, as [SeriesChain::Pieces]: what a keep rule asks for. A state track is refused it.
     Pieces,
     /// A stream file of its own, `<name>.files/<run>-<track>.wwt`: its chunk payloads aligned to 4 KiB, written by
     /// its handle's thread, read in place; one more open file while written, counted in
@@ -366,14 +365,17 @@ pub enum SeriesChain {
     /// What a run's files hold makes it again, if anything: a process that opens the file later finds no trace of it.
     /// A memory project keeps every track in memory: the track goes to its pieces.
     Memory,
-    /// A chain of pieces of its own in a memory project (CORE-277): one that holds nothing of another track, so a keep rule
+    /// A chain of pieces of its own (CORE-277): one that holds nothing of another track, so a keep rule
     /// ([SetKeepRule](eventfull_core::SetKeepRule)) can let go of the track's oldest pieces and leave every other track whole.
     /// A rule is refused for a track of a memory project without one.
     ///
+    /// In a project file each piece is a file in a folder of the track's own, `<name>.files/<run>-<track>/`, read and written as
+    /// [Self::Own], one more open file while written. Deleting the oldest files is how the track's data goes.
+    ///
     /// The project's entries, bound and readers take the track as any other. Each of its pieces carries the definitions the
     /// track needs, about 125 KB for one of a small bundle. The track costs that per piece, so ask for it only where a rule
-    /// may be set. A project spilled or saved to a file keeps it with the others from then on: a new track goes to the shared
-    /// chain there. Refused in a project of a file ([Refused::NotInProject]).
+    /// may be set. A memory project spilled or saved to a file keeps it with the others from then on: a new track goes to the
+    /// shared chain there.
     Pieces,
 }
 
@@ -403,6 +405,24 @@ fn check_window(window: u32) -> Result<(), StoreError> {
 fn remove_unread(path: &std::path::Path) -> Result<(), StoreError> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::error::io("removing a stream file holding no track", path)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// [remove_unread] for the folder of piece files at `path`. A file in it that is no piece of the track keeps the folder.
+fn remove_unread_folder(path: &std::path::Path) -> Result<(), StoreError> {
+    let failed = "removing a folder holding no track";
+    let absent = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let pieces = match ww_tape_fs::chain::piece_files(path) {
+        Ok(pieces) => pieces,
+        Err(e) if crate::layout::Missing::missing(&e) => return Ok(()),
+        Err(e) => return Err(crate::error::fs_err(e)),
+    };
+    for piece in pieces {
+        std::fs::remove_file(&piece.path).map_err(crate::error::io(failed, &piece.path))?;
+    }
+    match std::fs::remove_dir(path) {
+        Err(e) if !absent(&e) => Err(crate::error::io(failed, path)(e)),
         _ => Ok(()),
     }
 }
@@ -1121,7 +1141,7 @@ impl Shared {
     }
 
     /// The backfill run, when there is one.
-    fn backfill_now(&self) -> Option<Arc<Self>> {
+    pub(crate) fn backfill_now(&self) -> Option<Arc<Self>> {
         self.backfill.held("no panic holds the backfill slot").clone()
     }
 
@@ -1170,6 +1190,17 @@ impl Shared {
     /// A file already at the track's path, in a run taken again without the track, is one its recovery found cut
     /// before the track's definition: no item of it reads, and it is made anew.
     pub(crate) fn add_stream_track(&self, def: &TrackDefOwned, note: Option<StoreNote>) -> Result<(Chain, std::path::PathBuf), StoreError> {
+        self.add_beside(def, note, None)
+    }
+
+    /// [Self::add_stream_track], in a folder of piece files cut at `piece_bytes` when given, else in a stream file. What an
+    /// earlier try left at either place goes.
+    fn add_beside(
+        &self,
+        def: &TrackDefOwned,
+        note: Option<StoreNote>,
+        piece_bytes: Option<u64>,
+    ) -> Result<(Chain, std::path::PathBuf), StoreError> {
         let number = def.number.get();
         let id = crate::describe::track_def_id(def);
         if let Err(e) = self.check_track(def) {
@@ -1177,19 +1208,26 @@ impl Shared {
             return Err(e);
         }
         // a memory project reserves no stream file
-        let files = self.core().project.project().files_dir().expect("a stream file is reserved in a project file only");
-        let path = crate::layout::stream_file(&files, self.id, id);
-        if let Err(e) = remove_unread(&path) {
+        let project = Arc::clone(self.core().project.project());
+        let files = project.files_dir().expect("a stream file is reserved in a project file only");
+        let (file, folder) = (crate::layout::stream_file(&files, self.id, id), crate::layout::stream_folder(&files, self.id, id));
+        let cleared = remove_unread(&file).and_then(|()| remove_unread_folder(&folder));
+        // an older build would look for a stream file: it refuses the project before the folder is there
+        if let Err(e) = cleared.and_then(|()| piece_bytes.map_or(Ok(()), |_| project.state_folders())) {
             self.core().own_chains -= 1;
             return Err(e);
         }
-        let made = Chain::create_stream(
-            (&path, self.marks()),
-            (Scope::Stream(number), def.number, self.producer()),
-            self.id,
-            id.0,
-            &self.options,
-        );
+        let of = (Scope::Stream(number), def.number, self.producer());
+        let (path, made) = match piece_bytes {
+            None => {
+                let made = Chain::create_stream((&file, self.marks()), of, self.id, id.0, &self.options);
+                (file, made)
+            }
+            Some(bytes) => {
+                let made = Chain::create_folder((&folder, self.marks()), of, (self.id, id.0), &self.options, bytes);
+                (folder, made)
+            }
+        };
         let added = made.and_then(|chain| {
             let mut core = self.core();
             self.add_track(&mut core, def, Scope::Stream(number), note).map(|_| (chain, core))
@@ -1198,14 +1236,20 @@ impl Shared {
             Ok(a) => a,
             Err(e) => {
                 self.core().own_chains -= 1;
-                // nothing names the file: a later try makes it again
-                std::fs::remove_file(&path).ok();
+                // nothing names it: a later try makes it again
+                if piece_bytes.is_some() {
+                    remove_unread_folder(&path).ok();
+                } else {
+                    std::fs::remove_file(&path).ok();
+                }
                 return Err(e);
             }
         };
         let synced = chain
             .sync(&core.describe)
             .and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]))
+            // the project names no chain that a power failure leaves empty: its run could not be written on
+            .and_then(|()| chain.sync_bytes())
             .and_then(|()| core.flush_describe())
             .and_then(|()| core.describe.tracks_of(std::iter::once(&id)))
             .and_then(|defs| core.project.add_stream(id.0, &defs));
@@ -1260,17 +1304,65 @@ impl Shared {
         Ok(chain)
     }
 
-    /// Whether a track asked to be in pieces of its own goes there: false once a memory project lies in a file. Refused in a
-    /// project of a file.
-    pub(crate) fn takes_pieces(&self) -> Result<bool, StoreError> {
-        let project = Arc::clone(self.core().project.project());
-        let ring = project
-            .ring()
-            .ok_or(StoreError::Refused(Refused::NotInProject { what: "a track in pieces of its own" }))?;
-        Ok(ring.tapes.file().is_none())
+    /// Whether the project is a memory project, spilled to a file or not.
+    pub(crate) fn is_in_memory(&self) -> bool {
+        self.core().project.project().memory_bound().is_some()
     }
 
-    /// Add track `def`, with the store's `note`, to the run in a chain of pieces of its own (CORE-277), its items sent as `sends`
+    /// Whether a track asked to be in pieces of its own goes there: false once a memory project lies in a file. In a project of
+    /// a file it counts as one more track with a stream file ([Self::reserve_stream]).
+    pub(crate) fn takes_pieces(&self) -> Result<bool, StoreError> {
+        let project = Arc::clone(self.core().project.project());
+        let in_memory = project.ring().map(|ring| ring.tapes.file().is_none());
+        in_memory.map_or_else(|| self.reserve_stream(), Ok)
+    }
+
+    /// Add track `def`, with the store's `note`, to the run of a project of a file in a folder of piece files, counted by
+    /// [Self::takes_pieces] before: as [Self::add_stream_track] adds one in a stream file, its pieces counted for its keep rules
+    /// from the start.
+    fn add_folder_track(&self, def: &TrackDefOwned, note: Option<StoreNote>) -> Result<(Chain, PiecesWriter, PieceHome), StoreError> {
+        let key = (self.id, crate::describe::track_def_id(def).0);
+        let piece_bytes = crate::project::own_files::piece_bytes(&self.options);
+        let (chain, path) = self.add_beside(def, note, Some(piece_bytes))?;
+        let (project, clock, late_of) = self.of_own_chain(def);
+        let home = PieceHome::Folder(crate::live::FolderPieces::new(Arc::clone(project.through()), path.clone(), self.marks()));
+        let ask = OwnAsk {
+            key,
+            home: home.clone(),
+            piece_bytes: Some(piece_bytes),
+            live: &self.live,
+            late_of,
+            clock,
+            marks: self.marks(),
+        };
+        // its lock is let go before the chain is written to
+        let added = project.own_chains().add(ask);
+        let added = added.and_then(|told| {
+            project.own_wrote(key, chain.seq(), None)?;
+            project.take_rules(key);
+            Ok(told)
+        });
+        match added {
+            Ok(told) => {
+                let pieces = PiecesWriter::new(project, key, told, piece_bytes).in_folder(path);
+                Ok((chain, pieces, home))
+            }
+            Err(e) => {
+                self.park(def.number.get(), Parked::Dead);
+                Err(e)
+            }
+        }
+    }
+
+    /// The project, the clock of track `def` and the run whose late items this one takes: what a chain of its own is made with.
+    pub(crate) fn of_own_chain(&self, def: &TrackDefOwned) -> (Arc<ProjectInner>, Option<Clock>, Option<RunId>) {
+        let core = self.core();
+        let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| core.clocks.get(i).cloned());
+        (Arc::clone(core.project.project()), clock, core.describe.backfill_of())
+    }
+
+    /// Add track `def`, with the store's `note`, to the run in a chain of pieces of its own (CORE-277): in a project of a file a
+    /// folder of piece files ([Self::add_folder_track]), in a memory project pieces in memory, its items sent as `sends`
     /// says once the project lies in a file: defined in the project as any track, its definition put in its own chain at once
     /// too. The chain, what its writer keeps of it and where its pieces are. Refused before the track is added, the chain is let
     /// go; refused after, the run keeps the track as dead.
@@ -1279,18 +1371,28 @@ impl Shared {
         def: &TrackDefOwned,
         note: Option<StoreNote>,
         sends: Sends,
-    ) -> Result<(Chain, PiecesWriter, crate::live::MemoryHome), StoreError> {
+    ) -> Result<(Chain, PiecesWriter, PieceHome), StoreError> {
+        if !self.is_in_memory() {
+            return self.add_folder_track(def, note);
+        }
         let number = def.number.get();
         let id = self.check_track(def)?;
         let key = (self.id, id);
-        let (project, clock, late_of) = {
-            let core = self.core();
-            let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| core.clocks.get(i).cloned());
-            (Arc::clone(core.project.project()), clock, core.describe.backfill_of())
+        let (project, clock, late_of) = self.of_own_chain(def);
+        let home = crate::live::MemoryHome {
+            tapes: crate::sink::MemTapes::new(ww_tape::sink::MemPieces::new(), self.marks()),
+            gone: Arc::default(),
         };
-        let not_there = || StoreError::Refused(Refused::NotInProject { what: "a track in pieces of its own" });
-        let ask = OwnAsk { key, live: &self.live, late_of, clock, marks: self.marks() };
-        let (home, told) = project.ring().ok_or_else(not_there)?.add_own(ask)?;
+        let ask = OwnAsk {
+            key,
+            home: PieceHome::Memory(home.clone()),
+            piece_bytes: None,
+            live: &self.live,
+            late_of,
+            clock,
+            marks: self.marks(),
+        };
+        let told = project.own_chains().add(ask)?;
         let scope = Scope::Pieces(number);
         let piece_bytes = told.piece_bytes();
         let made =
@@ -1333,7 +1435,7 @@ impl Shared {
             self.park(number, Parked::Dead);
             return Err(e);
         }
-        Ok((chain, PiecesWriter::new(project, key, told, piece_bytes), home))
+        Ok((chain, PiecesWriter::new(project, key, told, piece_bytes), PieceHome::Memory(home)))
     }
 
     /// A chunk whose items start from `first` to `last` tick was written to the memory chain of track `id`: the oldest
@@ -1665,6 +1767,8 @@ impl Shared {
                 }
             }
         }
+        let project = Arc::clone(self.core().project.project());
+        failed.of(project.save_marks_of(self.id));
         let mut core = self.core();
         if let Some(log) = self.log_at() {
             failed.of(core.write_log(&log));

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use eventfull_core::{EventsDef, RunId, TrackId};
 use eventfull_store::{
-    Aborted, ChunkCache, CloseAs, EventsChain, EventsOptions, Follow, GatherOptions, Marks, ProjectFile, ProjectOptions, ReadMode,
-    RunOptions, Store, StoreOptions,
+    Aborted, ChunkCache, CloseAs, EventsOptions, Follow, GatherOptions, Marks, ProjectFile, ProjectOptions, ReadMode, RunOptions, Store,
+    StoreOptions,
 };
 use eventfull_time::Tick;
 use logweaver_marks::fakes::{Collect, Kept, Owned};
@@ -86,7 +86,7 @@ fn write_stream(store: &Store) -> (RunId, TrackId) {
     let mut w = store.begin_run(&common::run_record(9), RunOptions::live()).expect("begin");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let def = common::track(1, 1, "own", "a", EventsDef::INSTANTS);
-    let own = EventsOptions { window: None, chain: EventsChain::Own };
+    let own = EventsOptions { window: None, chain: crate::common::own_events() };
     let mut track = w.add_events_track_with(&def, own).expect("track");
     (0..100).for_each(|i| track.push(Tick(i), Tick(i), 0, b"in a file of its own").expect("push"));
     drop(track);
@@ -108,7 +108,7 @@ fn read(store: &Store, run: RunId) -> usize {
         .len()
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn writing_and_opening_leave_their_marks() {
     set_filter(Filter::up_to(Level::Trace));
     let root = tempfile::tempdir().expect("scratch");
@@ -134,6 +134,7 @@ fn writing_and_opening_leave_their_marks() {
     store.refresh().expect("refresh");
     let (_, opened) = left_by(&mut drain, || store.read_run(in_stream).expect("the run"));
     assert_eq!(sum(&named(&opened, "store.run.open"), "streams"), 1, "its one stream file is opened");
+}
 }
 
 #[test]
@@ -204,7 +205,7 @@ fn session(path: &Path, marks: Marks) {
     followed.close().expect("close");
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_store_with_marks_off_leaves_none() {
     set_filter(Filter::up_to(Level::Trace));
     let root = tempfile::tempdir().expect("scratch");
@@ -229,6 +230,7 @@ fn a_store_with_marks_off_leaves_none() {
     assert!(left.is_empty(), "a store with marks off left {left:?}");
     let gauges = off.gauges.iter().filter(|(_, name, _)| *name == "store.cache.bytes").count();
     assert_eq!(gauges, 1, "the gauge of the process's cache, which is no store's: {:?}", off.gauges);
+}
 }
 
 /// A reader opened without a store marks, and not under [logweaver_marks::suppress].

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use eventfull_core::{ChainRef, RunId, TRACK_END_STRETCHES_MAX, TrackEndOwned};
 use eventfull_store::check::check;
 use eventfull_store::{
-    CloseAs, EventsChain, EventsOptions, GatherOptions, Gathered, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader,
-    SeriesChain, Store, StoreOptions,
+    CloseAs, EventsOptions, GatherOptions, Gathered, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, SeriesChain, Store,
+    StoreOptions,
 };
 use eventfull_time::Tick;
 use exact_units::Magnitude;
@@ -320,16 +320,16 @@ fn a_run_written_on_after_its_close_is_read_by_its_chunks() {
     assert_eq!(b.stretches, by_chunks(&path, second));
 }
 
+crate::common::on_both_layouts! {
 /// A track in a stream file of its own gets an entry that names its chain and the file's length: a series with its
 /// stretches, an events track with its items' end.
-#[test]
 fn a_close_states_the_ends_of_tracks_in_stream_files() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), never());
-    let mut w = begun(&project, 1, SeriesChain::Own);
+    let mut w = begun(&project, 1, crate::common::own_series());
     w.push_samples(10, &wave_i32(SAMPLES, 1)).expect("samples");
     let def = common::track(20, 1, "own", "a", ww_tape::EventsDef::INSTANTS);
-    let own = EventsOptions { chain: EventsChain::Own, ..EventsOptions::default() };
+    let own = EventsOptions { chain: crate::common::own_events(), ..EventsOptions::default() };
     let mut events = w.add_events_track_with(&def, own).expect("a track");
     for i in 0..i64::try_from(SAMPLES).expect("a few") {
         events.push(Tick(i * 10), Tick(i * 10), 0, &i.to_le_bytes()).expect("an item");
@@ -354,6 +354,7 @@ fn a_close_states_the_ends_of_tracks_in_stream_files() {
         assert_eq!((end.last_tick, end.latest_end), (sealed.last_tick, sealed.latest_end));
         assert_eq!(end.stretches.is_empty(), end.track != id(&voltage()), "stretches of the series alone");
     }
+}
 }
 
 /// A run that is aborted states no end, nor does a track of more stretches than an entry holds.
@@ -545,10 +546,10 @@ fn a_gather_writes_nothing_for_a_run_whose_ends_can_not_be_stated() {
 
 /// A run of a series and an events track in stream files of their own; it states their ends where it `says` them.
 fn run_in_streams(project: &ProjectFile, seed: u64, says: bool, how: CloseAs<'_>) -> RunId {
-    let mut w = begun(project, seed, SeriesChain::Own);
+    let mut w = begun(project, seed, crate::common::own_series());
     w.push_samples(10, &wave_i32(SAMPLES, 1)).expect("samples");
     let def = common::track(20, 1, "own", "a", ww_tape::EventsDef::INSTANTS);
-    let own = EventsOptions { chain: EventsChain::Own, ..EventsOptions::default() };
+    let own = EventsOptions { chain: crate::common::own_events(), ..EventsOptions::default() };
     let mut events = w.add_events_track_with(&def, own).expect("a track");
     for i in 0..100i64 {
         events.push(Tick(i * 10), Tick(i * 10), 0, &i.to_le_bytes()).expect("an item");
@@ -562,9 +563,9 @@ fn run_in_streams(project: &ProjectFile, seed: u64, says: bool, how: CloseAs<'_>
     run
 }
 
+crate::common::on_both_layouts! {
 /// A gather asked for states the ends of the tracks in stream files as a close does, of runs that lack them, an aborted one
 /// too. Asked again it writes nothing.
-#[test]
 fn a_gather_states_the_ends_of_tracks_in_stream_files() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), never());
@@ -595,9 +596,10 @@ fn a_gather_states_the_ends_of_tracks_in_stream_files() {
     assert_eq!(ProjectFile::gather_at(&path, asked_only()).expect("asked again"), Gathered::NothingToDo);
     assert_eq!(std::fs::metadata(&path).expect("the file").len(), len, "nothing is written");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A gather states nothing of a stream file that is gone or cut short, and states the run's other one.
-#[test]
 fn a_gather_states_no_end_of_a_stream_file_gone_or_cut() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_with(root.path(), never());
@@ -617,4 +619,5 @@ fn a_gather_states_no_end_of_a_stream_file_gone_or_cut() {
         assert_eq!(tracks.len(), 1, "its other file is whole");
         assert!(!tracks.contains(&id(&voltage())), "{tracks:?}");
     }
+}
 }

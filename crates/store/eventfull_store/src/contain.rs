@@ -288,6 +288,15 @@ fn copy_stream_files(files: &dyn StoreFiles, from: &Path, to: &Path, take: impl 
                 std::fs::create_dir_all(to).map_err(io("making a project's folder", to))?;
                 files.fetch(&path, &to.join(name)).map_err(io("copying a stream file", &path))?;
             }
+            // a track's folder of piece files
+            Some(run) if files.is_dir(&path) && take(run) => {
+                let to = to.join(name);
+                std::fs::create_dir_all(&to).map_err(io("making a track's folder", &to))?;
+                for (seq, piece) in crate::track_folder::piece_paths(files, &path)? {
+                    let copy = to.join(ww_tape_fs::chain::piece_name(seq as u64));
+                    files.fetch(&piece, &copy).map_err(io("copying a piece file", &piece))?;
+                }
+            }
             // the copies' folder, and files of no run
             _ => {}
         }

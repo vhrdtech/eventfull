@@ -93,6 +93,8 @@ pub struct FolderPieces {
     lives: Arc<Mutex<Vec<Weak<LiveRun>>>>,
     /// The pieces a trim took off whose files are still here: a delete failed ([crate::TrimLeft]).
     left: Arc<Mutex<Vec<u64>>>,
+    /// The pieces a keep rule let go of (CORE-277), of a folder that one track has to itself: caches let go of their chunks
+    gone: Arc<GonePieces>,
 }
 
 impl FolderPieces {
@@ -104,6 +106,7 @@ impl FolderPieces {
             names: Arc::new(Mutex::new(marks.lock("folder.names"), BTreeMap::new())),
             lives: Arc::new(Mutex::new(marks.lock("folder.runs"), Vec::new())),
             left: Arc::new(Mutex::new(marks.lock("folder.left"), Vec::new())),
+            gone: Arc::default(),
         }
     }
 
@@ -112,9 +115,24 @@ impl FolderPieces {
         &self.dir
     }
 
+    /// The pieces that went from it, as readers of this process are told.
+    pub(crate) fn gone(&self) -> &Arc<GonePieces> {
+        &self.gone
+    }
+
     /// The piece files in the folder now, by seq.
     pub(crate) fn listed(&self) -> Result<Vec<ww_tape_fs::chain::PieceFile>, StoreError> {
         self.files.pieces(&self.dir).map_err(fs_err)
+    }
+
+    /// Bytes of piece `seq`; 0 for one that is not there.
+    pub(crate) fn size_of(&self, seq: u64) -> Result<u64, StoreError> {
+        let path = self.dir.join(ww_tape_fs::chain::piece_name(seq));
+        match self.files.stat(&path) {
+            Ok(m) => Ok(m.len),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(io("sizing a piece file", &path)(e)),
+        }
     }
 
     /// The file of piece `seq`; None when the folder holds none (a piece trimmed, or not yet made).
@@ -173,9 +191,20 @@ impl PieceHome {
 
     /// The pieces gone of a chain that one track has to itself here: none of a stream file, which keeps all.
     pub(crate) fn gone(&self) -> Arc<GonePieces> {
+        self.gone_pieces().cloned().unwrap_or_default()
+    }
+
+    /// A memory project's pieces; None for files.
+    pub(crate) fn memory(&self) -> Option<&MemoryHome> {
+        if let Self::Memory(home) = self { Some(home) } else { None }
+    }
+
+    /// The pieces that went from here; None for a file, which keeps all.
+    fn gone_pieces(&self) -> Option<&Arc<GonePieces>> {
         match self {
-            Self::Memory(home) => Arc::clone(&home.gone),
-            Self::File(_) | Self::Folder(_) => Arc::default(),
+            Self::Memory(home) => Some(&home.gone),
+            Self::Folder(folder) => Some(&folder.gone),
+            Self::File(_) => None,
         }
     }
 }
@@ -300,7 +329,7 @@ pub struct ChunkLoc {
 }
 
 impl ChunkLoc {
-    fn end_item(&self) -> u64 {
+    pub(crate) fn end_item(&self) -> u64 {
         self.first_item.saturating_add(self.count)
     }
 
@@ -615,6 +644,22 @@ impl ChunkList {
             self.end_item = self.end_item.max(end);
         }
         dir.set_holes(holes);
+    }
+
+    /// The items before the first chunk held and between two went with pieces that a follower found gone: of a track in a folder
+    /// of its own, which misses none for another reason.
+    pub(crate) fn tell_gaps(&mut self) {
+        let Some(first) = self.get(0) else { return };
+        let front = (first.first_item > 0).then(|| (first.first_item, first.first_tick.saturating_sub(1)));
+        let mut between = Vec::new();
+        let mut end = first.first_item;
+        for c in self.iter() {
+            if end < c.first_item {
+                between.push((end..c.first_item, c.first_tick.saturating_sub(1)));
+            }
+            end = c.end_item();
+        }
+        self.taken_up(front, between);
     }
 
     /// The items dropped with pieces between those held.
@@ -2412,6 +2457,36 @@ impl LiveRun {
         frames.map(|f| f.end())
     }
 
+    /// How far track `id` was handed over: one past its last item, open ones too; of a bank the tick it is known to. None for a
+    /// track this run does not write so.
+    pub(crate) fn handed_to(&self, id: TrackId) -> Option<i64> {
+        if let Some(track) = self.track(id) {
+            let s = track.lock();
+            return Some((s.sealed.items() + s.open.starts.len() as u64).cast_signed());
+        }
+        let banks = self.banks.held("no panic holds the banks' open changes");
+        if let Some(bank) = banks.get(&id) {
+            return Some(bank.open().known_to());
+        }
+        drop(banks);
+        let frames = self.series_open.held("no panic holds the series' open frames").get(&id).cloned();
+        frames.map(|f| f.end().cast_signed())
+    }
+
+    /// How far track `id`, counted as [Self::handed_to], is in files.
+    pub(crate) fn in_files_to(&self, id: TrackId) -> Option<i64> {
+        if let Some(track) = self.track(id) {
+            return Some(track.counts().durable.cast_signed());
+        }
+        let banks = self.banks.held("no panic holds the banks' open changes");
+        if let Some(bank) = banks.get(&id) {
+            return Some(bank.open().start());
+        }
+        drop(banks);
+        let open = self.series_open_of(id);
+        open.map_or_else(|| self.handed_to(id), |o| Some(o.first_item.cast_signed()))
+    }
+
     /// Events track `id` of this run, None when it has none.
     pub(crate) fn track(&self, id: TrackId) -> Option<Arc<LiveTrack>> {
         self.tracks.held("no panic holds the track map").get(&id).cloned()
@@ -2724,13 +2799,13 @@ impl ChunkCache {
         })
     }
 
-    /// Let go of the chunks and relation bounds of the pieces chunk `c`'s run in memory dropped.
+    /// Let go of the chunks and relation bounds of the pieces that went from the chain of chunk `c`.
     fn drop_dropped(&self, c: &ChunkLoc) {
-        let PieceHome::Memory(home) = &c.piece.home else { return };
-        let (chain, changes) = ((c.piece.run, c.piece.chain), home.gone.changes());
-        self.drop_before(chain, 0, home.gone.first());
+        let Some(gone) = c.piece.home.gone_pieces() else { return };
+        let (chain, changes) = ((c.piece.run, c.piece.chain), gone.changes());
+        self.drop_before(chain, 0, gone.first());
         if changes > 0 && self.lock().between_seen.insert(chain, changes) != Some(changes) {
-            for seqs in home.gone.between() {
+            for seqs in gone.between() {
                 self.drop_pieces(chain, 0, seqs);
             }
         }

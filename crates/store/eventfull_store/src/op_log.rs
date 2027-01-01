@@ -1,0 +1,175 @@
+//! Every operation that changes a project's files, in order, as a test asks for it (feature `fakes`): what a kill after any of them
+//! leaves is made again from it, with all that was written or without what was not synced (CORE-277).
+//!
+//! The seam is where a chain's pieces are written ([crate::sink]), so the files are the real ones. A log that is told to fail from an
+//! operation on refuses that one and each after it, as a disk does that went away.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Error, Result};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+use crate::sink::Doing;
+
+/// One operation on a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOp {
+    /// A new file, with the folders to it.
+    Create,
+    /// Bytes behind all there are.
+    Append(Vec<u8>),
+    /// Cut to this length.
+    Truncate(u64),
+    Sync,
+    Remove,
+}
+
+/// What a stop takes with it beside what came after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loses {
+    /// Nothing: the process was killed.
+    Nothing,
+    /// What was written and not synced; a new file keeps its name, and a delete stays.
+    Unsynced,
+    /// As [Self::Unsynced], and deletes since the last new file: they come back.
+    UnsyncedAndDeletes,
+}
+
+#[derive(Debug, Default)]
+struct Log {
+    ops: Vec<(PathBuf, FileOp)>,
+    /// The operation from which on all fail
+    fails_from: Option<usize>,
+    refuses_deletes: bool,
+}
+
+/// The operations on the files under one folder, from when it was made ([OpLog::of]).
+#[derive(Debug, Clone)]
+pub struct OpLog {
+    root: PathBuf,
+    log: Arc<Mutex<Log>>,
+}
+
+/// The logs kept now. Whether there is one is asked first, so that other tests of the process pay one load.
+// spirit-level: allow(static-interior-mutability) tests only: the writers of a process share no other owner that reaches each file operation
+static LOGS: Mutex<Vec<(PathBuf, Weak<Mutex<Log>>)>> = Mutex::new(Vec::new());
+static KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Note what is done to the file at `path`, where a log of a folder above is kept.
+pub(crate) fn note(path: &Path, doing: Doing<'_>) -> Result<()> {
+    if !KEPT.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let log = {
+        let logs = LOGS.lock().unwrap_or_else(PoisonError::into_inner);
+        logs.iter().find(|(root, _)| path.starts_with(root)).and_then(|(_, log)| log.upgrade())
+    };
+    let Some(log) = log else { return Ok(()) };
+    let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+    if log.fails_from.is_some_and(|from| log.ops.len() >= from) {
+        return Err(Error::other("the test lets no more be written"));
+    }
+    let op = match doing {
+        Doing::Create => FileOp::Create,
+        Doing::Append(bytes) => FileOp::Append(bytes.to_vec()),
+        Doing::Truncate(len) => FileOp::Truncate(len),
+        Doing::Sync => FileOp::Sync,
+        Doing::Remove => FileOp::Remove,
+    };
+    if log.refuses_deletes && op == FileOp::Remove {
+        return Err(Error::other("another program holds the file"));
+    }
+    log.ops.push((path.to_path_buf(), op));
+    Ok(())
+}
+
+impl OpLog {
+    /// Keep a log of the operations on the files under `root`, a folder with none yet.
+    pub fn of(root: &Path) -> Self {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut logs = LOGS.lock().unwrap_or_else(PoisonError::into_inner);
+        logs.retain(|(_, log)| log.strong_count() > 0);
+        logs.push((root.to_path_buf(), Arc::downgrade(&log)));
+        KEPT.store(true, Ordering::Release);
+        Self { root: root.to_path_buf(), log }
+    }
+
+    /// Operations so far.
+    pub fn len(&self) -> usize {
+        self.held().ops.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Operation `at` and each after it fails, and is not done.
+    pub fn fail_from(&self, at: usize) {
+        self.held().fails_from = Some(at);
+    }
+
+    /// Whether each delete from now on fails, as of a file that another program holds open on Windows.
+    pub fn refuse_deletes(&self, refuse: bool) {
+        self.held().refuses_deletes = refuse;
+    }
+
+    /// Operation `at`: the file's place under the root, and what was done; None past the last.
+    pub fn op(&self, at: usize) -> Option<(PathBuf, FileOp)> {
+        let log = self.held();
+        let (path, op) = log.ops.get(at)?;
+        Some((path.strip_prefix(&self.root).ok()?.to_path_buf(), op.clone()))
+    }
+
+    /// Write the files as a stop after the first `count` operations leaves them, to the new folder `to`.
+    pub fn stop_after(&self, count: usize, loses: Loses, to: &Path) -> Result<()> {
+        let ops: Vec<_> = self.held().ops.iter().take(count).cloned().collect();
+        let mut files: BTreeMap<&Path, File> = BTreeMap::new();
+        let mut deleted: BTreeSet<&Path> = BTreeSet::new();
+        for (path, op) in &ops {
+            if *op == FileOp::Create {
+                // the name of a new file is synced with it
+                files.insert(path, File::default());
+                deleted.clear();
+                continue;
+            }
+            let file = files.get_mut(path.as_path()).ok_or_else(|| Error::other("an operation on a file never made"))?;
+            match op {
+                FileOp::Create => {}
+                FileOp::Append(bytes) => file.bytes.extend_from_slice(bytes),
+                FileOp::Truncate(len) => file.bytes.truncate(usize::try_from(*len).map_err(Error::other)?),
+                FileOp::Sync => file.synced = file.bytes.len(),
+                FileOp::Remove => {
+                    file.is_gone = true;
+                    deleted.insert(path);
+                }
+            }
+        }
+        for (path, file) in files {
+            let is_back = loses == Loses::UnsyncedAndDeletes && deleted.contains(path);
+            let len = match (loses, file.synced) {
+                (Loses::Nothing, _) => file.bytes.len(),
+                _ => file.synced.min(file.bytes.len()),
+            };
+            if file.is_gone && !is_back {
+                continue;
+            }
+            let copy = to.join(path.strip_prefix(&self.root).map_err(Error::other)?);
+            copy.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+            std::fs::write(&copy, file.bytes.get(..len).unwrap_or_default())?;
+        }
+        Ok(())
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Log> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Default)]
+struct File {
+    bytes: Vec<u8>,
+    /// Bytes as of its last sync
+    synced: usize,
+    is_gone: bool,
+}

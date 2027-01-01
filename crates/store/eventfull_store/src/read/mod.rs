@@ -95,6 +95,7 @@ mod state_puts;
 mod together;
 mod work;
 use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
+use crate::stream_place::StreamPlace;
 pub use bytes::TrackBytes;
 pub(crate) use check::{Copy, Fetched, Keep};
 pub(crate) use chunk::{ChunkTimes, ItemColumns, ParsedChunk, decode_items, read_items};
@@ -875,7 +876,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// The pieces `order`, in chain order, each with its number: counted from the first source held, or its source's own where
     /// sources in between were dropped, each of which was one piece.
     fn number(&self, order: Vec<PieceAt>) -> Numbered<PieceAt> {
-        let by_source = self.has_holes();
+        let by_source = self.has_holes() || self.sources.numbers_pieces();
         let mut pieces = Numbered::starting_at(self.infos.first());
         for at in order {
             let number = if by_source { at.source } else { pieces.end() };
@@ -1231,20 +1232,23 @@ impl<P: PieceSources> ChainReader<P> {
     /// The items of [Self::dropped_between], for a chain in files as the project's entries say: from the end of the track's
     /// chunks before each gap in the pieces to where the head of the piece after it goes on.
     pub(crate) fn holes(&self, track: TrackId) -> Gone {
-        if !self.has_holes() {
-            return self.rule_holes.of(track);
-        }
+        let said = self.rule_holes.of(track).filter(|_| !self.has_holes() || self.sources.numbers_pieces());
+        said.unwrap_or_else(|| self.gaps_between(track).map(|(_, _, items)| items).collect())
+    }
+
+    /// The items of track `track` in pieces missing between two held: how many pieces are held before the earlier one, its
+    /// number, and the items.
+    fn gaps_between(&self, track: TrackId) -> impl Iterator<Item = (usize, usize, (u64, u64))> + '_ {
         let numbers = self.pieces.numbers();
-        let gaps = numbers.iter().zip(numbers.iter().skip(1)).filter(|(a, b)| **a + 1 < **b);
+        let gaps = numbers.iter().zip(numbers.iter().skip(1)).enumerate().filter(|(_, (a, b))| **a + 1 < **b);
         let (listed, paged) = (self.chunks.get(&track.0), self.paged.get(&track.0));
-        let end_by = |piece: usize| {
+        let end_by = move |piece: usize| {
             let listed = listed.and_then(|l| l.get(l.partition_point(|c| c.piece <= piece).checked_sub(1)?));
             let paged = paged.and_then(|l| l.end_by(piece));
             listed.map(ChunkRef::end_item).into_iter().chain(paged).max()
         };
         let front = self.dropped_end(track).map_or(0, |(end, _)| end);
-        gaps.filter_map(|(a, b)| Some((end_by(*a).unwrap_or(front), self.starts_of(*b, track)?.next_item.get())))
-            .collect()
+        gaps.filter_map(move |(at, (a, b))| Some((at, *a, (end_by(*a).unwrap_or(front), self.starts_of(*b, track)?.next_item.get()))))
     }
 
     /// [Self::holes], each with the start of its last item; where no head says it, the start of the chunk after it.
@@ -1319,7 +1323,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::damage] but for [Self::index_damage]: where data may have been lost.
     pub(crate) fn data_damage(&self) -> Vec<Damage> {
         let late = self.late_damage.held("no panic holds the pages' damage");
-        self.damage.iter().chain(late.iter()).copied().collect()
+        self.damage.iter().chain(late.iter()).copied().chain(self.rule_holes.lost()).collect()
     }
 
     /// Whether bytes that may have held data don't read, as far as a read met them.
@@ -2149,6 +2153,11 @@ impl<P: PieceSources> ChainReader<P> {
     /// Whether track `track` is a series by its definition.
     fn is_series(&self, track: TrackId) -> bool {
         self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_)))
+    }
+
+    /// Whether track `track` is a bank of digital signals by its definition.
+    fn is_bank(&self, track: TrackId) -> bool {
+        self.described.track_by_id(track).is_some_and(|d| matches!(d.kind, TrackKindOwned::Levels(_)))
     }
 
     /// Whether the chunks of `track` are in no events directory ([Self::directory_kept]): a series' or a bank's.
@@ -3213,6 +3222,9 @@ pub(crate) enum OpenStreams {
     With(TrackId),
 }
 
+/// How often a track's folder is listed again in one open, as pieces went from it meanwhile. Later ones read as unread.
+const FOLDER_LISTED_AGAIN_MAX: u32 = 4;
+
 /// Where a run's stream files are opened from, and what their readers keep.
 pub(crate) struct StreamFiles<'a> {
     /// The project file, or the folder of its piece files.
@@ -3228,18 +3240,37 @@ pub(crate) struct StreamFiles<'a> {
 }
 
 impl StreamFiles<'_> {
-    /// The chain in the stream file `file` of track `track` of run `run`.
-    fn chain(&self, run: RunId, track: TrackId, file: &std::path::Path) -> Result<ChainReader<ProjectPieces>, StoreError> {
+    /// The chain of track `track` of run `run` at `place`, its newest file `newest`.
+    fn chain(
+        &self,
+        run: RunId,
+        track: TrackId,
+        (place, newest): (&StreamPlace, &std::path::Path),
+    ) -> Result<ChainReader<ProjectPieces>, StoreError> {
         if self.is_closed {
-            let grown = self.open.through().bring_grown(file);
-            grown.map_err(crate::error::io("looking for the newest bytes of", file))?;
+            let grown = self.open.through().bring_grown(newest);
+            grown.map_err(crate::error::io("looking for the newest bytes of", newest))?;
         }
-        let looked = self.open.look(file, self.growing);
-        let files = PieceFiles::new(vec![file.to_path_buf()], Arc::clone(self.open));
-        let name = file.file_name().unwrap_or_default();
-        let generation = self.verdicts.generation(run, name, looked.into_iter().collect());
-        ChainReader::open_indexed(ProjectPieces::File(files), self.mode, TrackOwner::Of(run.to_tape()), &[None])
-            .map(|r| r.with_verdicts(Arc::clone(self.verdicts), run, generation).with_cache(self.cache, (run, track.0)))
+        for left in (0..=FOLDER_LISTED_AGAIN_MAX).rev() {
+            let pieces = place.pieces(self.open)?;
+            let name = place.path().file_name().unwrap_or_default();
+            let generation = if let ProjectPieces::Track(folder) = &pieces {
+                let look = |(seq, path): (u64, &std::path::PathBuf)| Some((seq, self.open.look(path, self.growing && path == newest)?));
+                self.verdicts
+                    .generation_of_folder(run, name, folder.seqs().zip(folder.paths()).filter_map(look).collect())
+            } else {
+                self.verdicts.generation(run, name, self.open.look(newest, self.growing).into_iter().collect())
+            };
+            let chain = ChainReader::open_indexed(pieces, self.mode, TrackOwner::Of(run.to_tape()), &[None])?;
+            // a keep rule let go of a piece after the folder was listed
+            let went = |(_, why): &(usize, StoreError)| matches!(why, StoreError::NoLongerHeld { .. });
+            if left == 0 || !chain.unread().iter().any(went) {
+                return Ok(chain
+                    .with_verdicts(Arc::clone(self.verdicts), run, generation)
+                    .with_cache(self.cache, (run, track.0)));
+            }
+        }
+        unreachable!("the last look at the folder returns")
     }
 }
 
@@ -3407,6 +3438,7 @@ impl RunReader {
         which: OpenStreams,
         chains: impl Iterator<Item = ChainRef>,
     ) -> Result<(), StoreError> {
+        use crate::stream_place::{Newest, find_stream};
         let run = self.events.run;
         let folder = crate::layout::files_dir(files.path);
         let mut away = None;
@@ -3420,17 +3452,26 @@ impl RunReader {
             is_untold && self.beside.as_ref().is_some_and(|told| tells_whole(d, told, id))
         };
         let chains: Vec<ChainRef> = chains.collect();
-        let to_open = chains.iter().filter_map(|c| match c {
-            ChainRef::Stream(id) if !is_left(self.events.described(), *id) => Some(crate::layout::stream_file(&folder, run, *id)),
+        let through = &**files.open.through();
+        let places = chains.iter().filter_map(|c| match c {
+            ChainRef::Stream(id) => Some((*c, *id, find_stream(through, &folder, run, *id))),
             _ => None,
         });
-        let _asked = files.open.ask_ends(to_open);
-        for c in chains {
-            let ChainRef::Stream(id) = c else { continue };
-            let file = crate::layout::stream_file(&folder, run, id);
+        let places: Vec<_> = places.collect();
+        let to_open = places.iter().filter(|(_, id, _)| !is_left(self.events.described(), *id));
+        let to_open = to_open.filter_map(|(_, _, place)| place.as_ref().ok()?.files(through).ok());
+        let _asked = files.open.ask_ends(to_open.flatten());
+        for (c, id, place) in places {
             self.short.remove(&id);
+            let place = match place {
+                Ok(place) => place,
+                Err(e) => {
+                    self.failed.push((c, e));
+                    continue;
+                }
+            };
             // before the open: a file listed longer while it is opened has changed since
-            let listed = files.open.through().stat(&file);
+            let Newest { path: file, stat: listed } = place.newest(through);
             let len = match &listed {
                 Ok(s) => (s.kind == crate::files::FileKind::File).then_some(s.len),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -3454,7 +3495,7 @@ impl RunReader {
             } else {
                 self.as_stated.remove(&id);
             }
-            let opened = files.chain(run, id, &file);
+            let opened = files.chain(run, id, (&place, &file));
             if files.is_closed
                 && let Ok(listed) = listed
                 && is_short(&opened, (len, stated))

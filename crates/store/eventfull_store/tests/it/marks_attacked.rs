@@ -470,16 +470,16 @@ fn a_comment_brought_back_after_a_compact_knows_its_clock() {
     }
 }
 
+crate::common::on_both_layouts! {
 /// What a person sees placed after a trim, before and after the project is opened again (CORE-240): a recording's marks, the
 /// module's map of the clock whose definition the trim took, and two recordings against each other.
-#[test]
 fn a_trim_moves_no_mark_when_the_project_is_opened_again() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("p");
     let store = open_folder(&path);
     let mut w = store.begin_run(&common::run_record(1), options(1, 0)).expect("begin");
     let host = w.add_clock(&clock(HOST, 9)).expect("the clock");
-    let own = eventfull_store::EventsOptions { chain: eventfull_store::EventsChain::Own, ..Default::default() };
+    let own = eventfull_store::EventsOptions { chain: crate::common::own_events(), ..Default::default() };
     let def = common::track(1, host, "track", "a", EventsDef::INSTANTS);
     w.add_events_track_with(&def, own)
         .expect("a track")
@@ -515,6 +515,7 @@ fn a_trim_moves_no_mark_when_the_project_is_opened_again() {
     let store = open_folder(&path);
     assert_eq!(seen(&store), was);
     assert_eq!(was.0, (clock(DEVICE, 9).rate(), Some(false)), "no module places it");
+}
 }
 
 /// Comments on `clocks`, all in one call.

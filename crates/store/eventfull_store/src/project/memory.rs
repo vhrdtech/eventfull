@@ -12,10 +12,10 @@ use ww_tape::sink::MemError;
 #[cfg(test)]
 use ww_tape::sink::MemPieces;
 
-use super::own_chains::{Items, OwnAsk, OwnChains, OwnKey, OwnTold};
+use super::own_chains::{Items, OwnChains, OwnKey};
 use super::own_copy::SentAs;
 use crate::error::StoreError;
-use crate::live::{LiveRun, MemoryHome};
+use crate::live::LiveRun;
 use crate::sink::{MemTapes, SinkError};
 
 /// The bound of a memory project ([ProjectFile::memory](crate::ProjectFile::memory)).
@@ -757,11 +757,6 @@ impl Ring {
     /// See [OwnChains].
     pub(super) fn own_mut(&mut self) -> &mut OwnChains {
         &mut self.own
-    }
-
-    /// A chain of its own for a new track ([OwnChains::add]).
-    pub(crate) fn add_own(&mut self, ask: OwnAsk<'_>) -> Result<(MemoryHome, Arc<OwnTold>), StoreError> {
-        self.own.add(ask)
     }
 
     /// The track `key` is in the project, its chunks sent there as `sent_as` says once its chain moves.

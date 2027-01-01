@@ -38,7 +38,7 @@ fn write(root: &std::path::Path, seed: u64) -> RunClosed {
     // several summary blocks a level, as small chunks make several chunks
     o.summary_block_bytes = 2048;
     let mut w = common::start(root, seed, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     for part in wave_i32(SAMPLES, 1).chunks(700) {
@@ -53,7 +53,7 @@ fn write_unfinished(root: &Path, seed: u64) -> (Vec<u8>, Vec<u8>) {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
     let mut w = common::start(root, seed, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     for part in wave_i32(SAMPLES, 1).chunks(700) {
@@ -106,10 +106,10 @@ fn chunks(r: &RunReader) -> u32 {
     chain(r).chunks(id(&volts())).expect("the chain reads").len() as u32
 }
 
+crate::common::on_both_layouts! {
 /// A summary before any read takes every chunk under it unread; a samples read that finds a chunk bad stops there,
 /// and from then on the summary gives the damage at every level, for this reader and a new one on the root, without
 /// reading a chunk. Fails with summaries not asking the verdicts, or unread not counted.
-#[test]
 fn a_summary_gives_the_damage_samples_found() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 1);
@@ -128,10 +128,11 @@ fn a_summary_gives_the_damage_samples_found() {
     let again = open(root.path(), &done, ReadMode::Prefix);
     assert_eq!(summaries(&again, ChunkChecks::Overview).stopped, Some(bad), "a new reader of the root");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A strict summary checks the chunks under it first: the damage at once, nothing unread. Fails with Strict not
 /// checking.
-#[test]
 fn a_strict_summary_checks_its_chunks_first() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 2);
@@ -140,10 +141,11 @@ fn a_strict_summary_checks_its_chunks_first() {
     let strict = summaries(&r, ChunkChecks::Strict);
     assert_eq!((strict.stopped, strict.unread), (Some(bad), 0));
 }
+}
 
+crate::common::on_both_layouts! {
 /// A verify is a check now: chunks read well before are read again from their file, so bytes gone bad since are
 /// found, and samples and summaries give the damage after. Fails with verify reading only unverified chunks.
-#[test]
 fn a_verify_finds_a_series_chunk_gone_bad_after_a_good_read() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 3);
@@ -156,6 +158,7 @@ fn a_verify_finds_a_series_chunk_gone_bad_after_a_good_read() {
     assert_eq!((v.checked, v.damaged), (chunks(&r) as usize, vec![bad]));
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, Some(bad));
+}
 }
 
 /// Chunk `bad` (samples `held`), bad in a way only a read finds: unread to an overview of a fresh reader, which reads
@@ -184,10 +187,10 @@ fn unread_until_found(root: &Path, done: &RunClosed, held: &Range<u64>, bad: Dam
     }
 }
 
+crate::common::on_both_layouts! {
 /// A chunk whose head doesn't read is unread to an overview until a read finds it. A closed piece's timeline takes
 /// every chunk by the piece's stretches, its first too, and the samples read finds it (TL-98). Every shape and reader
 /// gives it after. Fails with the finding not recorded.
-#[test]
 fn a_head_gone_bad_shows_in_summaries_once_found() {
     for k in [0, 4] {
         let root = tempfile::tempdir().expect("scratch");
@@ -202,11 +205,12 @@ fn a_head_gone_bad_shows_in_summaries_once_found() {
         });
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A salvaging read finds chunks by their blocks: one whose head went bad is none it can read, and the nodes over its
 /// samples are left out with them, uncovered; the nodes around it stay. Fails with a salvaging summary keeping nodes
 /// over samples no chunk holds.
-#[test]
 fn a_salvaging_summary_reads_around_a_lost_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 5);
@@ -223,11 +227,12 @@ fn a_salvaging_summary_reads_around_a_lost_chunk() {
     assert!(s.nodes.iter().all(|n| !(n.first_item..n.first_item + n.items).contains(&first)));
     assert!(s.nodes.iter().any(|n| n.first_item > first), "the nodes past it stay");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A salvaging reader that listed a chunk whose head then went bad finds nothing to salvage: the chunk is damaged, its
 /// nodes left out, its samples uncovered and its damage skipped. Fails with salvaging summaries not leaving out the
 /// nodes over damaged chunks.
-#[test]
 fn a_salvaging_summary_leaves_out_a_chunk_found_damaged() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 7);
@@ -241,10 +246,11 @@ fn a_salvaging_summary_leaves_out_a_chunk_found_damaged() {
     assert!(s.nodes.iter().any(|n| n.first_item > first), "the nodes past it stay");
     assert_eq!(s.unread, 0);
 }
+}
 
+crate::common::on_both_layouts! {
 /// The rule holds per piece-file generation: a run whose series files are replaced by a good copy is read anew,
 /// samples and summaries alike. Fails with series verdicts kept past their files.
-#[test]
 fn a_series_restored_from_a_good_copy_is_read_anew() {
     let (root, other) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
     let done = write(root.path(), 6);
@@ -263,6 +269,7 @@ fn a_series_restored_from_a_good_copy_is_read_anew() {
     assert_eq!(summaries(&again, ChunkChecks::Overview).stopped, None);
     assert_eq!(chain(&again).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
     assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, Some(bad), "the reader of the old files keeps theirs");
+}
 }
 
 /// The summaries of `range` at `level`.
@@ -350,11 +357,11 @@ fn rewrite(
     )
 }
 
+crate::common::on_both_layouts! {
 /// Round 6, S1: a query judges only the chunks of its range, at every level. Chunk 3's samples found bad, the
 /// ranges ending where it starts and starting where it ends read whole: no stop, as samples there give none, the
 /// edge node over chunk 3 left out and its part of the range uncovered. Fails with summaries judging the chunks
 /// under the whole span of their nodes.
-#[test]
 fn an_edge_node_over_damage_past_the_range_gives_its_part_uncovered() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 21);
@@ -374,11 +381,12 @@ fn an_edge_node_over_damage_past_the_range_gives_its_part_uncovered() {
     let s = summ(&r, 1, first.saturating_sub(600)..first, ChunkChecks::Overview);
     assert!(!s.uncovered.is_empty(), "the level 1 node over chunk 3 reaches into the range");
 }
+}
 
+crate::common::on_both_layouts! {
 /// Round 6, S2: a salvaging read leaves out the nodes over a chunk it salvaged, as event reads do: they show the
 /// writer's summary of samples the bytes no longer hold whole. Fails with salvaging summaries keeping nodes over
 /// salvaged chunks.
-#[test]
 fn a_salvaging_summary_leaves_out_nodes_over_a_salvaged_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 22);
@@ -396,10 +404,11 @@ fn a_salvaging_summary_leaves_out_nodes_over_a_salvaged_chunk() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// Round 6, S5: a salvaging read with a damaged chunk just past its range gives no damage and the range tiled,
 /// the edge node's part uncovered. Fails with the uncovered part of an edge node taken from the damaged chunk.
-#[test]
 fn a_damaged_chunk_past_a_salvaging_range_leaves_it_tiled() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 23);
@@ -413,6 +422,7 @@ fn a_damaged_chunk_past_a_salvaging_range_leaves_it_tiled() {
     assert!(s.skipped.is_empty(), "the damage is past the range");
     assert!(tiles(&s, &range), "{s:?}");
     assert!(!s.uncovered.is_empty() && !over(&s, &(first..end)));
+}
 }
 
 /// The piece files of the volts chain, read into memory, chunk `k`'s head hurt in the next `hurt` reads that
@@ -467,11 +477,11 @@ impl eventfull_store::PieceSources for Flaky {
     }
 }
 
+crate::common::on_both_layouts! {
 /// Round 6, S3: a chunk head that doesn't read while the timeline is built goes through the one check, which reads
 /// the chunk again before it records anything: a head hurt in flight leaves no verdict and the timeline takes the
 /// head; one bad on the disk is Failed. The chunk is the first of a piece being written, whose head the timeline reads
 /// (TL-98). Fails with the timeline recording Failed from its own read.
-#[test]
 fn a_head_hurt_in_flight_is_no_damage() {
     let root = tempfile::tempdir().expect("scratch");
     let (unfinished, _) = write_unfinished(root.path(), 24);
@@ -497,12 +507,13 @@ fn a_head_hurt_in_flight_is_no_damage() {
     assert_eq!(s.stopped, None);
     assert_eq!(reader.samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
 }
+}
 
+crate::common::on_both_layouts! {
 /// Round 6, S4 and round 7: a chunk the series timeline refuses (here a grid that is not its neighbours') is a
 /// verdict like any other: unread to an overview, which reads no chunk, until a timeline is built for a samples read;
 /// the refusal, the chunk's bytes checked first, then fails it for every shape and reader. Fails with the refusal not
 /// recorded, or with summaries building the timeline.
-#[test]
 fn a_chunk_the_timeline_refuses_is_damage_to_every_read() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 25);
@@ -514,12 +525,13 @@ fn a_chunk_the_timeline_refuses_is_damage_to_every_read() {
         assert_eq!(chain(r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad));
     });
 }
+}
 
+crate::common::on_both_layouts! {
 /// Round 7: an overview of a fresh reader over the whole track, at either level, reads no byte of any chunk: summary
 /// blocks and verdicts only, however long the track; a strict summary and a verify of one chunk's samples read that
 /// chunk and the heads before it (the timeline to the range's end), no other body and nothing after. Fails with an
 /// overview reading chunk heads or bodies, or strict or verify reading bodies past their range.
-#[test]
 fn an_overview_reads_no_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 29);
@@ -585,6 +597,7 @@ fn an_overview_reads_no_chunk() {
     reader.samples::<i32>(id(&volts()), Some(0..10)).expect("samples");
     assert!(reads.load(Ordering::Relaxed) > 0, "the count sees chunk reads");
 }
+}
 
 /// The chunks whose reads are counted: (source, bytes).
 pub(crate) type Watched = Arc<Mutex<Vec<(usize, Range<u64>)>>>;
@@ -640,17 +653,17 @@ impl eventfull_store::PieceSources for Counted {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A series' timeline reads no chunk head in a closed piece, whose stretches give the grids, and a head per grid in a
 /// piece being written: a chunk that goes on from its grid by its index entry ([ww_tape::GridFollow]) is taken unread,
 /// and the heads read are those of the grid starts and of each piece's first chunk. Fails with a head read per chunk,
 /// or with a closed piece's heads read (TL-98).
-#[test]
 fn a_timeline_reads_a_head_per_grid_not_per_chunk() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
     let mut w = common::start(root.path(), 50, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     let grids = 3;
@@ -692,11 +705,12 @@ fn a_timeline_reads_a_head_per_grid_not_per_chunk() {
         assert_eq!(reads.load(Ordering::Relaxed), due, "{} chunks, closed {closed}", chunks.len());
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// Round 8: a strict summary or a verify pays for what its range needs, the timeline up to its end included: over a
 /// chunk the timeline refuses (good CRCs, grid off), before any samples read, it gives the damage, and every later
 /// read agrees. Fails with strict or verify not building the timeline.
-#[test]
 fn strict_and_verify_find_a_refusal_before_any_samples_read() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 30);
@@ -724,10 +738,11 @@ fn strict_and_verify_find_a_refusal_before_any_samples_read() {
         "a second reader"
     );
 }
+}
 
+crate::common::on_both_layouts! {
 /// A series chunk whose bytes pass their check but hold no samples column is not the index's chunk: samples stop
 /// there, and summaries give it once a read found it. Fails with the check taking any series chunk.
-#[test]
 fn a_series_chunk_without_a_samples_column_is_damage() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 26);
@@ -738,10 +753,11 @@ fn a_series_chunk_without_a_samples_column_is_damage() {
     assert_eq!(s.stopped, Some(bad));
     assert!(!over(&s, &held));
 }
+}
 
+crate::common::on_both_layouts! {
 /// A run found damaged, then its folder deleted and the run written again: the new files are read as they are.
 /// Fails with series verdicts kept past a run folder made again.
-#[test]
 fn a_series_run_written_again_starts_without_verdicts() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 27);
@@ -757,10 +773,11 @@ fn a_series_run_written_again_starts_without_verdicts() {
     assert_eq!(summaries(&r, ChunkChecks::Overview).stopped, None);
     assert_eq!(chain(&r).samples::<i32>(id(&volts()), None).expect("samples").stopped, None);
 }
+}
 
+crate::common::on_both_layouts! {
 /// Three channels per sample: a chunk whose samples went bad stops samples and summaries alike, at the chunk
 /// verify finds. Fails with lanes miscounted in the chunks' samples.
-#[test]
 fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     let root = tempfile::tempdir().expect("scratch");
     let def = series_track(
@@ -774,7 +791,7 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
     let mut w = common::start(root.path(), 28, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&def, Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     let values = wave_i32(3 * 2000, 3);
@@ -804,11 +821,12 @@ fn a_multi_channel_chunk_gone_bad_is_found_by_every_read() {
     assert_eq!(reads.summaries(0, 0..2000).expect("summaries").stopped, Some(bad));
     assert_eq!(reads.verify(0..2000).expect("verify").damaged, vec![bad]);
 }
+}
 
+crate::common::on_both_layouts! {
 /// CORE-80: a series' residency, one column per chunk: unread until a read, on disk and checked after one
 /// (no cache keeps series chunks), damaged once found, for every reader; all in RAM when the pieces are in memory.
 /// Each change of verdicts moves the version.
-#[test]
 fn series_residency_shows_what_reads_found() {
     use eventfull_store::Residency::{self, *};
     let root = tempfile::tempdir().expect("scratch");
@@ -843,6 +861,7 @@ fn series_residency_shows_what_reads_found() {
     let in_mem = mem.series_reads(id(&volts())).expect("a series");
     let all: Vec<Residency> = in_mem.residency(0..SAMPLES as u64, 9).columns.iter().map(|c| c.state()).collect();
     assert_eq!(all, vec![Ram; 9], "pieces in memory");
+}
 }
 
 mod every_shape {
@@ -953,7 +972,9 @@ mod every_shape {
         fn every_series_shape_answers_as_the_model(
             ops in prop::collection::vec((0usize..2, op()), 1..24),
             refused in proptest::option::of(0usize..64),
+            layout in proptest::sample::select(&crate::common::LAYOUTS[..]),
         ) {
+            crate::common::lay_out(layout);
             let root = tempfile::tempdir().expect("scratch");
             let done = write(root.path(), 40);
             // a chunk the timeline refuses, its bytes good
@@ -1073,9 +1094,9 @@ mod every_shape {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A summary block read once is kept decoded by the reader: the same read again, and columns over it, read no byte
 /// of the pieces and give the same nodes. Fails when each read reads its blocks again.
-#[test]
 fn a_kept_summary_block_reads_no_file() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 31);
@@ -1103,13 +1124,14 @@ fn a_kept_summary_block_reads_no_file() {
     series.columns(0..SAMPLES as u64, 6).expect("columns");
     assert_eq!(reads.load(Ordering::Relaxed), 0, "reads of the pieces after the first summaries");
 }
+}
 
 /// A run of [volts] whose scale goes to micro after `rescale_at` samples, [SAMPLES] in all; no rescale for None.
 fn write_scaled(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> RunClosed {
     let mut o = RunOptions::deterministic();
     o.chunk_bytes = 2048;
     let mut w = common::start(root, seed, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     let wave = wave_i32(SAMPLES, 1);
@@ -1147,10 +1169,10 @@ fn pan_keeps_columns(r: &RunReader, got: &eventfull_store::SeriesColumns, range:
     }
 }
 
+crate::common::on_both_layouts! {
 /// Every column is the exact fold of the samples it says it holds, a rescaled stretch at its own scale, and lies on
 /// the level's node grid whatever the range asked: sliding the range changes which columns come back, never a
 /// column's values or samples. Fails when a column takes part of a node, or a column's place follows the range.
-#[test]
 fn columns_are_exact_folds_on_a_grid_that_does_not_move() {
     for (seed, rescale_at) in [(43u64, None), (47, Some(3333))] {
         let root = tempfile::tempdir().expect("scratch");
@@ -1195,6 +1217,7 @@ fn columns_are_exact_folds_on_a_grid_that_does_not_move() {
         }
     }
 }
+}
 
 /// Flip a byte in the middle of every summary block of the run, keeping the files' change time as bit rot does.
 fn rot_summaries(root: &Path, done: &RunClosed) {
@@ -1211,10 +1234,10 @@ fn rot_summaries(root: &Path, done: &RunClosed) {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A summary block that goes bad after a reader kept it is found by a verify of that reader, or by any other
 /// reader's read, and from then on every reader of the run root answers it bad: the kept copy is dropped, nodes over
 /// it stop the read. Fails when a kept block is served unchecked.
-#[test]
 fn a_summary_block_gone_bad_after_a_good_read_is_bad_for_every_reader() {
     let all = 0..SAMPLES as u64;
     let level1 = |r: &RunReader| summ(r, 1, all.clone(), ChunkChecks::Overview);
@@ -1237,6 +1260,7 @@ fn a_summary_block_gone_bad_after_a_good_read_is_bad_for_every_reader() {
         let cols = chain(&a).series_columns(id(&volts()), all.clone(), 4).expect("columns");
         assert!(cols.stats.is_empty() && cols.stopped.is_some(), "verify first {verify_first}: columns {cols:?}");
     }
+}
 }
 
 /// Pieces in memory whose reads of the ranges in `once` come back with a byte flipped, each the first time only.
@@ -1288,9 +1312,9 @@ impl eventfull_store::PieceSources for FlakyOnce {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A summary block whose first read comes back wrong and whose second read is good is no damage: it is read once
 /// more from its backing before any verdict, as a chunk is. Fails when one bad read records the block failed.
-#[test]
 fn a_summary_block_read_wrong_once_is_no_damage() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 53);
@@ -1322,10 +1346,11 @@ fn a_summary_block_read_wrong_once_is_no_damage() {
     let v = reader.series_reads(id(&volts())).expect("a series").verify(0..SAMPLES as u64).expect("verify");
     assert!(v.damaged.is_empty(), "{v:?}");
 }
+}
 
+crate::common::on_both_layouts! {
 /// The column grids nest: the columns at twice the width are exactly the pairwise folds of the columns under them,
 /// for any range, so zooming a step moves no column edge. Fails when a width is not a power of two.
-#[test]
 fn coarser_columns_are_folds_of_finer_ones() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 59);
@@ -1382,6 +1407,7 @@ fn coarser_columns_are_folds_of_finer_ones() {
     }
     assert!(checked > 20, "{checked} coarse columns checked");
 }
+}
 
 /// Samples of [write_long]'s run.
 const LONG: usize = 1 << 18;
@@ -1395,7 +1421,7 @@ fn write_long(root: &std::path::Path, seed: u64, rescale_at: Option<usize>) -> R
 /// [write_long] with options `o`.
 fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o: RunOptions) -> RunClosed {
     let mut w = common::start(root, seed, o);
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("track");
     let wave = wave_i32(LONG, 1);
@@ -1412,10 +1438,10 @@ fn write_long_in(root: &std::path::Path, seed: u64, rescale_at: Option<usize>, o
     w.close(CloseAs::Closed).expect("close")
 }
 
+crate::common::on_both_layouts! {
 /// Columns fold one merged group of nodes a column where whole summary blocks lie in the range, and give what a fold
 /// of their nodes one by one gives: the same samples, extremes, clip counts and flags, sums to rounding; a rescaled
 /// stretch too. Fails when a column folds its nodes one by one, or a group merges nodes of two columns.
-#[test]
 fn columns_fold_merged_groups_of_nodes() {
     for rescale_at in [None, Some(100_003)] {
         let root = tempfile::tempdir().expect("scratch");
@@ -1481,10 +1507,11 @@ fn columns_fold_merged_groups_of_nodes() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A summary block read once is kept decoded with its decode checked against ww_tape's own: each node a read gives is
 /// the node ww_tape decodes from the block's bytes. Fails when a statistic lands in another's place.
-#[test]
 fn summary_nodes_are_what_ww_tape_decodes() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write_scaled(root.path(), 67, Some(2500));
@@ -1508,10 +1535,11 @@ fn summary_nodes_are_what_ww_tape_decodes() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A cold read of a level's summary blocks reads each run of neighbouring blocks in a piece at once. Fails when each
 /// block is read alone. Two blocks of level 1 follow each one of level 0.
-#[test]
 fn neighbouring_summary_blocks_are_read_at_once() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write_long(root.path(), 71, None);
@@ -1547,16 +1575,17 @@ fn neighbouring_summary_blocks_are_read_at_once() {
     assert!(runs < blocks.len(), "{runs} runs of {} blocks", blocks.len());
     assert_eq!(reads.load(Ordering::Relaxed), runs, "a read per run of {} blocks", blocks.len());
 }
+}
 
+crate::common::on_both_layouts! {
 /// Columns of a float series fold infinities and NaN as the summary nodes hold them, the contract
 /// [eventfull_store::ColumnStats] states: an infinity is a column's extreme and makes its sums infinite, a NaN is
 /// left out of the extremes and makes the sums NaN, and both count as clipped; the other columns are finite with
 /// nothing clipped. Fails when a column skips them or a merged group drops them.
-#[test]
 fn float_columns_fold_infinities_and_nan_as_the_nodes_hold_them() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 73, RunOptions::deterministic());
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     let def = series_track(
         12,
         1,
@@ -1592,10 +1621,11 @@ fn float_columns_fold_infinities_and_nan_as_the_nodes_hold_them() {
         );
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// Where a chunk was found bad, columns fold the nodes one by one, as the nodes read alone give them: a merged group
 /// over a bad chunk and good ones would lose its good nodes with the bad. Fails when groups are used over a bad chunk.
-#[test]
 fn columns_over_a_bad_chunk_lose_only_its_nodes() {
     for mode in [ReadMode::Prefix, ReadMode::Salvage] {
         let root = tempfile::tempdir().expect("scratch");
@@ -1625,6 +1655,7 @@ fn columns_over_a_bad_chunk_lose_only_its_nodes() {
         assert_eq!(cols.uncovered, nodes.uncovered, "{mode:?}");
     }
 }
+}
 
 /// Flip a byte in the payload of chunk `k` of [write_long]'s run, keeping the file's change time.
 fn rot_chunk(root: &Path, done: &RunClosed, k: usize) {
@@ -1638,9 +1669,9 @@ fn rot_chunk(root: &Path, done: &RunClosed, k: usize) {
     std::fs::File::options().write(true).open(path).expect("piece").set_modified(was).expect("mtime");
 }
 
+crate::common::on_both_layouts! {
 /// A series explain lists the chunks of a sample range and the summary blocks over it per level, reading nothing; a
 /// columns read says the level and group that answered it.
-#[test]
 fn a_series_explain_lists_chunks_and_summary_blocks() {
     let root = tempfile::tempdir().expect("scratch");
     let done = write(root.path(), 21);
@@ -1667,6 +1698,7 @@ fn a_series_explain_lists_chunks_and_summary_blocks() {
     assert!(reads.stamp() >= stamp + l0.total as u64);
     let fine = reads.columns(0..640, 640).expect("columns");
     assert_eq!(fine.answered(), eventfull_store::Answered::Samples);
+}
 }
 
 /// The series explain at 2 columns before any read: every chunk unread and counted in a group, level 0's blocks

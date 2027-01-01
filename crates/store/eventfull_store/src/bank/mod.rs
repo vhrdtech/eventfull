@@ -40,12 +40,12 @@ pub enum BankChain {
     /// the directory of each chunk.
     #[default]
     Shared,
-    /// A stream file of its own, counted by [RunOptions::own_chains_max](crate::RunOptions::own_chains_max). It alone has
-    /// summaries: per signal, what it did over 16, 256 and more chunks. A memory project keeps the bank in its pieces.
+    /// A stream file of its own, counted by [RunOptions::own_chains_max](crate::RunOptions::own_chains_max). It has summaries, as
+    /// have [Self::Pieces] in files: per signal, what it did over 16, 256 and more chunks. A memory project keeps the bank in its pieces.
     Own,
-    /// Of a memory project, pieces that hold nothing else: what a keep rule needs
-    /// ([Store::set_keep_rule](crate::Store::set_keep_rule)). In a file it is [Self::Shared], also once the project moved to
-    /// one. Refused for a run of its own, which has no project.
+    /// Pieces that hold nothing else, as [SeriesChain::Pieces](crate::SeriesChain::Pieces): what a keep rule needs
+    /// ([Store::set_keep_rule](crate::Store::set_keep_rule)). In a project file they are files in a folder. Once a memory project
+    /// moved to a file it is [Self::Shared].
     Pieces,
 }
 

@@ -249,7 +249,7 @@ fn a_producer_run_with_the_next_nonce_does_not_block_a_straighten(b) {
 }
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn a_straightened_run_replaces_the_events_tracks_only(b) {
     let root = common::At::new(b);
     let store = open(&root, 1);

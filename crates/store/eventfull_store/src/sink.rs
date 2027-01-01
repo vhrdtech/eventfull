@@ -212,6 +212,8 @@ pub(crate) struct FileTapes {
     label: Option<String>,
     /// What the file is held in when a writer opens it to go on; None where it reads the file itself
     held: Option<HeldOpen>,
+    /// A resume looks at no piece before this one
+    resume_from: u64,
     /// Whether the reads of the files are marks
     marks: Marks,
 }
@@ -219,7 +221,13 @@ pub(crate) struct FileTapes {
 impl RunTapes {
     /// Every piece in the one file at `path`, of a store with `marks`.
     pub(crate) fn file(path: &std::path::Path, marks: Marks) -> Self {
-        Self::Files(FileTapes { files: FilePieces::file(path), label: None, held: None, marks })
+        Self::Files(FileTapes {
+            files: FilePieces::file(path),
+            label: None,
+            held: None,
+            resume_from: 0,
+            marks,
+        })
     }
 
     /// The files read through `held`, which holds the newest once a writer opens it to go on.
@@ -233,7 +241,24 @@ impl RunTapes {
     /// A file per piece in the folder `dir`, each named after its seq and `label` until another is set
     /// ([Self::set_label]).
     pub(crate) fn folder(dir: &std::path::Path, label: Option<String>, marks: Marks) -> Self {
-        Self::Files(FileTapes { files: FilePieces::new(dir), label, held: None, marks })
+        Self::Files(FileTapes {
+            files: FilePieces::new(dir),
+            label,
+            held: None,
+            resume_from: 0,
+            marks,
+        })
+    }
+
+    /// [Self::folder] with no label, a resume looking at no piece before `from`.
+    pub(crate) fn folder_from(dir: &std::path::Path, from: u64, marks: Marks) -> Self {
+        Self::Files(FileTapes {
+            files: FilePieces::new(dir),
+            label: None,
+            held: None,
+            resume_from: from,
+            marks,
+        })
     }
 
     /// Name each piece file created from now on after its seq and `label` (None: its seq alone). Refused for a label a
@@ -292,7 +317,10 @@ impl TapeSink for RunSink {
 
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
         match self {
-            Self::File(s) => s.write_all(bytes).map_err(SinkError::File),
+            Self::File(s) => {
+                noted(s.path(), Doing::Append(bytes))?;
+                s.write_all(bytes).map_err(SinkError::File)
+            }
             Self::Memory(s) => s.write_all(bytes).map_err(SinkError::Memory),
             Self::Piece(s) => s.write_all(bytes),
         }
@@ -300,7 +328,10 @@ impl TapeSink for RunSink {
 
     fn sync(&mut self) -> Result<(), SinkError> {
         match self {
-            Self::File(s) => s.sync().map_err(SinkError::File),
+            Self::File(s) => {
+                noted(s.path(), Doing::Sync)?;
+                s.sync().map_err(SinkError::File)
+            }
             Self::Memory(s) => s.sync().map_err(SinkError::Memory),
             Self::Piece(s) => s.sync(),
         }
@@ -308,7 +339,10 @@ impl TapeSink for RunSink {
 
     fn close(&mut self) -> Result<(), SinkError> {
         match self {
-            Self::File(s) => s.close().map_err(SinkError::File),
+            Self::File(s) => {
+                noted(s.path(), Doing::Sync)?;
+                s.close().map_err(SinkError::File)
+            }
             Self::Memory(s) => s.close().map_err(SinkError::Memory),
             Self::Piece(s) => s.close(),
         }
@@ -332,7 +366,10 @@ impl TapeSink for RunSink {
 
     fn truncate(&mut self, len: u64) -> Result<(), SinkError> {
         match self {
-            Self::File(s) => s.truncate(len).map_err(SinkError::File),
+            Self::File(s) => {
+                noted(s.path(), Doing::Truncate(s.base().saturating_add(len)))?;
+                s.truncate(len).map_err(SinkError::File)
+            }
             Self::Memory(s) => s.truncate(len).map_err(SinkError::Memory),
             Self::Piece(s) => s.truncate(len),
         }
@@ -434,6 +471,7 @@ impl PieceStore for RunTapes {
         match self {
             Self::Files(t) => {
                 t.files.set_next_label(t.label.as_deref()).map_err(SinkError::File)?;
+                noted(&t.files.path_of(*key), Doing::Create)?;
                 t.files.create(key).map(|s| RunSink::File(WriteFile::new(s, t.marks))).map_err(SinkError::File)
             }
             Self::Memory(t) => {
@@ -478,11 +516,11 @@ impl PieceStore for RunTapes {
     /// Refused for a memory project spilled: its chain makes a tape per piece.
     fn create_whole(&mut self, key: &u64) -> Result<RunSink, SinkError> {
         match self {
-            Self::Files(t) => t
-                .files
-                .create_whole(key)
-                .map(|s| RunSink::File(WriteFile::new(s, t.marks)))
-                .map_err(SinkError::File),
+            Self::Files(t) => {
+                noted(&t.files.path_of(*key), Doing::Create)?;
+                let sink = t.files.create_whole(key).map_err(SinkError::File)?;
+                Ok(RunSink::File(WriteFile::new(sink, t.marks)))
+            }
             Self::Memory(t) if t.file().is_some() => Err(SinkError::Refused("a whole tape")),
             Self::Memory(t) => PieceStore::create_whole(&mut t.memory, key).map(RunSink::Memory).map_err(SinkError::Memory),
         }
@@ -506,7 +544,7 @@ impl PieceStore for RunTapes {
 
     fn first_from(&self, from: u64) -> Result<Option<u64>, SinkError> {
         match self {
-            Self::Files(t) => t.files.first_from(from).map_err(SinkError::File),
+            Self::Files(t) => t.files.first_from(from.max(t.resume_from)).map_err(SinkError::File),
             Self::Memory(t) => {
                 let from = from.max(t.resume_from);
                 let memory = PieceStore::first_from(&t.memory, from).map_err(SinkError::Memory)?;
@@ -519,7 +557,10 @@ impl PieceStore for RunTapes {
     /// A piece of the file a memory project spilled to stays there: refused.
     fn remove(&mut self, key: &u64) -> Result<bool, SinkError> {
         match self {
-            Self::Files(t) => t.files.remove(key).map_err(SinkError::File),
+            Self::Files(t) => {
+                noted(&t.files.path_of(*key), Doing::Remove)?;
+                t.files.remove(key).map_err(SinkError::File)
+            }
             Self::Memory(t) => match t.find(*key).map_err(store_err)? {
                 Some(Found::Spilled(_)) => Err(SinkError::Refused("removing a piece")),
                 _ => PieceStore::remove(&mut t.memory, key).map_err(SinkError::Memory),
@@ -537,6 +578,29 @@ impl PieceStore for RunTapes {
             },
         }
     }
+}
+
+/// What is about to be done to a piece file, as a test's log takes it.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(feature = "fakes"), expect(dead_code, reason = "a test's log alone reads it"))]
+pub(crate) enum Doing<'a> {
+    Create,
+    Append(&'a [u8]),
+    Truncate(u64),
+    Sync,
+    Remove,
+}
+
+/// Note what is done to the file at `path` where a test keeps a log of it ([crate::OpLog]), which may refuse it.
+#[cfg(feature = "fakes")]
+pub(crate) fn noted(path: &std::path::Path, doing: Doing<'_>) -> Result<(), SinkError> {
+    crate::op_log::note(path, doing).map_err(|error| SinkError::File(FsError::Io { what: "writing", path: path.to_path_buf(), error }))
+}
+
+#[cfg(not(feature = "fakes"))]
+#[inline]
+pub(crate) fn noted(_: &std::path::Path, _: Doing<'_>) -> Result<(), SinkError> {
+    Ok(())
 }
 
 /// A [SinkError] of a store's error.

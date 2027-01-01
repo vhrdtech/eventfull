@@ -43,7 +43,7 @@ pub(crate) fn wire_of(bytes: &[u8]) -> Option<WireVersion> {
     r.described().wire()
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn every_piece_of_a_file_with_a_run_states_the_wire_of_owned_clocks() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut w = common::start(dir.path(), 5, cut_often());
@@ -60,7 +60,9 @@ fn every_piece_of_a_file_with_a_run_states_the_wire_of_owned_clocks() {
     let project_pieces = pieces(&project);
     assert!(project_pieces.len() > 1, "the project file is cut: {} pieces", project_pieces.len());
     for (i, p) in project_pieces.iter().enumerate() {
-        assert_eq!(wire_of(p), Some(eventfull_core::WIRE_OF_OWNED_CLOCKS), "piece {i} of the project file");
+        // from the series on, an older build does not find a track in a folder
+        let wire = if common::in_folders() && i > 0 { eventfull_core::WIRE_OF_KEEP_FOLDERS } else { eventfull_core::WIRE_OF_OWNED_CLOCKS };
+        assert_eq!(wire_of(p), Some(wire), "piece {i} of the project file");
     }
     assert!(!closed.streams.is_empty(), "the series have stream files");
     for (track, closed_pieces) in &closed.streams {
@@ -71,6 +73,7 @@ fn every_piece_of_a_file_with_a_run_states_the_wire_of_owned_clocks() {
             assert_eq!(wire_of(p), Some(eventfull_core::WIRE_OF_OWNED_CLOCKS), "piece {i} of the stream file of {track:?}");
         }
     }
+}
 }
 
 /// The project track's definition as a build of wire `wire` puts it: `eventfull_core`'s entry type stating `wire`.

@@ -308,6 +308,8 @@ impl PieceId {
 #[derive(Debug, Default)]
 struct Chains {
     by_chain: BTreeMap<(RunId, std::ffi::OsString), (u64, Vec<PieceId>)>,
+    /// Of a track's own folder each piece file by its number, as pieces go from it
+    by_folder: BTreeMap<(RunId, std::ffi::OsString), (u64, BTreeMap<u64, PieceId>)>,
     /// The generation the next set of replaced files takes
     next: u64,
 }
@@ -566,14 +568,35 @@ impl VerdictTable {
     /// readers took while these are the files they read, grown or renamed since; a new one, whose verdicts start
     /// unverified, once one of them is gone, replaced or written again. A run's first files, which its writer and
     /// followers judge, are generation 0.
+    ///
+    /// Of a folder whose pieces may go ([Self::generation_of_folder]) one that is gone changes nothing.
     pub(crate) fn generation(&self, run: RunId, chain: &std::ffi::OsStr, pieces: Vec<PieceId>) -> u64 {
         let mut c = self.chains.held("no panic holds the chains' files");
-        let Chains { by_chain, next } = &mut *c;
+        let Chains { by_chain, next, .. } = &mut *c;
         match by_chain.entry((run, chain.to_owned())) {
             std::collections::btree_map::Entry::Vacant(v) => v.insert((0, pieces)).0,
             std::collections::btree_map::Entry::Occupied(mut o) => {
                 let (generation, known) = o.get_mut();
                 if !known.iter().all(|k| pieces.iter().any(|p| k.grown_to(p))) {
+                    *next += 1;
+                    *generation = *next;
+                }
+                *known = pieces;
+                *generation
+            }
+        }
+    }
+
+    /// [Self::generation] of the piece files `pieces`, by number, in the folder `chain` of one track: a new one once a file there
+    /// is another than before. A keep rule lets go of files there, whose verdicts are asked for no more.
+    pub(crate) fn generation_of_folder(&self, run: RunId, chain: &std::ffi::OsStr, pieces: BTreeMap<u64, PieceId>) -> u64 {
+        let mut c = self.chains.held("no panic holds the chains' files");
+        let Chains { by_folder, next, .. } = &mut *c;
+        match by_folder.entry((run, chain.to_owned())) {
+            std::collections::btree_map::Entry::Vacant(v) => v.insert((0, pieces)).0,
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                let (generation, known) = o.get_mut();
+                if known.iter().any(|(seq, k)| pieces.get(seq).is_some_and(|p| !k.grown_to(p))) {
                     *next += 1;
                     *generation = *next;
                 }
@@ -594,7 +617,9 @@ impl VerdictTable {
     pub fn forget(&self, run: RunId) {
         self.lock().retain(|k, _| k.run != run);
         self.sums.forget(|k| k.run == run);
-        self.chains.held("no panic holds the chains' files").by_chain.retain(|(r, _), _| *r != run);
+        let mut chains = self.chains.held("no panic holds the chains' files");
+        chains.by_chain.retain(|(r, _), _| *r != run);
+        chains.by_folder.retain(|(r, _), _| *r != run);
     }
 }
 

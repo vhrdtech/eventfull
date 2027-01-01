@@ -128,9 +128,16 @@ impl NotedEvents {
     }
 }
 
-/// `end` as the end of a track whose stream file closed as `pieces`: one file each, in the chain's order.
+/// `end` as the end of a track whose stream file closed as `pieces`: one file each, in the chain's order. Of a folder with a file
+/// per piece, which may go one by one, the newest alone.
 pub(crate) fn in_stream(end: TrackEndOwned, pieces: &[ClosedPiece]) -> TrackEndOwned {
-    let files = pieces.iter().map(|p| FileEnd { bytes: p.piece.start.saturating_add(p.piece.len) });
+    let is_folder = pieces.iter().skip(1).any(|p| p.piece.start == 0);
+    let stated = if is_folder {
+        pieces.split_last().map_or(pieces, |(last, _)| std::slice::from_ref(last))
+    } else {
+        pieces
+    };
+    let files = stated.iter().map(|p| FileEnd { bytes: p.piece.start.saturating_add(p.piece.len) });
     TrackEndOwned {
         chain: ChainRef::Stream(end.track),
         files: files.collect(),

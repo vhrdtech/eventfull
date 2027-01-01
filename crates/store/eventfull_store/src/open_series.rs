@@ -210,7 +210,7 @@ impl<T: Sample + Send + Sync + 'static> AnyFrames for Mutex<Frames<T>> {
 /// A series' open frames as a reader took them: samples a seal has not written yet, on the series' current grid.
 #[derive(Clone)]
 pub struct OpenSeries {
-    first_item: u64,
+    pub(crate) first_item: u64,
     frames: u64,
     /// Frames left out at the front: the chain holds them
     skip: u64,

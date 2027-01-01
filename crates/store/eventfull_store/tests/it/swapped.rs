@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
-    CloseAs, EventItem, EventsChain, EventsOptions, FileStat, FileSystem, Follow, FollowChain, Listing, MapTape, Measure, RunOptions,
-    Store, StoreFile, StoreFiles, StoreOptions,
+    CloseAs, EventItem, EventsOptions, FileStat, FileSystem, Follow, FollowChain, Listing, MapTape, Measure, RunOptions, Store, StoreFile,
+    StoreFiles, StoreOptions,
 };
 use eventfull_time::Tick;
 use ww_tape::{ByteSource, PieceTapes, TrackDefOwned};
@@ -45,19 +45,23 @@ impl Version {
     fn write(&self, root: &Path) {
         let dir = eventfull_store::layout::files_dir(&project_path(root));
         std::fs::create_dir_all(&dir).expect("the files folder");
-        for (name, bytes) in &self.streams {
-            std::fs::write(dir.join(name), bytes).expect("a stream file");
-        }
+        self.write_streams(&dir);
         std::fs::write(project_path(root), &self.project).expect("the project file");
+    }
+
+    fn write_streams(&self, dir: &Path) {
+        for (name, bytes) in &self.streams {
+            let to = dir.join(name);
+            std::fs::create_dir_all(to.parent().expect("in a folder")).expect("its folder");
+            std::fs::write(to, bytes).expect("a stream file");
+        }
     }
 
     /// Put in place under `root` as a writer and its compact do: the stream files written on, a new project file renamed over
     /// the old, then the stream files of the runs removed go.
     fn swap_in(&self, root: &Path) {
         let dir = eventfull_store::layout::files_dir(&project_path(root));
-        for (name, bytes) in &self.streams {
-            std::fs::write(dir.join(name), bytes).expect("a stream file");
-        }
+        self.write_streams(&dir);
         replace(&project_path(root), &self.project);
         for name in stream_files(root).keys().filter(|n| !self.streams.contains_key(*n)) {
             std::fs::remove_file(dir.join(name)).expect("removed");
@@ -273,7 +277,7 @@ fn begin(store: &Store, seed: u64) -> Run {
     let mut w = common::W::new(store.begin_run(&common::run_record(seed), options).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&notes()).expect("notes");
-    let own = EventsOptions { window: None, chain: EventsChain::Own };
+    let own = EventsOptions { window: None, chain: crate::common::own_events() };
     let packets = w.add_events_track_with(&packets(), own).expect("packets");
     Run { w, packets }
 }
@@ -458,15 +462,16 @@ fn open(root: &Path, files: &Swapped) -> Store {
     Store::open_read(&path, read_by(&path, files), Follow::OnRefresh).expect("open to read")
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn an_open_reads_the_project_whole_whenever_it_is_compacted() {
     let life = life();
     for first in [&life.open, &life.closed] {
         at_every_ask(first, &[&life.compacted[0]], |n| vec![n], |_, _| None, |_, root, files| open(root, files));
     }
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn an_open_reads_the_project_whole_when_it_is_compacted_twice() {
     let life = life();
     let [once, twice] = &life.compacted;
@@ -479,6 +484,7 @@ fn an_open_reads_the_project_whole_when_it_is_compacted_twice() {
             |_, root, files| open(root, files),
         );
     }
+}
 }
 
 /// A reader of the project while its run was open; the writer closed the run since.
@@ -500,21 +506,23 @@ fn refreshed(store: Option<Store>) -> Store {
     store
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_refresh_reads_the_project_whole_whenever_it_is_compacted() {
     let life = life();
     let once = &life.compacted[0];
     at_every_ask(&life.closed, &[once], |n| vec![n], reader_behind(&life), |store, _, _| refreshed(store));
 }
+}
 
+crate::common::on_both_layouts! {
 /// A run begun after the compact is followed in the new file: its chunks are read there, not in the file kept open.
-#[test]
 fn a_refresh_reads_a_run_begun_after_the_compact() {
     let life = life();
     at_every_ask(&life.closed, &[&life.later], |n| vec![n], reader_behind(&life), |store, _, _| refreshed(store));
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_refresh_reads_the_project_whole_when_it_is_compacted_twice() {
     let life = life();
     let [once, twice] = &life.compacted;
@@ -528,9 +536,10 @@ fn a_refresh_reads_the_project_whole_when_it_is_compacted_twice() {
         );
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A project replaced again and again, faster than it is read: the read ends still, and reads the file once it stays.
-#[test]
 fn a_read_ends_while_the_project_is_replaced_without_end() {
     let life = life();
     let [once, twice] = &life.compacted;
@@ -549,8 +558,10 @@ fn a_read_ends_while_the_project_is_replaced_without_end() {
         assert_eq!((runs(&store), items(&store)), last, "every {every} asks");
     }
 }
+}
 
 /// A stream file that another one takes the place of while its run is followed: the chunks shown are those of one file.
+/// None takes the place of a piece file in a folder.
 #[test]
 fn a_stream_file_replaced_under_a_refresh_is_read_anew() {
     let life = life();
@@ -608,8 +619,8 @@ fn followed(store: &Store, run: RunId, track: TrackId) -> Vec<EventItem> {
     read.items
 }
 
+crate::common::on_both_layouts! {
 /// A copier's measure ends too, and says the ends of one file.
-#[test]
 fn a_measure_reads_the_project_whole_whenever_it_is_compacted() {
     let life = life();
     let once = &life.compacted[0];
@@ -643,12 +654,13 @@ fn a_measure_reads_the_project_whole_whenever_it_is_compacted() {
         }
     }
 }
+}
 
 /// How a read fails: one ww_tape_fs tries again, and one after which it drops the block it was to hand out.
 const FAILURES: [io::ErrorKind; 2] = [io::ErrorKind::TimedOut, io::ErrorKind::Other];
 
+crate::common::on_both_layouts! {
 /// A read that fails at any ask, once: the next one shows the project whole, no block skipped.
-#[test]
 fn a_refresh_after_a_failed_read_skips_no_block() {
     let life = life();
     for (now, kind) in [&life.further, &life.closed, &life.compacted[0], &life.later]
@@ -681,9 +693,10 @@ fn a_refresh_after_a_failed_read_skips_no_block() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// The same for the first read: an open fails, or gives a store that is whole after its next refresh.
-#[test]
 fn an_open_with_a_failed_read_skips_no_block() {
     let life = life();
     for (now, kind) in [&life.closed, &life.further].into_iter().flat_map(|v| FAILURES.map(|k| (v, k))) {
@@ -709,9 +722,10 @@ fn an_open_with_a_failed_read_skips_no_block() {
         }
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A measure that failed is made again: the ends are those of the files, and the file is not said to be another one.
-#[test]
 fn a_measure_after_a_failed_read_skips_no_block() {
     let life = life();
     for kind in FAILURES {
@@ -738,10 +752,11 @@ fn a_measure_after_a_failed_read_skips_no_block() {
             assert!(got.closed && !got.damaged && !got.replaced, "{kind} at ask {n}: {got:?}");
             assert_eq!(next.streams.len(), life.closed.streams.len(), "{kind} at ask {n}");
             for s in &next.streams {
-                let name = PathBuf::from(s.path.file_name().expect("a name"));
-                assert_eq!(s.end, life.closed.streams[&name].len() as u64, "{kind} at ask {n}: {s:?}");
+                let name = life.closed.streams.keys().find(|f| s.path.ends_with(f)).expect("one of them");
+                assert_eq!(s.end, life.closed.streams[name].len() as u64, "{kind} at ask {n}: {s:?}");
                 assert!(!s.replaced, "{kind} at ask {n}: {s:?}");
             }
         }
     }
+}
 }

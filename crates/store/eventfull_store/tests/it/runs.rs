@@ -151,7 +151,7 @@ fn the_run_record_lists_each_track_read_with_its_range(b) {
 }
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_put_shows_no_aborted_or_partial_run_unless_allowed() {
     let root = common::At::file();
     let store = open(&root);
@@ -167,7 +167,7 @@ fn a_put_shows_no_aborted_or_partial_run_unless_allowed() {
     let mut w = common::W::new(store.begin_run(&common::run_record(2), options(4, 0)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let volts = crate::series::voltage();
-    w.chain = eventfull_store::SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(
         &volts,
         Tick(crate::series::V_START),
@@ -180,6 +180,7 @@ fn a_put_shows_no_aborted_or_partial_run_unless_allowed() {
     w.close(CloseAs::Closed).expect("close");
     std::fs::remove_file(stream).expect("lose the stream file");
     assert_eq!(refused(store.set_current(partial).expect_err("not whole")), RunRefused::Unreadable { run: partial });
+}
 }
 
 on_both! {

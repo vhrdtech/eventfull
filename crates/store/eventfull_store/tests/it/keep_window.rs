@@ -275,8 +275,8 @@ fn undo_and_redo_of_a_rule_reach_its_writer() {
     assert_eq!(kept_over(&store, 7 * MIB), Some(KeptBy::NoRule));
 }
 
+crate::common::on_both_layouts! {
 /// A series keeps the newest samples of its window; its merge has the hole, then the samples.
-#[test]
 fn a_series_keeps_its_window() {
     let store = memory();
     let mut w = W::new(store.begin_run(&common::run_record(8), RunOptions::deterministic()).expect("begin"));
@@ -315,6 +315,7 @@ fn a_series_keeps_its_window() {
         .sum();
     assert_eq!(read as u64, count, "the samples held read");
     w.close(CloseAs::Closed).expect("close");
+}
 }
 
 /// A store of a run with [rx] past a window of 2 MiB, then the hole of [rx].
@@ -426,9 +427,9 @@ fn series_shown(store: &Store, id: TrackId) -> ((u64, u64), Vec<i32>, u64) {
     (h.items, values, summed)
 }
 
+crate::common::on_both_layouts! {
 /// A series moves to a file with its samples, their summaries and its hole, its writer goes on, and the file opened anew shows
 /// the same.
-#[test]
 fn a_series_moves_to_a_file() {
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("p.wwt");
@@ -466,6 +467,7 @@ fn a_series_moves_to_a_file() {
     let opened = series_shown(&store, id);
     assert!((opened.0, &opened.1) == (closed.0, &closed.1), "opened anew, the same");
     assert_eq!(opened.2, opened.1.len() as u64, "summaries of every sample");
+}
 }
 
 /// A track added while the project moves into a file is in the file, whichever comes first.

@@ -16,7 +16,7 @@ use exact_units::{Magnitude, Ratio64};
 use ww_tape::flag_runs::FLAG_RUNS_MAX;
 use ww_tape::{Codec, ColumnKind, ColumnSpec, Element, ElementDesc, SampleShape, TrackDefOwned};
 
-use crate::common::{self, HOST, on_both};
+use crate::common::{self, HOST};
 
 /// The series' track number.
 const NUMBER: u32 = 10;
@@ -25,7 +25,9 @@ const NUMBER: u32 = 10;
 const CHUNK: u64 = 64;
 
 /// Both places a series' chunks lie in.
-const CHAINS: [SeriesChain; 2] = [SeriesChain::Shared, SeriesChain::Own];
+fn chains() -> [SeriesChain; 2] {
+    [SeriesChain::Shared, common::own_series()]
+}
 
 /// A series of `channels` channels of `i32`.
 fn def(channels: u32) -> TrackDefOwned {
@@ -147,10 +149,10 @@ fn begin(store: &Store, chain: SeriesChain, seed: u64) -> common::W<StoreWriter>
     w
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn flags_come_back_after_a_close_and_an_open() {
     let words = words(1_000);
-    for chain in CHAINS {
+    for chain in chains() {
         for channels in [1, 2] {
             let root = tempfile::tempdir().expect("scratch");
             let run = write(root.path(), chain, channels, &words, small());
@@ -161,14 +163,15 @@ fn flags_come_back_after_a_close_and_an_open() {
         }
     }
 }
+}
 
-on_both! {
+crate::common::on_both_and_folder! {
 /// A run being written gives the flags of its sealed chunks and its open frames as one, after pushes that seal none,
 /// one and several chunks; a reader taken before keeps what it saw.
 fn a_live_run_gives_the_flags_of_its_open_frames(b) {
     let all = words(700);
     let id = crate::series::id(&def(1));
-    for chain in CHAINS {
+    for chain in chains() {
         let root = common::At::new(b);
         let store = root.store(StoreOptions::deterministic());
         let mut w = begin(&store, chain, 5);
@@ -205,13 +208,13 @@ fn copy_files(from: &Path, to: &Path) {
     }
 }
 
+crate::common::on_both_layouts! {
 /// The files as a writer killed with an open chunk leaves them: the flags of every sealed sample are there once the
 /// project recovers it, those of the open chunk are lost with their samples, and the run written on adds its own.
-#[test]
 fn a_kill_with_an_open_chunk_keeps_the_sealed_flags() {
     let all = words(500);
     let id = crate::series::id(&def(1));
-    for chain in CHAINS {
+    for chain in chains() {
         let (root, killed) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
         let mut w = common::InProject::create(root.path(), &common::run_record(5), small()).expect("create");
         w.add_clock(&common::clock(HOST, "host")).expect("clock");
@@ -237,17 +240,18 @@ fn a_kill_with_an_open_chunk_keeps_the_sealed_flags() {
         assert_reads(open(killed.path(), run, ReadMode::Prefix).chain_of(id), 1, &all);
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A kill inside the write of a flagged chunk, wherever it cuts it: the samples and the flags end together, at the end
 /// of the chunk before it.
-#[test]
 fn a_chunk_cut_off_by_a_kill_goes_with_its_flags() {
     let all: Vec<u32> = (0..225).map(|i| 1 + i % 2).collect();
     let id = crate::series::id(&def(1));
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::InProject::create(root.path(), &common::run_record(5), small()).expect("create");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    let mut s = w.add_series_track(&def(1), Tick(0), None, SeriesChain::Own).expect("track");
+    let mut s = w.add_series_track(&def(1), Tick(0), None, crate::common::own_series()).expect("track");
     push(&mut s, 1, 0, &all);
     s.seal().expect("seal");
     w.project.flush().expect("flush");
@@ -277,10 +281,11 @@ fn a_chunk_cut_off_by_a_kill_goes_with_its_flags() {
     drop(s);
     w.close(CloseAs::Closed).expect("close");
 }
+}
 
+crate::common::on_both_layouts! {
 /// The summaries a reader folds of samples no stored summary covers yet carry the flags of their samples, as those the
 /// writer stored do.
-#[test]
 fn a_folded_tail_carries_the_flags_of_its_samples() {
     let id = crate::series::id(&def(1));
     let root = common::At::file();
@@ -292,7 +297,7 @@ fn a_folded_tail_carries_the_flags_of_its_samples() {
     };
     let mut w = common::W::new(store.begin_run(&common::run_record(5), options).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    w.chain = SeriesChain::Own;
+    w.chain = crate::common::own_series();
     w.add_series_track(&def(1), Tick(0), eventfull_store::default_codec(ElementDesc::of(Element::I32)))
         .expect("track");
     let all = words(20_000);
@@ -321,6 +326,7 @@ fn a_folded_tail_carries_the_flags_of_its_samples() {
     assert!(flagged > 0, "flagged nodes past the stored ones, which end at {stored_to}");
     drop((held, fresh));
     w.close(CloseAs::Closed).expect("close");
+}
 }
 
 /// The grid of the grid tests and its track.
@@ -452,13 +458,13 @@ fn a_rotten_chunk_of_a_grid_gives_no_flags() {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A compact that removes the run before it moves the run's chunks: their flags go with them, in this store and in the
 /// next open.
-#[test]
 fn a_compact_keeps_the_flags_of_the_runs_left() {
     let words = words(600);
     let id = crate::series::id(&def(1));
-    for chain in CHAINS {
+    for chain in chains() {
         let root = common::At::file();
         let store = root.store(StoreOptions::deterministic());
         let runs = [5, 6].map(|seed| {
@@ -475,12 +481,13 @@ fn a_compact_keeps_the_flags_of_the_runs_left() {
         assert_reads(open(root.path(), runs[1], ReadMode::Prefix).chain_of(id), 1, &words);
     }
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_copy_of_a_run_holds_its_flags() {
     let words = words(600);
     let id = crate::series::id(&def(1));
-    for chain in CHAINS {
+    for chain in chains() {
         let root = tempfile::tempdir().expect("scratch");
         let run = write(root.path(), chain, 1, &words, small());
         let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
@@ -490,6 +497,7 @@ fn a_copy_of_a_run_holds_its_flags() {
         let copy = RunReader::open(&there, run, ReadMode::Prefix).expect("the copy opens");
         assert_reads(copy.chain_of(id), 1, &words);
     }
+}
 }
 
 /// The columns of each chunk of the series of run `run`, in its stream file.
@@ -508,27 +516,28 @@ fn columns(root: &Path, run: RunId) -> Vec<Vec<ColumnKind>> {
         .collect()
 }
 
+crate::common::on_both_layouts! {
 /// A chunk without a flagged sample is the samples alone, as a build before this wrote it, and reads as no flags: only
 /// the chunks that hold a flag have the column.
-#[test]
 fn a_chunk_without_a_flag_has_no_flags_column() {
     let root = tempfile::tempdir().expect("scratch");
     let mut words = vec![0; 4 * CHUNK as usize];
-    let run = write(root.path(), SeriesChain::Own, 1, &words, small());
+    let run = write(root.path(), crate::common::own_series(), 1, &words, small());
     assert_eq!(columns(root.path(), run), vec![vec![ColumnKind::Samples]; 4]);
     assert_reads(open(root.path(), run, ReadMode::Prefix).chain_of(crate::series::id(&def(1))), 1, &words);
 
     let root = tempfile::tempdir().expect("scratch");
     words[2 * CHUNK as usize + 3] = 7;
-    let run = write(root.path(), SeriesChain::Own, 1, &words, small());
+    let run = write(root.path(), crate::common::own_series(), 1, &words, small());
     let mut want = vec![vec![ColumnKind::Samples]; 4];
     want[2].push(ColumnKind::Flags);
     assert_eq!(columns(root.path(), run), want, "the flags of one chunk are in no other");
 }
+}
 
+crate::common::on_both_layouts! {
 /// More runs than a chunk's column holds seal the chunk early, and every flag reads back: runs apart by samples of no
 /// flag, and runs that touch, which fill the column to its last run.
-#[test]
 fn more_runs_than_a_chunk_holds_seal_it_early() {
     let n = 2 * FLAG_RUNS_MAX as u64 + 100;
     for words in [
@@ -536,10 +545,11 @@ fn more_runs_than_a_chunk_holds_seal_it_early() {
         (0..n).map(|i| 1 + (i % 2) as u32).collect(),
     ] {
         let root = tempfile::tempdir().expect("scratch");
-        let run = write(root.path(), SeriesChain::Own, 1, &words, RunOptions::deterministic());
+        let run = write(root.path(), crate::common::own_series(), 1, &words, RunOptions::deterministic());
         assert_eq!(columns(root.path(), run), vec![vec![ColumnKind::Samples, ColumnKind::Flags]; 3]);
         assert_reads(open(root.path(), run, ReadMode::Prefix).chain_of(crate::series::id(&def(1))), 1, &words);
     }
+}
 }
 
 /// Chunk `k` of run `run`'s series written again with the bytes `column` as its flag runs, whatever they say, its CRCs
@@ -638,14 +648,14 @@ fn assert_damaged(root: &Path, run: RunId, words: &[u32], bad: &Range<u64>, what
     }
 }
 
+crate::common::on_both_layouts! {
 /// Flags in a codec this build doesn't know: the samples read, a prefix read says at which chunk the flags don't, and a
 /// salvaging one goes on past them.
-#[test]
 fn flags_in_an_unknown_codec_leave_the_samples() {
     let words = words(4 * CHUNK);
     let id = crate::series::id(&def(1));
     let root = tempfile::tempdir().expect("scratch");
-    let run = write(root.path(), SeriesChain::Own, 1, &words, small());
+    let run = write(root.path(), crate::common::own_series(), 1, &words, small());
     let at = forge_in(root.path(), run, 1, (Codec(200), &column(&[(0, 6, 1)])));
     let r = open(root.path(), run, ReadMode::Prefix);
     let want: Vec<i32> = (0..).take(words.len()).collect();
@@ -660,10 +670,11 @@ fn flags_in_an_unknown_codec_leave_the_samples() {
     ended.expect("a salvaging read");
     assert_eq!(got, runs_of(&left, 0..u64::MAX), "those of the other chunks");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A flags column that no writer writes, in a block whose CRCs are good, makes its chunk a damaged one: named by the
 /// read, never a panic, and the other chunks read. A good column forged the same way reads.
-#[test]
 fn a_hostile_flags_column_is_a_damaged_chunk() {
     let words = words(4 * CHUNK);
     let good = [(0, 6, 1), (56, 8, 0x8000_0001)];
@@ -680,7 +691,7 @@ fn a_hostile_flags_column_is_a_damaged_chunk() {
     ];
     let written = |column: &[u8]| {
         let root = tempfile::tempdir().expect("scratch");
-        let run = write(root.path(), SeriesChain::Own, 1, &words, small());
+        let run = write(root.path(), crate::common::own_series(), 1, &words, small());
         let at = forge(root.path(), run, 1, column);
         assert_eq!(at, CHUNK..2 * CHUNK);
         (root, run, at)
@@ -692,26 +703,28 @@ fn a_hostile_flags_column_is_a_damaged_chunk() {
         assert_damaged(root.path(), run, &words, &at, what);
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// A column of one run more than a chunk may hold is refused by its length, its runs not taken.
-#[test]
 fn a_flags_column_of_too_many_runs_is_a_damaged_chunk() {
     let words: Vec<u32> = (0..FLAG_RUNS_MAX as u32 + 100).map(|i| 1 + i % 2).collect();
     let root = tempfile::tempdir().expect("scratch");
-    let run = write(root.path(), SeriesChain::Own, 1, &words, RunOptions::deterministic());
+    let run = write(root.path(), crate::common::own_series(), 1, &words, RunOptions::deterministic());
     let runs: Vec<(u32, u32, u32)> = (0..=FLAG_RUNS_MAX as u32).map(|i| (i, 1, 1 + i % 2)).collect();
     let at = forge(root.path(), run, 0, &column(&runs));
     assert_eq!(at, 0..FLAG_RUNS_MAX as u64);
     assert_damaged(root.path(), run, &words, &at, "too many runs");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A chunk whose bytes rotted gives no flags, which its bad bytes may have changed.
-#[test]
 fn a_rotten_chunk_gives_no_flags() {
     let words = words(4 * CHUNK);
     let id = crate::series::id(&def(1));
     let root = tempfile::tempdir().expect("scratch");
-    let run = write(root.path(), SeriesChain::Own, 1, &words, small());
+    let run = write(root.path(), crate::common::own_series(), 1, &words, small());
     let c = open(root.path(), run, ReadMode::Prefix).chain_of(id).chunks(id).expect("chunks")[1];
     let path = common::stream_path(root.path(), run, id);
     let mut bytes = std::fs::read(&path).expect("the stream file");
@@ -719,6 +732,7 @@ fn a_rotten_chunk_gives_no_flags() {
     bytes[(c.offset + u64::from(c.len)) as usize - 8] ^= 0x20;
     std::fs::write(&path, bytes).expect("write");
     assert_damaged(root.path(), run, &words, &(CHUNK..2 * CHUNK), "a rotten chunk");
+}
 }
 
 #[test]

@@ -32,6 +32,14 @@ fn assert_whole(path: &Path) {
     assert_eq!(found.verdict(), Verdict::Whole, "{found:?}");
 }
 
+/// Spill `store` to `path`. A track copied in from pieces of its own has its last summaries with the next cut.
+fn spilled(store: &Store, path: &Path) {
+    store.spill(path).expect("spill");
+    if crate::common::in_folders() {
+        store.cut().expect("cut");
+    }
+}
+
 /// What the runs of a store read as.
 struct Whole(BTreeMap<RunId, Reads>);
 
@@ -48,15 +56,15 @@ impl Whole {
     }
 }
 
+crate::common::on_both_layouts! {
 /// The run named goes and is refused from then on; every other reads the same, and the store has its file still.
-#[test]
 fn only_the_run_named_goes_from_a_spilled_store() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let store = kept(1 << 30);
     let [a, b, c] = [1, 2, 3].map(|seed| write(&store, seed));
     store.cut().expect("cut");
-    store.spill(&path).expect("spill");
+    spilled(&store, &path);
     let whole = Whole::of(&store, &[b, c]);
     for run in [a, b] {
         store.delete_run(run).expect("hidden");
@@ -71,16 +79,17 @@ fn only_the_run_named_goes_from_a_spilled_store() {
     let refused = store.restore_run(a);
     assert!(matches!(refused, Err(StoreError::Project(Refusal::Removed { run })) if run == a), "{refused:?}");
 }
+}
 
+crate::common::on_both_layouts! {
 /// After a compact the store writes, spills on, compacts again and closes, and its file opens with everything.
-#[test]
 fn a_spilled_store_goes_on_after_a_compact() {
     let root = tempfile::tempdir().expect("scratch");
     let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
     let store = kept(1 << 30);
     let [a, b, c, d] = [1, 2, 3, 4].map(|seed| write(&store, seed));
     store.cut().expect("cut");
-    store.spill(&first).expect("spill");
+    spilled(&store, &first);
     let whole = Whole::of(&store, &[b, c, d]);
     store.delete_run(b).expect("hidden");
     store.compact_runs(&[a]).expect("compacted");
@@ -116,6 +125,7 @@ fn a_spilled_store_goes_on_after_a_compact() {
     whole.assert_read(&store, &[d]);
     assert_eq!((starts_of(&store, live), notes(&store, last)), (expected, of_last));
 }
+}
 
 /// A copy of several pieces: each is found by its place in the new file, and the last one is written on.
 #[test]
@@ -141,8 +151,8 @@ fn a_copy_of_many_pieces_reads_and_is_written_on() {
     assert_eq!([c, d].map(|r| notes(&store, r)), [whole[1].clone(), of_d]);
 }
 
+crate::common::on_both_layouts! {
 /// A reader opened before the compact reads the file it opened, what it never read before too; a run it holds is refused.
-#[test]
 fn a_reader_held_over_a_compact_reads_the_old_file() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -151,7 +161,7 @@ fn a_reader_held_over_a_compact_reads_the_old_file() {
     // the reads before the compact need a series' last summary block, which a cut places
     store.cut().expect("cut");
     let whole = [reads(&store, b), reads(&store, c)];
-    store.spill(&path).expect("spill");
+    spilled(&store, &path);
     let (of_b, mut of_c) = (store.read_run(b).expect("reader"), store.read_run(c).expect("reader"));
     let held = store.compact_runs(&[b]);
     assert!(matches!(held, Err(StoreError::Runs(RunRefused::Held { run })) if run == b), "{held:?}");
@@ -173,10 +183,11 @@ fn a_reader_held_over_a_compact_reads_the_old_file() {
     assert_eq!(reads_of(&of_c), whole[1], "and once the store closed");
     assert_whole(&path);
 }
+}
 
+crate::common::on_both_layouts! {
 /// A store with no file is refused by name, whatever is asked; one that spilled refuses a run by the names a store of a file
 /// gives, its file unchanged.
-#[test]
 fn a_store_in_memory_is_refused_and_a_spilled_one_refuses_by_name() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -210,10 +221,11 @@ fn a_store_in_memory_is_refused_and_a_spilled_one_refuses_by_name() {
     assert_eq!(store.compact_runs(&[]).expect("nothing asked").runs, []);
     assert_eq!(std::fs::read(&path).expect("the file"), before, "not a byte changed");
 }
+}
 
+crate::common::on_both_layouts! {
 /// What was written last lies in the writer, not yet in the file, when the compact begins: it is in the copy. So is what the
 /// spill had in memory alone.
-#[test]
 fn what_is_not_in_the_file_yet_is_in_the_copy() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -236,9 +248,10 @@ fn what_is_not_in_the_file_yet_is_in_the_copy() {
     assert_eq!(store.project().state(), state);
     assert_eq!((notes(&store, b), starts_of(&store, short)), (whole, crate::spill::expected(3)));
 }
+}
 
+crate::common::on_both_layouts! {
 /// An unsaved run is in memory of its own: a compact neither writes nor loses anything of it, written or closed.
-#[test]
 fn an_unsaved_run_stays_as_it_is() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -255,6 +268,7 @@ fn an_unsaved_run_stays_as_it_is() {
     store.compact_runs(&[a]).expect("compacted");
     assert!(store.is_unsaved(run));
     assert_eq!(crate::unsaved::shown(&store).0, starts);
+}
 }
 
 /// A store that dropped its oldest pieces before it spilled has no first entries: it is compacted, and told why its state can't
@@ -297,8 +311,8 @@ fn a_store_that_dropped_pieces_is_told_unsure_or_refused() {
     }
 }
 
+crate::common::on_both_layouts! {
 /// An undo and a redo after a compact step over what needs the removed run, and the older step is made.
-#[test]
 fn an_older_step_is_undone_after_a_compact() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
@@ -326,17 +340,18 @@ fn an_older_step_is_undone_after_a_compact() {
     opened.redo().expect("redo");
     assert!(hidden(&opened, b));
 }
+}
 
+crate::common::on_both_layouts! {
 /// Every place a kill can come at: the part file cut at each block, and the copy renamed. The file opens as the project before
 /// the compact, or after it.
-#[test]
 fn a_compact_of_a_spilled_store_killed_at_any_step_is_before_or_done() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let store = kept(1 << 30);
     let [a, b, c] = [1, 2, 3].map(|seed| write(&store, seed));
     store.cut().expect("cut");
-    store.spill(&path).expect("spill");
+    spilled(&store, &path);
     store.delete_run(b).expect("hidden, not named");
     let whole = [a, b, c].map(|r| reads(&store, r));
     store.project().flush().expect("flush");
@@ -372,6 +387,7 @@ fn a_compact_of_a_spilled_store_killed_at_any_step_is_before_or_done() {
         assert_state(scratch.path(), true, what);
     }
 }
+}
 
 const ROLE: &str = "EVENTFULL_TEST_COMPACT_SPILLED";
 
@@ -395,8 +411,8 @@ fn killed_child() {
     std::io::stdin().lock().read_line(&mut String::new()).expect("stdin");
 }
 
+crate::common::on_both_layouts! {
 /// A process killed while it compacts its spilled store, or once it wrote on after: the file opens as one of the two.
-#[test]
 fn a_killed_process_leaves_the_spilled_file_before_or_done() {
     use std::io::Write as _;
     let whole = {
@@ -439,9 +455,10 @@ fn a_killed_process_leaves_the_spilled_file_before_or_done() {
         assert_whole(&path);
     }
 }
+}
 
+crate::common::on_both_layouts! {
 /// Spills and compacts asked at once take turns: whichever comes first, nothing is lost.
-#[test]
 fn spills_and_compacts_at_once_take_turns() {
     let root = tempfile::tempdir().expect("scratch");
     let store = kept(1 << 30);
@@ -469,15 +486,16 @@ fn spills_and_compacts_at_once_take_turns() {
     assert_whole(&path);
     assert_eq!(reads(&open(&path), stay), whole);
 }
+}
 
+crate::common::on_both_layouts! {
 /// [Store::compact] of every hidden run does the same in a spilled store.
-#[test]
 fn every_hidden_run_goes_from_a_spilled_store() {
     let root = tempfile::tempdir().expect("scratch");
     let path = project_path(root.path());
     let store = kept(1 << 30);
     let [a, b, c] = [1, 2, 3].map(|seed| write(&store, seed));
-    store.spill(&path).expect("spill");
+    spilled(&store, &path);
     let whole = reads(&store, c);
     for run in [a, b] {
         store.delete_run(run).expect("hidden");
@@ -489,4 +507,5 @@ fn every_hidden_run_goes_from_a_spilled_store() {
     assert_eq!(reads(&store, c), whole);
     store.close().expect("close");
     assert_whole(&path);
+}
 }

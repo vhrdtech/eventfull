@@ -472,10 +472,10 @@ fn followed_track(store: &Store, run: RunId, track: eventfull_core::TrackId) -> 
     read.items
 }
 
+crate::common::on_both_layouts! {
 /// A store opened to read at any length of the stream file of a run still written starts that file's walk after its
 /// newest checkpoint, an older piece's while the newest has none, taking what lies before from the file's index across
 /// its pieces, and shows what a store that walked the file from its start shows.
-#[test]
 fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_shows() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = eventfull_store::RunOptions::deterministic();
@@ -488,7 +488,7 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
     let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
     let mut w = common::W::new(store.begin_run(&common::run_record(40), o).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
-    let own = eventfull_store::EventsOptions { window: None, chain: eventfull_store::EventsChain::Own };
+    let own = eventfull_store::EventsOptions { window: None, chain: crate::common::own_events() };
     let mut p = w.add_events_track_with(&crate::prune::packets(), own).expect("packets");
     for i in 0..800i64 {
         p.push(Tick(i * 1_000), Tick(i * 1_000 + 700), 0, &[(i % 251) as u8; 40]).expect("push");
@@ -496,34 +496,45 @@ fn a_stream_file_opened_after_checkpoints_shows_what_one_walking_from_the_start_
     p.seal().expect("seal");
     let run = w.id();
     let track = p.id();
-    let stream = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project), run, track);
-    assert!(std::fs::metadata(&stream).expect("the stream file").len() > 32 << 10, "several pieces");
+    let streams = common::stream_paths(root.path(), run, track);
+    let len: u64 = streams.iter().map(|s| std::fs::metadata(s).expect("the stream file").len()).sum();
+    assert!(len > 32 << 10, "several pieces");
 
     let copy = tempfile::tempdir().expect("scratch");
     let to = common::project_path(copy.path());
     std::fs::copy(&project, &to).expect("copy the project file");
-    let to_stream = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&to), run, track);
-    std::fs::create_dir_all(to_stream.parent().expect("a folder")).expect("the files folder");
+    let (files, to_files) = (eventfull_store::layout::files_dir(&project), eventfull_store::layout::files_dir(&to));
+    std::fs::create_dir_all(common::stream_place(copy.path(), run, track).parent().expect("a folder")).expect("the files folder");
     let walked = Store::open_read(&to, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
     walked.refresh().expect("refresh");
     let mut seeded_at = Vec::new();
-    grow(&stream, &to_stream, 1024, |at| {
+    let mut look = |at| {
         let seeded = Store::open_read(&to, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
         walked.refresh().expect("refresh");
-        match seeded.stream_follow_start(run, track) {
-            Some(start) => seeded_at.push(start),
-            None => assert!(seeded_at.is_empty(), "byte {at}: a piece just cut starts after an older piece's checkpoint"),
+        if let Some(start) = seeded.stream_follow_start(run, track) {
+            seeded_at.push(start);
+        } else {
+            // one closed piece in a folder is walked, with nothing before it
+            let is_one_piece = common::in_folders() && common::stream_paths(copy.path(), run, track).len() == 1;
+            assert!(seeded_at.is_empty() || is_one_piece, "byte {at}: a piece just cut starts behind the older ones");
         }
         assert_eq!(walked.stream_follow_start(run, track), None, "byte {at}: the file was empty when first followed");
         assert_eq!(followed_track(&seeded, run, track), followed_track(&walked, run, track), "byte {at}");
         assert_eq!(seeded.follow_damage(), walked.follow_damage(), "byte {at}");
         assert_eq!(seeded.follow_passed(), walked.follow_passed(), "byte {at}");
-    });
+    };
+    for stream in &streams {
+        let to = to_files.join(stream.strip_prefix(&files).expect("in the folder"));
+        std::fs::create_dir_all(to.parent().expect("a folder")).expect("its folder");
+        grow(stream, &to, 1024, &mut look);
+    }
     assert_eq!(followed_track(&walked, run, track).len(), 800, "every item followed");
-    assert!(seeded_at.iter().any(|at| *at > 200 << 10), "opens start in the last pieces: {seeded_at:?}");
+    let in_last = |at: &u64| common::in_folders() || *at > 200 << 10;
+    assert!(seeded_at.iter().any(in_last), "opens start in the last pieces: {seeded_at:?}");
     assert!(seeded_at.len() > 150, "most opens start after a checkpoint: {}", seeded_at.len());
     drop(p);
     drop(w);
+}
 }
 
 /// Bytes the process holds now; nextest runs each test alone in its process, so they are the test's.

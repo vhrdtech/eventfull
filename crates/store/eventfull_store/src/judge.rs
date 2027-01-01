@@ -12,8 +12,11 @@ use exact_units::{Bytes, Rounding};
 
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::keep_hole::KeepHole;
-use crate::project::judges::JudgeMark;
+use crate::project::judges::{JudgeMark, NoJudge};
 use crate::store::{Inner, Store};
+
+/// Tracks one judge may write ([Judge::makes]).
+pub const JUDGE_OUTPUTS_MAX: usize = 64;
 
 /// A reader that says what to keep of one track, or that it is past a tick ([Store::add_judge]).
 ///
@@ -31,6 +34,8 @@ pub struct Judge {
     /// The clock its ticks count, and the track's; none where they are the track's own
     clocks: Option<(ClockKey, ClockKey)>,
     mark: Option<Tick>,
+    /// The tracks it writes
+    makes: Vec<(RunId, TrackId)>,
 }
 
 /// A stretch of one track to keep ([Store::keep]).
@@ -71,8 +76,19 @@ pub struct KeepNow {
     pub judges: Vec<JudgeMark>,
     /// What went so far before every judge had passed it.
     pub unjudged: Bytes<u64>,
+    /// Files of pieces let go of that could not be deleted; they are tried again.
+    pub undeleted: Option<Undeleted>,
     /// The run takes no more data: a judge was behind by all that the rule allows, and the rule says to stop then.
     pub is_stopped: bool,
+}
+
+/// Files of pieces that a keep rule let go of and that are there still: another program may hold one open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undeleted {
+    /// Their numbers in the track's folder, oldest first: the first is the one whose delete failed.
+    pub pieces: Vec<u64>,
+    /// Why, for people.
+    pub why: String,
 }
 
 /// What a person is to be told of judges behind, each once until they caught up ([Store::take_judge_notices]).
@@ -111,6 +127,31 @@ impl Judge {
         self.mark
     }
 
+    /// It writes track `track` of run `run`, of this project, from what it reads: in a project file its marks count from now on once
+    /// what was handed to that track before them is in files. So a stop never loses an output whose input went already. Call it
+    /// before the first mark, for each track it writes.
+    ///
+    /// What a judge makes elsewhere it brings to the disk itself before it moves its mark.
+    ///
+    /// # Errors
+    ///
+    /// [RunRefused::NoTrack] for a track that this process does not write, or that is a grid;
+    /// [NoJudge::TooManyOutputs] past [JUDGE_OUTPUTS_MAX].
+    pub fn makes(&mut self, (run, track): (RunId, TrackId)) -> Result<(), StoreError> {
+        let Some(inner) = self.store.upgrade() else {
+            return Err(StoreError::Refused(Refused::ProjectClosed));
+        };
+        inner.project.inner().check_makes((run, track))?;
+        if !self.makes.contains(&(run, track)) {
+            if self.makes.len() >= JUDGE_OUTPUTS_MAX {
+                let why = NoJudge::TooManyOutputs { max: JUDGE_OUTPUTS_MAX };
+                return Err(StoreError::Refused(Refused::NoJudge { track: self.at.1, why }));
+            }
+            self.makes.push((run, track));
+        }
+        Ok(())
+    }
+
     /// Nothing before `tick` will be named by it any more. A tick before its mark changes nothing.
     ///
     /// On another clock than the track's the tick is brought to the track's by the maps as they are now, rounded down by their
@@ -130,7 +171,7 @@ impl Judge {
                 Tick(to.mapped.at.tick.0.saturating_sub_unsigned(to.mapped.error))
             }
         };
-        let passed = inner.project.inner().judge_passed(self.at, self.handle, tick);
+        let passed = inner.project.inner().judge_passed(self.at, (self.handle, &self.makes), tick);
         self.mark = passed.or(self.mark.max(Some(tick)));
         Ok(())
     }
@@ -145,10 +186,11 @@ impl Judge {
         inner.keep(None, self.at, ask)
     }
 
-    /// It is done and names nothing more: it holds no data from now on.
+    /// It is done and names nothing more: it holds no data from now on, in a project file once what it [makes](Self::makes) is in
+    /// files.
     pub fn finished(self) {
         if let Some(inner) = self.store.upgrade() {
-            inner.project.inner().judge_finished(self.at, self.handle);
+            inner.project.inner().judge_finished(self.at, (self.handle, &self.makes));
         }
         // the drop that follows finds no judge of its handle
     }
@@ -166,8 +208,10 @@ impl Store {
     /// A judge `name` of track `track` of run `run`, its ticks on the track's own clock: what its keep rule would let go of waits
     /// until the judge passed it, late items too.
     ///
-    /// One of a name whose handle was dropped without [Judge::finished] takes its place and its [mark](Judge::mark). On a track
-    /// whose rule lets nothing go, as that of a project file, it holds nothing and no name is taken.
+    /// One of a name whose handle was dropped without [Judge::finished] takes its place and its [mark](Judge::mark). In a project
+    /// file judges and marks are kept over a restart: each counts as hung until one of its name begins again
+    /// ([Self::let_judge_go] for one that never does). On a track that lets nothing go (not added with a chain of pieces, or of a
+    /// run not written now) it holds nothing and no name is taken.
     ///
     /// # Errors
     ///
@@ -183,6 +227,20 @@ impl Store {
     /// Those of [Self::add_judge], and [StoreError::NoRoute] where no clock map joins `clock` to the track's.
     pub fn add_judge_on(&self, (run, track): (RunId, TrackId), name: &str, clock: ClockKey) -> Result<Judge, StoreError> {
         self.judge((run, track), name, Some(clock))
+    }
+
+    /// The judge `name` of track `track` of run `run` holds nothing any more, over a restart too: one whose handle went without a
+    /// word, or that was at work before the project was opened and does not come back. Whether there was one. The data that waited
+    /// for it goes by the rule, as of a judge that [finished](Judge::finished).
+    ///
+    /// # Errors
+    ///
+    /// [NoJudge::NameTaken] for one at work, which says itself that it finished.
+    pub fn let_judge_go(&self, (run, track): (RunId, TrackId), name: &str) -> Result<bool, StoreError> {
+        if let Some(store) = self.inner.unsaved_store(run) {
+            return store.let_judge_go((run, track), name);
+        }
+        self.inner.project.inner().let_judge_go((run, track), name)
     }
 
     fn judge(&self, at: (RunId, TrackId), name: &str, clock: Option<ClockKey>) -> Result<Judge, StoreError> {
@@ -210,6 +268,7 @@ impl Store {
             handle,
             clocks,
             mark,
+            makes: Vec::new(),
         })
     }
 

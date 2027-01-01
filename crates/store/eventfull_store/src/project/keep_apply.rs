@@ -1,24 +1,23 @@
-//! Keep rules applied to a memory project's tracks in chains of their own (CORE-277): which calls are refused, how a change of
+//! Keep rules applied to a project's tracks in chains of their own (CORE-277): which calls are refused, how a change of
 //! a rule reaches the track's writer, and the entry before pieces go.
 //!
-//! The model holds the rules; the project's pieces ([super::memory::Ring]) hold a copy beside each such chain, taken with each
+//! The model holds the rules; the chains ([super::own_files::OwnGuard]) hold a copy beside each such chain, taken with each
 //! entry that may change one. The model's lock is taken first, then that of the pieces, never the other way.
 //!
 //! Late items are in a backfill run, a run of its own: its writer sets the rule in force on the track's own run there too, by
 //! the store's own actor, so that no person's undo steps on it.
 
-use std::collections::BTreeMap;
-
 use eventfull_core::{
-    CallOwned, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepRefusal, KeepRuleFrom,
-    KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule,
-    TrackId, UnjudgedOwned, UserRefusal,
+    CallOwned, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, JudgeMarksOwned, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk,
+    KeepRefusal, KeepRuleFrom, KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, ProjectModel, Refusal,
+    RuleSince, RunId, SetKeepRule, TrackId, UnjudgedOwned, UserRefusal,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
 use super::keep_window::Why;
-use super::own_chains::{Items, OwnKey};
+use super::own_chains::{Items, OwnChain, OwnKey};
+use super::own_files::OwnGuard;
 use super::{ProjectInner, Written};
 use crate::error::{Refused, StoreError};
 use crate::judge::{JudgeNotice, JudgeNoticeWhat, KeepNow};
@@ -53,7 +52,7 @@ pub enum KeptBy {
     Judge,
     /// No rule covers it: it was recorded before the track's rule, or while the rule was off.
     NoRule,
-    /// The project lies in a file, from which no rule takes anything yet.
+    /// The track lies in a file whose data can't go alone: a stream file, the project file, or a closed run.
     File,
 }
 
@@ -66,6 +65,10 @@ pub struct KeepRuleSet {
     /// recorded from now on goes as the rule says; [KeptBy::File] where the rule takes no effect yet. None for a rule that
     /// covers the whole track. Say it to the person who set the rule.
     pub kept_by: Option<KeptBy>,
+    /// The disk holds the whole window, where the rule asks for what is kept alone
+    /// ([KeepOnDisk::KeptWhileRecording](eventfull_core::KeepOnDisk::KeptWhileRecording)): a project in a file writes its tracks
+    /// whole.
+    pub writes_window: bool,
 }
 
 /// Pieces that go by one rule for one reason, marked so that nothing else takes them.
@@ -84,11 +87,15 @@ pub(super) struct Going {
 const NOT_KEPT_NAMES_MAX: usize = 4;
 
 impl ProjectInner {
-    /// Refuse what a caller's `call` asks of keep rules that a memory project cannot do: a rule for a track without a chain of
-    /// its own, and a call that only the track's writer makes. A project that lies in a file keeps a rule and applies none yet.
+    /// Refuse what a caller's `call` asks of keep rules that the project cannot do: in memory a rule for a track without a chain of
+    /// its own, in a file one that wants nothing on the disk, and a call that only the track's writer makes. A track in a stream
+    /// file or the project file keeps a rule and applies none.
     pub(super) fn check_keep_call(&self, w: &Written, call: &CallOwned) -> Result<(), StoreError> {
-        let own = |run: RunId, track: TrackId| self.ring().is_some_and(|r| r.own().get((run, track.0)).is_some());
+        let own = |run: RunId, track: TrackId| self.own_chains().get((run, track.0)).is_some();
         match call {
+            CallOwned::SetKeepRule(s) if s.rule.is_some_and(|r| r.disk == KeepOnDisk::Nothing) && !self.lies_in_memory() => {
+                Err(StoreError::Refused(Refused::NoKeepRule { track: s.track, why: NoKeepRule::NothingOnDisk }))
+            }
             // a rule turned off is always taken; one of a run or track that is not there is the model's to refuse
             CallOwned::SetKeepRule(s) if s.rule.is_some() && self.lies_in_memory() && !own(s.run, s.track) => {
                 let known = w.model.state.runs.get(&s.run).is_some_and(|r| r.tracks.contains(&s.track));
@@ -100,7 +107,9 @@ impl ProjectInner {
                     Ok(())
                 }
             }
-            CallOwned::KeepRuleFrom(KeepRuleFrom { run, track, .. }) | CallOwned::Dropped(DroppedOwned { run, track, .. })
+            CallOwned::KeepRuleFrom(KeepRuleFrom { run, track, .. })
+            | CallOwned::Dropped(DroppedOwned { run, track, .. })
+            | CallOwned::JudgeMarks(JudgeMarksOwned { run, track, .. })
                 if own(*run, *track) =>
             {
                 Err(StoreError::Refused(Refused::OwnApi { what: "the writer of a track with a keep rule" }))
@@ -126,7 +135,7 @@ impl ProjectInner {
         if keep.kept.len() < KEPT_STRETCHES_MAX || kept.spans.len() > KEPT_SPANS_MAX {
             return Ok(kept);
         }
-        let late = self.ring().map_or_else(BTreeMap::new, |r| r.own().late_starts(kept.run));
+        let late = self.own_chains().late_starts(kept.run);
         let holds_late = |k: &KeptNowOwned| {
             let starts =
                 |s: &KeptSpan| late.get(&s.track).into_iter().flatten().any(|(a, b)| *a < s.span.end().0 && *b >= s.span.start().0);
@@ -157,20 +166,26 @@ impl ProjectInner {
             CallOwned::SetKeepRule(_) | CallOwned::KeepRuleFrom(_) | CallOwned::HoldKept(_) | CallOwned::Undo(_) | CallOwned::Redo(_)
         );
         let kept = if let CallOwned::KeptStretch(k) = call { Some(k) } else { None };
-        if (changes || kept.is_some())
-            && let Some(mut ring) = self.ring()
-            && !kept.is_some_and(|k| ring.own_mut().keep(k))
-        {
-            ring.own_mut().take_rules(model, None);
+        if changes || kept.is_some() {
+            let mut own = self.own_chains();
+            if !kept.is_some_and(|k| own.keep(k)) {
+                own.take_rules(model, None);
+            }
         }
     }
 
     /// Give the chain of the track `key`, just made or taken up again, the rules it has.
     pub(crate) fn take_rules(&self, key: OwnKey) {
         let w = self.lock();
-        if let Some(mut ring) = self.ring() {
-            ring.own_mut().take_rules(&w.model, Some(key));
-        }
+        self.own_chains().take_rules(&w.model, Some(key));
+    }
+
+    /// [Self::take_rules] for a chain in files taken up again ([OwnChains::take_rules_again]).
+    ///
+    /// [OwnChains::take_rules_again]: super::own_chains::OwnChains::take_rules_again
+    pub(super) fn take_rules_again(&self, key: OwnKey) {
+        let w = self.lock();
+        self.own_chains().take_rules_again(&w.model, key);
     }
 
     /// The rule in force of the track `key` covers its items from `next` on, which start a piece: say so, for a track of late
@@ -182,11 +197,11 @@ impl ProjectInner {
         let (run, track) = (key.0, TrackId(key.1));
         let mux = self.mux()?;
         let mut w = self.lock();
-        let changes = || self.ring().and_then(|r| r.own().get(key).map(|c| c.told().changes())).unwrap_or(0);
+        let changes = || self.own_chains().get(key).map_or(0, |c| c.told().changes());
         if changes() != seen {
             return Ok(seen);
         }
-        let late_of = self.ring().and_then(|r| r.own().get(key).and_then(|c| c.late_of));
+        let late_of = self.own_chains().get(key).and_then(|c| c.late_of);
         let in_force = |model: &ProjectModel, run: RunId| model.state.runs.get(&run).and_then(|r| r.keep.rule(track).copied());
         if let Some(of) = late_of {
             let rule = in_force(&w.model, of).map(|r| r.rule);
@@ -204,9 +219,7 @@ impl ProjectInner {
     /// The writer of the track `key` wrote into piece `seq` of its own chain, a chunk of `items` when given: the project's bound
     /// is kept, then the track's rules.
     pub(crate) fn own_wrote(&self, key: OwnKey, seq: u64, items: Option<Items>) -> Result<(), StoreError> {
-        if let Some(mut ring) = self.ring() {
-            ring.own_wrote(key, seq, items)?;
-        }
+        self.own_chains().wrote(key, seq, items)?;
         self.drop_due(key)?;
         self.write_evicted()?;
         self.shared_bound().map_or(Ok(()), |bound| bound.enforce())
@@ -223,19 +236,25 @@ impl ProjectInner {
     /// freed. Whether one went, so that another may be due.
     fn drop_batch(&self, key: OwnKey) -> Result<bool, StoreError> {
         let now = self.options.wall_now();
+        self.settle_marks(key);
         // asked at each chunk, so without the model's lock first
-        if self.ring().is_none_or(|mut r| !r.own_mut().has_batch(key, now)) {
+        if !self.own_chains().has_batch(key, now) {
             return Ok(false);
         }
         let mux = self.mux()?;
+        let in_files = self.own_chains().in_files();
+        if in_files {
+            self.sync_made(&mux, key)?;
+        }
         let mut w = self.lock();
-        let going = self.ring().map_or_else(Vec::new, |mut r| r.own_mut().mark(key, now));
+        let going = self.own_chains().mark(key, now);
         if going.is_empty() {
             return Ok(false);
         }
         let (run, track) = (key.0, TrackId(key.1));
         let mut told = Vec::new();
-        let mut written = Ok(());
+        // a restart must find the marks that let the pieces go
+        let mut written = self.put_marks(&mux, &mut w, key).map(drop);
         for g in going {
             let why = match g.why {
                 Why::PastWindow => DropWhyOwned::PastWindow(g.rule.rule.window),
@@ -249,40 +268,42 @@ impl ProjectInner {
                 .map(drop);
             if written.is_ok() {
                 told.extend(g.seqs);
-                if g.why == Why::Unjudged
-                    && let Some(mut ring) = self.ring()
-                {
-                    ring.own_mut().say(key, g.behind.clone(), JudgeNoticeWhat::Unjudged);
+                if g.why == Why::Unjudged {
+                    self.own_chains().say(key, g.behind.clone(), JudgeNoticeWhat::Unjudged);
                 }
                 if g.why == Why::KeptFull {
                     written = self.tell_not_kept(&mux, &mut w, key, &g.spans);
                 }
-            } else if let Some(mut ring) = self.ring() {
+            } else {
                 // no entry names them: they stay
-                ring.own_mut().unmark(key, &g.seqs);
+                self.own_chains().unmark(key, &g.seqs);
             }
         }
-        let Some(mut ring) = self.ring() else { return Ok(false) };
-        ring.own_mut().let_go(key, &told)?;
-        ring.went()?;
+        drop(w);
+        if in_files {
+            // a file goes only once the entry that names it is on the disk
+            mux.sync().map_err(StoreError::Mux)?;
+        }
+        let mut own = self.own_chains();
+        own.let_go(key, &told)?;
+        own.went()?;
         written.map(|()| true)
     }
 
     /// Count the kept stretches that lose a part of the track `key` as `spans` go, what is kept being full: each once.
     fn tell_not_kept(&self, mux: &TapeMux<RunTapes>, w: &mut Written, key: OwnKey, spans: &[DroppedSpan]) -> Result<(), StoreError> {
         let (run, track) = (key.0, TrackId(key.1));
-        let Some((late_of, runs)) = self.ring().and_then(|r| {
-            let late_of = r.own().get(key)?.late_of;
-            Some((late_of, [Some(run), late_of]))
-        }) else {
+        let Some(late_of) = self.own_chains().get(key).map(|c| c.late_of) else {
             return Ok(());
         };
+        let runs = [Some(run), late_of];
         let mut counts: Vec<(NamedByOwned, u64, TickSpan)> = Vec::new();
         let mut told = Vec::new();
-        if let Some(ring) = self.ring() {
+        {
+            let own = self.own_chains();
             let keeps = runs.iter().flatten().filter_map(|run| w.model.state.runs.get(run)).map(|r| &r.keep);
             let held = keeps.flat_map(|k| k.held_by(track));
-            for (at, span, by) in ring.own().not_told(key, spans, held) {
+            for (at, span, by) in own.not_told(key, spans, held) {
                 let is_again = told.contains(&at);
                 told.push(at);
                 let room = counts.len() < NOT_KEPT_NAMES_MAX;
@@ -303,100 +324,123 @@ impl ProjectInner {
             let not = NotKeptOwned { run, track, by, why: NotKeptWhy::BudgetFull, count, span };
             self.call_unchecked(mux, w, self.options.actor, CallOwned::NotKept(not))?;
         }
-        if let Some(mut ring) = self.ring() {
-            let state = &w.model.state;
-            let is_there = |at: &FactRef| {
-                let of = |run: RunId| state.runs.get(&run).is_some_and(|r| r.keep.kept.contains_key(at));
-                of(run) || late_of.is_some_and(of)
-            };
-            ring.own_mut().told_not_kept(key, told, is_there);
-        }
+        let state = &w.model.state;
+        let is_there = |at: &FactRef| {
+            let of = |run: RunId| state.runs.get(&run).is_some_and(|r| r.keep.kept.contains_key(at));
+            of(run) || late_of.is_some_and(of)
+        };
+        self.own_chains().told_not_kept(key, told, is_there);
         Ok(())
     }
 
     /// [Self::drop_due] of each track of run `run`: what waited for its batch long enough goes.
     pub(crate) fn drop_due_of(&self, run: RunId) -> Result<(), StoreError> {
-        let tracks: Vec<TrackId> = self.ring().map_or_else(Vec::new, |r| r.own().of_run(run).map(|(t, _)| t).collect());
+        let tracks: Vec<TrackId> = self.own_chains().of_run(run).map(|(t, _)| t).collect();
         tracks.into_iter().try_for_each(|t| self.drop_due((run, t.0)))
     }
 
     /// Whether the project is one kept in memory that did not move to a file.
-    fn lies_in_memory(&self) -> bool {
+    pub(crate) fn lies_in_memory(&self) -> bool {
         self.ring().is_some_and(|r| r.tapes.file().is_none())
     }
 
     /// What track `track` of run `run` holds whatever a rule set now says ([KeepRuleSet::kept_by]).
     pub(crate) fn kept_from_rules(&self, run: RunId, track: TrackId) -> Option<KeptBy> {
-        if !self.lies_in_memory() {
+        let own = self.own_chains();
+        let takes_rules = match &own {
+            OwnGuard::Ring(ring) => ring.tapes.file().is_none(),
+            OwnGuard::Files(_) => own.get((run, track.0)).is_some_and(OwnChain::is_written),
+        };
+        if !takes_rules {
             return Some(KeptBy::File);
         }
-        self.ring().and_then(|r| r.own().has_items_without_rule((run, track.0)).then_some(KeptBy::NoRule))
+        own.has_items_without_rule((run, track.0)).then_some(KeptBy::NoRule)
     }
 
     /// A judge `name` of track `track` of run `run` begins: the number of its handle, and its mark. On a track in no chain of its
-    /// own, which lets nothing go, handle 0, which speaks for none.
+    /// own, or whose run nothing writes now, which lets nothing go, handle 0, which speaks for none.
     pub(crate) fn add_judge(&self, (run, track): (RunId, TrackId), name: &str) -> Result<(u64, Option<Tick>), StoreError> {
-        let joined = self.ring().and_then(|mut r| r.own_mut().add_judge((run, track.0), name));
+        let key = (run, track.0);
+        let joined = self.own_chains().add_judge(key, name);
         let refused = |why| StoreError::Refused(Refused::NoJudge { track, why });
-        joined.transpose().map_err(refused).map(|j| j.unwrap_or((0, None)))
+        let Some(joined) = joined.transpose().map_err(refused)? else {
+            return Ok((0, None));
+        };
+        // a restart must know that data waits for it
+        if let Err(e) = self.save_marks(key) {
+            self.judge_lost((run, track), joined.0);
+            return Err(e);
+        }
+        Ok(joined)
     }
 
-    /// The judge of `handle` names nothing before `tick` any more: its mark now, None for one that speaks for none.
-    pub(crate) fn judge_passed(&self, (run, track): (RunId, TrackId), handle: u64, tick: Tick) -> Option<Tick> {
-        self.ring()?.own_mut().change_judges((run, track.0), |j| j.pass(handle, tick))?
+    /// The judge of `handle`, which makes the tracks `makes`, names nothing before `tick` any more: its mark now, None for one that
+    /// speaks for none.
+    pub(crate) fn judge_passed(
+        &self,
+        (run, track): (RunId, TrackId),
+        (handle, makes): (u64, &[(RunId, TrackId)]),
+        tick: Tick,
+    ) -> Option<Tick> {
+        // in memory nothing outlives the output
+        let made = if self.lies_in_memory() { Vec::new() } else { self.made_now(makes) };
+        self.own_chains().change_judges((run, track.0), |j| j.pass(handle, tick, made))?
     }
 
-    /// The judge of `handle` holds nothing any more.
-    pub(crate) fn judge_finished(&self, (run, track): (RunId, TrackId), handle: u64) {
-        if let Some(mut ring) = self.ring() {
-            ring.own_mut().change_judges((run, track.0), |j| j.finish(handle));
+    /// The judge of `handle` holds nothing any more, once what it made of the tracks `makes` is in files.
+    pub(crate) fn judge_finished(&self, (run, track): (RunId, TrackId), (handle, makes): (u64, &[(RunId, TrackId)])) {
+        let made = if self.lies_in_memory() { Vec::new() } else { self.made_now(makes) };
+        let held = self.own_chains().change_judges((run, track.0), |j| j.finish(handle, made));
+        if held.is_some() {
+            // not written down now it is with the next batch: until then a restart waits for it, and loses nothing
+            _ = self.save_marks((run, track.0));
         }
     }
 
     /// The handle `handle` of a judge went; nothing for one that finished.
     pub(crate) fn judge_lost(&self, (run, track): (RunId, TrackId), handle: u64) {
-        if let Some(mut ring) = self.ring() {
-            ring.own_mut().change_judges((run, track.0), |j| j.lose(handle));
-        }
+        self.own_chains().change_judges((run, track.0), |j| j.lose(handle));
     }
 
     /// What track `track` of run `run` holds now, what went of it unjudged left out; None for one in no chain of its own.
     pub(crate) fn keep_now(&self, (run, track): (RunId, TrackId)) -> Option<KeepNow> {
         let w = self.lock();
         let rule = w.model.state.runs.get(&run).and_then(|r| r.keep.rule(track)).map(|r| r.rule);
-        let ring = self.ring()?;
+        let own = self.own_chains();
         let key = (run, track.0);
-        let (bytes, past) = ring.own().holds(key)?;
+        let (bytes, past) = own.holds(key)?;
         Some(KeepNow {
             rule,
             window: Bytes::new(bytes.saturating_sub(past.waiting + past.kept + past.without_rule)),
             waiting: Bytes::new(past.waiting),
             kept: Bytes::new(past.kept),
             without_rule: Bytes::new(past.without_rule),
-            judges: ring.own().judge_marks(key),
+            judges: own.judge_marks(key),
             unjudged: Bytes::new(0),
-            is_stopped: ring.own().is_stopped(key),
+            undeleted: own.get(key).and_then(|c| c.told().undeleted()),
+            is_stopped: own.is_stopped(key),
         })
     }
 
     pub(crate) fn take_judge_notices(&self) -> Vec<JudgeNotice> {
-        self.ring().map_or_else(Vec::new, |mut r| r.own_mut().take_notices())
+        self.own_chains().take_notices()
     }
 
     /// Whether late items of track `track` of run `run` that are held start in `span`.
     pub(crate) fn holds_late(&self, (run, track): (RunId, TrackId), span: TickSpan) -> bool {
-        let late = self.ring().map_or_else(BTreeMap::new, |r| r.own().late_starts(run));
+        let late = self.own_chains().late_starts(run);
         late.get(&track).into_iter().flatten().any(|(a, b)| *a < span.end().0 && *b >= span.start().0)
     }
 
     /// What the tracks hold past the window of their rules.
     pub(crate) fn held_past_rule(&self) -> Vec<HeldPastRule> {
         let w = self.lock();
-        let (held, late_of) = self.ring().map_or_else(Default::default, |r| {
-            let held = r.own().held_past_rule();
-            let late_of: Vec<Option<RunId>> = held.iter().map(|(key, _)| r.own().get(*key).and_then(|c| c.late_of)).collect();
+        let (held, late_of) = {
+            let own = self.own_chains();
+            let held = own.held_past_rule();
+            let late_of: Vec<Option<RunId>> = held.iter().map(|(key, _)| own.get(*key).and_then(|c| c.late_of)).collect();
             (held, late_of)
-        });
+        };
         let keep = |run: RunId| w.model.state.runs.get(&run).map(|r| &r.keep);
         let mut out = Vec::new();
         for (((run, track), past), late_of) in held.into_iter().zip(late_of) {
@@ -426,6 +470,9 @@ pub enum NoKeepRule {
     SharedChain,
     /// A state track, keyed or not: its value in force goes with every piece, and no rule covers that yet.
     State,
+    /// The rule asks that nothing of the track is on the disk ([KeepOnDisk::Nothing]), and the project lies in a file, which
+    /// holds all of its window.
+    NothingOnDisk,
 }
 
 impl core::fmt::Display for NoKeepRule {
@@ -433,6 +480,7 @@ impl core::fmt::Display for NoKeepRule {
         f.write_str(match self {
             Self::SharedChain => "its data lies in pieces shared with other tracks",
             Self::State => "a state track keeps all its data",
+            Self::NothingOnDisk => "the rule asks for nothing on the disk, and the project lies in a file",
         })
     }
 }

@@ -11,7 +11,7 @@ use eventfull_time::{Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, ElementDesc, SampleShape};
 
-use crate::common::{self, Backing, HOST, on_both};
+use crate::common::{self, Backing, HOST};
 
 /// Ticks per sample of the series.
 const PERIOD: u64 = 1000;
@@ -56,7 +56,7 @@ fn read_all(store: &Store, id: TrackId) -> (u64, Vec<i32>) {
     (first.unwrap_or(0), out)
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 /// A memory-only track reads as any series of the run, live and once closed: every sample once, in order. A file
 /// project keeps it beside the file: no stream file, no entry of the project names it; a memory project keeps it in
 /// its pieces, as every track.
@@ -91,10 +91,10 @@ fn a_memory_track_reads_as_any_track(b) {
 }
 }
 
+crate::common::on_both_layouts! {
 /// Past the bound the oldest pieces of the memory-only tracks are dropped: what the tracks hold stays within the
 /// bound and the pieces being written, the track reads from its first piece held to its newest sample, a later bound
 /// trims at once, and one below the least is refused.
-#[test]
 fn the_bound_drops_the_oldest_pieces() {
     let root = common::At::new(Backing::File);
     let store = root.store(StoreOptions::deterministic());
@@ -137,6 +137,7 @@ fn the_bound_drops_the_oldest_pieces() {
     assert!(store.described(run).expect("described").track_by_id(id).is_some(), "and once closed");
     assert_eq!(got.as_slice(), &values[later as usize..], "the closed run reads what is held");
 }
+}
 
 /// What the bound dropped of track `id` of run `run` reads as evicted by `bound`, from its first sample up to sample
 /// `first`, the first held: as the project records it and as a hole of the track's merge.
@@ -152,9 +153,9 @@ fn assert_evicted_before(store: &Store, (run, id): (eventfull_core::RunId, Track
     assert_eq!(holes, [(run, e.span, eventfull_store::HoleWhy::Evicted(e))]);
 }
 
+crate::common::on_both_layouts! {
 /// A memory-only track seals a chunk every [MEMORY_CHUNK_BYTES_MAX] of values whatever the run's chunk bytes: what it
 /// holds grows as it is written, long before a chunk of the run's would be sealed.
-#[test]
 fn a_memory_track_seals_small_chunks() {
     let root = common::At::new(Backing::File);
     let store = root.store(StoreOptions::deterministic());
@@ -175,4 +176,5 @@ fn a_memory_track_seals_small_chunks() {
         assert!(written - grew_at <= 8 * MEMORY_CHUNK_BYTES_MAX, "{written} written: {held:?}");
     }
     assert_eq!(read_all(&store, id), (0, values), "every sample once");
+}
 }

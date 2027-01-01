@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use eventfull_core::{Refusal, RunId, TrackId};
 use eventfull_store::{
-    CloseAs, EventItem, EventsChain, EventsOptions, Follow, HoleWhy, MergedColumns, Refused, RunOptions, RunRefused, Store, StoreError,
-    StoreOptions, TrackState, default_codec,
+    CloseAs, EventItem, EventsOptions, Follow, HoleWhy, MergedColumns, Refused, RunOptions, RunRefused, Store, StoreError, StoreOptions,
+    TrackState, default_codec,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
@@ -20,7 +20,9 @@ use crate::series::{series_track, wave_i32};
 const PERIOD: i64 = 1000;
 const SAMPLES: usize = 20_000;
 const SAMPLES_I64: i64 = 20_000;
-const OWN: EventsOptions = EventsOptions { window: None, chain: EventsChain::Own };
+fn in_own_chain() -> EventsOptions {
+    EventsOptions { window: None, chain: common::own_events() }
+}
 
 pub(crate) fn volts() -> TrackDefOwned {
     series_track(
@@ -77,7 +79,7 @@ pub(crate) fn write(store: &Store, seed: u64) -> RunId {
     w.add_series_track(&volts(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("series");
     w.push_samples(10, &wave_i32(SAMPLES, i32::try_from(seed).expect("small"))).expect("samples");
-    let mut p = w.add_events_track_with(&packets(), OWN).expect("packets");
+    let mut p = w.add_events_track_with(&packets(), in_own_chain()).expect("packets");
     for it in (0..3_000).map(packet) {
         p.push(Tick(it.start), Tick(it.end), it.flags, &it.payload).expect("push");
     }
@@ -92,7 +94,7 @@ pub(crate) fn write(store: &Store, seed: u64) -> RunId {
 }
 
 pub(crate) fn stream_file(root: &Path, run: RunId, track: TrackId) -> PathBuf {
-    eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&common::project_path(root)), run, track)
+    common::stream_path(root, run, track)
 }
 
 /// What a read of run `run` gives of every track: the items of the two events tracks, the series' samples, its
@@ -131,7 +133,12 @@ pub(crate) fn reads_of(r: &eventfull_store::RunReader) -> Reads {
     });
     let items = (!pruned(id(&packets()))).then(|| r.chain_of(id(&packets())).items(id(&packets()), None).expect("items").items);
     let summaries = v.series_summaries(id(&volts()), 1, 0..SAMPLES as u64).expect("summaries");
-    assert_eq!((summaries.stopped, summaries.uncovered.len()), (None, 0), "summaries over every sample");
+    assert_eq!(
+        (summaries.stopped, summaries.uncovered.len()),
+        (None, 0),
+        "summaries over every sample: {:?}",
+        summaries.uncovered
+    );
     let columns = drawn(&v.series_columns(id(&volts()), 0..SAMPLES as u64, 100).expect("columns"));
     let p = r.chain_of(id(&packets()));
     let level = p.event_tree_levels(id(&packets())).expect("levels").first().expect("a level").0;
@@ -147,7 +154,7 @@ pub(crate) fn reads_of(r: &eventfull_store::RunReader) -> Reads {
     }
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_pruned_series_keeps_its_summaries_and_every_other_byte() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
@@ -186,8 +193,9 @@ fn a_pruned_series_keeps_its_summaries_and_every_other_byte() {
     assert_eq!(reads(&store, a), after);
     assert_eq!(reads(&store, b), reads_b);
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_pruned_series_layer_is_a_named_hole_with_its_columns() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
@@ -213,8 +221,9 @@ fn a_pruned_series_layer_is_a_named_hole_with_its_columns() {
     assert!(t.series().expect("series").samples::<i32>(all).expect("samples").is_empty(), "no samples");
     assert_eq!(columns(&store), before, "the columns as before");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_pruned_events_track_reads_as_a_hole_with_its_tree() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
@@ -243,8 +252,9 @@ fn a_pruned_events_track_reads_as_a_hole_with_its_tree() {
         .expect("each");
     assert_eq!(segs.iter().map(eventfull_store::Segment::count).sum::<u64>(), 3_000, "every item counted");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_prune_is_refused_while_the_run_is_written_and_for_a_track_of_the_project_file() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
@@ -290,9 +300,10 @@ fn a_prune_is_refused_while_the_run_is_written_and_for_a_track_of_the_project_fi
         Store::open_read(&common::project_path(root.path()), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
     assert!(matches!(read.prune_track(run, id(&volts())), Err(StoreError::Refused(Refused::ReadOnly))));
 }
+}
 
+crate::common::on_both_layouts! {
 /// A head keeps no payloads, and only a scan of them finds the chunks of a damaged index: the file stays.
-#[test]
 fn a_stream_file_with_a_damaged_index_is_not_pruned() {
     let root = tempfile::tempdir().expect("scratch");
     let project = common::project_path(root.path());
@@ -316,7 +327,7 @@ fn a_stream_file_with_a_damaged_index_is_not_pruned() {
             std::fs::write(&file, &hurt).expect("damaged");
             let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
             match store.prune_track(run, id(&def)) {
-                Err(StoreError::Runs(RunRefused::NotWhole { run: r, path })) => assert_eq!((r, &path), (run, &file)),
+                Err(StoreError::Runs(RunRefused::NotWhole { run: r, path })) => assert_eq!((r, path), (run, common::stream_place(root.path(), run, id(&def)))),
                 other => panic!("index at {at}: {other:?}"),
             }
             store.close().expect("close");
@@ -327,8 +338,9 @@ fn a_stream_file_with_a_damaged_index_is_not_pruned() {
     let store = Store::open(&project, StoreOptions::deterministic()).expect("open");
     store.prune_track(run, id(&volts())).expect("a whole file is pruned");
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_store_open_to_read_sees_a_prune() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
@@ -342,23 +354,24 @@ fn a_store_open_to_read_sees_a_prune() {
     assert_eq!(reads(&r, a), Reads { samples: None, ..before }, "the follower reads the head");
     assert!(r.read_run(a).expect("read").pruned.contains(&id(&volts())));
 }
+}
 
 /// Block boundaries of a project file, as the recover tests cut it.
 fn boundaries(bytes: &[u8]) -> Vec<usize> {
     crate::recover::boundaries(bytes)
 }
 
+crate::common::on_both_layouts! {
 /// The crash test of a prune: the project file cut at every block boundary written by the prune (and inside the next
 /// block), the stream file there or not as the steps allow. Each recovers to the whole track or the pruned one: an
 /// entry without its head, or a head without a summary, never reads.
-#[test]
 fn a_prune_killed_at_any_step_leaves_the_track_whole_or_pruned() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
     let a = write(&store, 1);
     store.project().flush().expect("flush");
-    let file = stream_file(root.path(), a, id(&volts()));
-    let stream = std::fs::read(&file).expect("the stream file");
+    let kept = tempfile::tempdir().expect("scratch");
+    common::copy_tree(&eventfull_store::layout::files_dir(&common::project_path(root.path())), kept.path());
     let before = std::fs::read(common::project_path(root.path())).expect("the project file");
     let whole = reads(&store, a);
     store.prune_track(a, id(&volts())).expect("prune");
@@ -381,12 +394,16 @@ fn a_prune_killed_at_any_step_leaves_the_track_whole_or_pruned() {
             let scratch = tempfile::tempdir().expect("scratch");
             std::fs::write(common::project_path(scratch.path()), &after[..cut]).expect("cut");
             std::fs::create_dir_all(eventfull_store::layout::files_dir(&common::project_path(scratch.path()))).expect("folder");
-            let copy = stream_file(scratch.path(), a, id(&volts()));
-            if with_file {
-                std::fs::write(&copy, &stream).expect("the stream file");
+            let files = |root: &Path| eventfull_store::layout::files_dir(&common::project_path(root));
+            common::copy_tree(kept.path(), &files(scratch.path()));
+            let copy = common::stream_place(scratch.path(), a, id(&volts()));
+            if !with_file && common::in_folders() {
+                // its files go one by one
+                let first = common::files_in(&copy).into_iter().min().expect("a piece");
+                std::fs::remove_file(first).expect("removed");
+            } else if !with_file {
+                std::fs::remove_file(&copy).expect("removed");
             }
-            // the other stream files of the run, untouched
-            std::fs::copy(stream_file(root.path(), a, id(&packets())), stream_file(scratch.path(), a, id(&packets()))).expect("copy");
             let store = Store::open(&common::project_path(scratch.path()), StoreOptions::deterministic()).expect("open");
             let pruned_now = store.project().state().runs[&a].pruned.contains_key(&id(&volts()));
             if !pruned_now && !with_file {
@@ -407,9 +424,10 @@ fn a_prune_killed_at_any_step_leaves_the_track_whole_or_pruned() {
     assert!(saw_whole > 0, "a cut before the entry: whole");
     assert!(saw_pruned > 0, "a cut after the entry: pruned");
 }
+}
 
+crate::common::on_both_layouts! {
 /// A track pruned after its project was closed and opened again reads from its head at once, before the next close.
-#[test]
 fn a_prune_in_a_reopened_project_reads_before_the_next_close() {
     let root = tempfile::tempdir().expect("scratch");
     let path = common::project_path(root.path());
@@ -424,9 +442,10 @@ fn a_prune_in_a_reopened_project_reads_before_the_next_close() {
     let r = store.read_run(a).expect("read");
     assert!(r.failed.is_empty(), "{:?}", r.failed);
 }
+}
 
+crate::common::on_both_layouts! {
 /// Residency, explain and verify of a pruned track say pruned, never damaged: nothing broke.
-#[test]
 fn a_pruned_track_shows_as_pruned_never_damaged() {
     use eventfull_store::{Residency, ResidencyColumn};
     let root = tempfile::tempdir().expect("scratch");
@@ -455,6 +474,7 @@ fn a_pruned_track_shows_as_pruned_never_damaged() {
     assert_eq!((e.pruned, e.damaged), (e.total, 0), "{e:?}");
     assert!(series.verify(samples).expect("verify").damaged.is_empty(), "no damage found");
 }
+}
 
 /// A hook's say over a prune: it asks before anything is written.
 struct Prunes {
@@ -477,9 +497,9 @@ impl eventfull_store::CallHook for Prunes {
     }
 }
 
+crate::common::on_both_layouts! {
 /// A veto, or an adjust that changes the prune, leaves the project file and the stream file as they were; an accepted
 /// prune writes the head the hook was asked of.
-#[test]
 fn a_vetoed_prune_leaves_the_project_file_as_before() {
     use eventfull_store::HookVerdict;
     let root = tempfile::tempdir().expect("scratch");
@@ -522,4 +542,5 @@ fn a_vetoed_prune_leaves_the_project_file_as_before() {
         "the head asked of is written"
     );
     assert_eq!(reads(&store, a), Reads { samples: None, ..whole });
+}
 }

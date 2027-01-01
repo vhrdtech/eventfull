@@ -108,7 +108,7 @@ fn the_last_piece_of_a_chain_cut_at_every_byte() {
     }
 }
 
-#[test]
+crate::common::on_both_layouts! {
 fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
@@ -150,8 +150,9 @@ fn a_series_piece_cut_at_every_byte_reads_its_longest_good_prefix() {
         assert_eq!(got, values[..whole], "cut at byte {len} of {}", bytes.len());
     }
 }
+}
 
-#[test]
+crate::common::on_both_layouts! {
 fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
     let root = tempfile::tempdir().expect("scratch");
     let mut o = RunOptions::deterministic();
@@ -190,4 +191,5 @@ fn the_last_piece_of_a_series_chain_cut_at_every_byte() {
         let got: Vec<i32> = read.runs.into_iter().flat_map(|run| run.values).collect();
         assert_eq!(got, values[..whole], "cut at byte {len} of the last piece, {} bytes", last.len());
     }
+}
 }

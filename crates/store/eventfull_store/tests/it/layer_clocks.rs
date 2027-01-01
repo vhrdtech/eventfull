@@ -182,7 +182,7 @@ fn a_moved_segment_moves_only_its_layer(b) {
 }
 }
 
-on_both! {
+crate::common::on_both_and_folder! {
 fn a_series_on_another_clock_reads_at_its_mapped_ticks(b) {
     let root = common::At::new(b);
     let store = open(&root);

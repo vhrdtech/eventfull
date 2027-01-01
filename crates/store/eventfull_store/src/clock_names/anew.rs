@@ -312,7 +312,7 @@ fn says_opened(inner: &Inner, run: RunId, elsewhere: Option<ProjectId>) -> Resul
     if let Some(path) = inner.project.inner().path().filter(|p| p.is_file()) {
         let files: Arc<dyn crate::files::StoreFiles> = crate::files::FileSystem::shared();
         let beside = crate::project::stream_tracks::described(
-            path.to_path_buf(),
+            &crate::stream_place::StreamPlace::File(path.to_path_buf()),
             &crate::sources::open_files_over(&files),
             crate::project::stream_tracks::owner_of(run),
         )?;

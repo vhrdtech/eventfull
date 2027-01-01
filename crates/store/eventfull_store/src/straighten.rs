@@ -322,7 +322,7 @@ pub(crate) fn check_whole(r: &RunReader, run: RunId) -> Result<(), StoreError> {
     // a memory-only track is no file of the run, its oldest pieces dropped by its bound: nothing to check
     let files = r.streams.iter().filter(|(t, _)| !r.memory.contains(t)).map(|(_, c)| c);
     for c in std::iter::once(&r.events).chain(files) {
-        let piece = |source: usize| c.sources().paths().get(source).cloned().unwrap_or_default();
+        let piece = |source: usize| crate::PieceSources::path(c.sources(), source).map(std::path::Path::to_path_buf).unwrap_or_default();
         if !links_whole(c.report()) {
             return not_whole(piece(0));
         }

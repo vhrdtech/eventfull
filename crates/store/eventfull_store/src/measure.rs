@@ -22,7 +22,7 @@ use ww_tape_fs::follow::{FollowOptions, FollowStart, POLL_DEFAULT};
 use crate::error::{Refused, StoreError};
 use crate::files::{FileId, FileSystem, StoreFiles};
 use crate::follow::follow_error;
-use crate::layout::{files_dir, parse_stream_file};
+use crate::layout::{files_dir, parse_stream_file, parse_stream_folder};
 use crate::walk::{ANEW_MAX, ChainWalk, Step, id_at, replaced_too_often};
 
 /// Default of [Measure::new]'s `open_max`: stream files followed at once, each holding a file open.
@@ -50,7 +50,8 @@ pub struct FileEnd {
 pub struct Measured {
     /// The project file; for a project of piece files, each piece file by sequence number.
     pub project: Vec<FileEnd>,
-    /// The stream files of the project's folder, by name.
+    /// The stream files of the project's folder, by name; of a track in a folder of its own each piece file there, by sequence
+    /// number. One that is missing from a later measure went by the track's keep rule (CORE-277): a copy lets it go too.
     pub streams: Vec<FileEnd>,
 }
 
@@ -96,9 +97,17 @@ impl Measure {
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
                 continue;
             };
-            if parse_stream_file(&name).is_some() && !self.streams.contains_key(&name) {
-                self.streams.insert(name, Walk::new(Arc::clone(&self.through), path, PieceTapes::One));
+            if self.streams.contains_key(&name) {
+                continue;
             }
+            let tapes = if parse_stream_file(&name).is_some() {
+                PieceTapes::One
+            } else if parse_stream_folder(&name).is_some() && self.through.is_dir(&path) {
+                PieceTapes::Each
+            } else {
+                continue;
+            };
+            self.streams.insert(name, Walk::new(Arc::clone(&self.through), path, tapes));
         }
         let mut streams = Vec::with_capacity(self.streams.len());
         for walk in self.streams.values_mut() {
@@ -233,7 +242,12 @@ impl Walk {
     /// Whether a closed file holds more than was handed out of it: a writer appended after its close.
     fn grew(&self) -> Result<bool, StoreError> {
         for (seq, path) in self.files()? {
-            let len = self.through.stat(&path).map_err(crate::error::io("reading the length of", &path))?.len;
+            let len = match self.through.stat(&path) {
+                Ok(stat) => stat.len,
+                // a piece that a keep rule let go of after the folder was listed
+                Err(e) if self.tapes == PieceTapes::Each && e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(crate::error::io("reading the length of", &path)(e)),
+            };
             if self.ends.get(&seq).is_none_or(|&end| len > end) {
                 return Ok(true);
             }
@@ -256,6 +270,8 @@ impl Walk {
                     Vec::new()
                 }
             }
+            // a track's folder goes with a prune
+            PieceTapes::Each if !self.is_there()? => Vec::new(),
             PieceTapes::Each => self
                 .through
                 .pieces(&self.path)

@@ -598,8 +598,8 @@ impl Store {
     }
 
     /// In a store open to read, where the follow of run `run`'s stream file of track `track` started: right after
-    /// the newest checkpoint of its newest piece that has one, the blocks before it taken from the file's index. None for a walk from
-    /// the first block, a file not followed (its run closed, or not known yet), or a store not open to read.
+    /// the newest checkpoint of its newest piece that has one, the blocks before it taken from the file's index. Of a folder of piece
+    /// files it is a byte of the newest file, 0 before that has a checkpoint. None for a walk from the first block, a file not followed (its run closed, or not known yet), or a store not open to read.
     pub fn stream_follow_start(&self, run: RunId, track: TrackId) -> Option<u64> {
         let follower = self.inner.follower.as_ref()?;
         follower
@@ -830,7 +830,9 @@ impl Inner {
             // a file pruned by another process may still be kept open here: let go, its space is freed
             let files = crate::layout::files_dir(path);
             for track in heads.keys() {
-                self.files.forget(&crate::layout::stream_file(&files, id, *track));
+                for place in crate::stream_place::both(&files, id, *track) {
+                    place.forget(&self.files);
+                }
             }
             let memory = project.memory_tracks().chains_of(id);
             return RunReader::open_project_streams(&self.stream_files(id, path), id, which)
@@ -1126,18 +1128,19 @@ impl Store {
     /// [Store::prune_track] with the run taken.
     fn prune_claimed(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
         let project = self.inner.project.inner();
-        let file = project.files_dir().map(|files| crate::layout::stream_file(&files, run, track));
         let through = self.inner.files.through();
-        let at = project.prune(run, track, || match &file {
-            Some(file) if through.try_exists(file).map_err(crate::error::io("looking for a stream file", file))? => {
-                crate::head::make(&**through, run, track, file)
-            }
+        let place = project
+            .files_dir()
+            .map(|files| crate::stream_place::find_stream(&**through, &files, run, track))
+            .transpose()?;
+        let at = project.prune(run, track, || match &place {
+            Some(place) if place.newest(&**through).exists()? => crate::head::make(&**through, run, track, place),
             _ => Err(StoreError::Runs(crate::RunRefused::NoStreamFile { run, track })),
         })?;
         self.inner.lock_readers().remove(run);
-        let file = file.expect("a prune is written only for a stream file");
-        self.inner.files.forget(&file);
-        crate::head::remove_file(&file)?;
+        let place = place.expect("a prune is written only for a stream file");
+        place.forget(&self.inner.files);
+        place.remove()?;
         Ok(at)
     }
 
@@ -2193,7 +2196,10 @@ impl Inner {
             self.files.forget(path);
         }
         for (run, track) in &found.streams_replaced {
-            self.files.forget(&crate::layout::stream_file(&crate::layout::files_dir(path), *run, *track));
+            let places = crate::stream_place::both(&crate::layout::files_dir(path), *run, *track);
+            for place in places {
+                place.forget(&self.files);
+            }
             self.cache.forget_run(*run);
         }
     }

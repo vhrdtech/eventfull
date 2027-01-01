@@ -1,7 +1,9 @@
 //! Where a project's files are: the project file `<name>.wwt`, and beside it the folder `<name>.files/`.
 //!
 //! The folder holds the stream file of each track with a chain of its own (a high-rate series, a bulk events track),
-//! `<run id>-<track id>.wwt`, and `refs/`: the copies of the projects it references ([ref_file]).
+//! `<run id>-<track id>.wwt`, and `refs/`: the copies of the projects it references ([ref_file]). A track whose pieces may go
+//! one by one (CORE-277) has a folder there in place of that file, `<run id>-<track id>/`, a file per piece in it. A track has
+//! one of the two, never both (`stream_place.rs`).
 
 use eventfull_time::push_fmt;
 use std::path::{Path, PathBuf};
@@ -55,10 +57,27 @@ pub fn stream_file(files: &Path, run: RunId, track: TrackId) -> PathBuf {
     files.join(name)
 }
 
+/// The folder of the piece files of track `track` of run `run`, in a project's folder `files`.
+pub fn stream_folder(files: &Path, run: RunId, track: TrackId) -> PathBuf {
+    let mut name = run_name(&run);
+    push_fmt!(name, "-{:016x}", track.0);
+    files.join(name)
+}
+
+/// The run and track that the name `name` of a folder of piece files ([stream_folder]) names; None for another name.
+pub fn parse_stream_folder(name: &str) -> Option<(RunId, TrackId)> {
+    parse_stem(name)
+}
+
 /// The run and track a stream file's name `name` ([stream_file]) names; None for another name.
 pub fn parse_stream_file(name: &str) -> Option<(RunId, TrackId)> {
+    parse_stem(name.strip_suffix(".wwt")?)
+}
+
+/// The run and track of a name `<run id>-<track id>`.
+fn parse_stem(name: &str) -> Option<(RunId, TrackId)> {
     let (run, rest) = name.split_at_checked(2 * RunId::LEN)?;
-    let track = rest.strip_prefix('-')?.strip_suffix(".wwt")?;
+    let track = rest.strip_prefix('-')?;
     if track.len() != 16 || !track.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return None;
     }
@@ -139,6 +158,12 @@ mod tests {
         let path = stream_file(&files, id, TrackId(0xab));
         let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
         assert_eq!(name, format!("{}-00000000000000ab.wwt", run_name(&id)));
+        assert_eq!(parse_stream_file(name), Some((id, TrackId(0xab))));
+        assert_eq!(parse_stream_folder(name), None);
+        let folder = stream_folder(&files, id, TrackId(0xab));
+        assert_eq!(folder, path.with_extension(""));
+        let name = folder.file_name().and_then(|n| n.to_str()).expect("a name");
+        assert_eq!((parse_stream_folder(name), parse_stream_file(name)), (Some((id, TrackId(0xab))), None));
     }
 
     #[test]

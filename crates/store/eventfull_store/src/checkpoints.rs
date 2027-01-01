@@ -317,11 +317,12 @@ pub fn check_span<P: PieceSources + Sync>(
     if !covers || !whole {
         let before_all = chain.first_chunk(track)?.is_none_or(|k| k.first_item.saturating_add(k.count) > items.start)
             && chunks.first().is_none_or(|k| k.first_item > items.start);
+        use ww_tape::piece::ChainLink;
         let report = chain.report();
         let broken = !chain.damage().is_empty()
             || !chain.unread().is_empty()
             || !report.strays.is_empty()
-            || report.links.iter().any(|l| *l != ww_tape::piece::ChainLink::Linked);
+            || !report.links.iter().all(|l| matches!(l, ChainLink::Linked | ChainLink::Removed { .. }));
         return Ok(if !covers && before_all && report.head_cut {
             SpanCheck::Absent(Absent::Gone(Gone::HeadPieces))
         } else if chain.holes(track).part_of((items.start, items.end)).next().is_some() {

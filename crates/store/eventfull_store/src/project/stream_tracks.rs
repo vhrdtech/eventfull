@@ -22,7 +22,8 @@ use crate::files::FileSystem;
 use crate::read::project_index::ProjectIndex;
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
-use crate::sources::{OpenFiles, PieceFiles, ProjectPieces};
+use crate::sources::{OpenFiles, ProjectPieces};
+use crate::stream_place::{StreamPlace, find_stream};
 
 /// Tracks that only their stream files define, by run.
 pub(super) type OnlyInStreams = BTreeMap<RunId, Vec<TrackId>>;
@@ -79,9 +80,9 @@ pub(super) fn told(path: &Path, tracks: &OnlyInStreams, options: &ProjectOptions
     let each = tracks.iter().flat_map(|(run, tracks)| tracks.iter().map(|t| (*run, *t)));
     let mut told: Vec<Told> = each
         .filter_map(|(run, track)| {
-            let file = crate::layout::stream_file(&dir, run, track);
-            files.is_file(&file).then_some(())?;
-            let said = described(file, &open, run.to_tape()).ok()?;
+            let place = find_stream(&*files, &dir, run, track).ok()?;
+            place.newest(&*files).stat.ok()?;
+            let said = described(&place, &open, run.to_tape()).ok()?;
             said.track_by_id(track)?;
             Some(Told { run, track, said })
         })
@@ -91,16 +92,15 @@ pub(super) fn told(path: &Path, tracks: &OnlyInStreams, options: &ProjectOptions
     told
 }
 
-/// The definitions of the stream file at `file`, a run's of `owner`.
-pub(crate) fn described(file: std::path::PathBuf, open: &Arc<OpenFiles>, owner: OwnerId) -> Result<Arc<Described>, StoreError> {
-    Ok(stream(file, open, owner)?.described_shared())
+/// The definitions of the chain at `place`, a run's of `owner`.
+pub(crate) fn described(place: &StreamPlace, open: &Arc<OpenFiles>, owner: OwnerId) -> Result<Arc<Described>, StoreError> {
+    Ok(stream(place, open, owner)?.described_shared())
 }
 
-/// The stream file at `file`, a run's of `owner`, opened to read.
-pub(super) fn stream(file: std::path::PathBuf, open: &Arc<OpenFiles>, owner: OwnerId) -> Result<ChainReader<ProjectPieces>, StoreError> {
-    let pieces = PieceFiles::new(vec![file], Arc::clone(open));
+/// The chain at `place`, a run's of `owner`, opened to read.
+pub(super) fn stream(place: &StreamPlace, open: &Arc<OpenFiles>, owner: OwnerId) -> Result<ChainReader<ProjectPieces>, StoreError> {
     // of one owner: read as it is, no index of it filed for other readers
-    ChainReader::open_indexed(ProjectPieces::File(pieces), ReadMode::Prefix, TrackOwner::Of(owner), &[None])
+    ChainReader::open_indexed(place.pieces(open)?, ReadMode::Prefix, TrackOwner::Of(owner), &[None])
 }
 
 impl ProjectInner {

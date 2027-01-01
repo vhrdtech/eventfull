@@ -1080,11 +1080,14 @@ impl Inner {
     fn take_stream_clocks(&self, d: &mut Described, run: RunId, path: &std::path::Path, tracks: &[TrackId]) -> Result<(), StoreError> {
         let dir = crate::layout::files_dir(path);
         for track in tracks {
-            let file = crate::layout::stream_file(&dir, run, *track);
-            if self.files.look(&file, self.project.inner().grows()).is_none() {
+            let Ok(place) = crate::stream_place::find_stream(&**self.files.through(), &dir, run, *track) else {
+                continue;
+            };
+            let newest = place.newest(&**self.files.through()).path;
+            if self.files.look(&newest, self.project.inner().grows()).is_none() {
                 continue;
             }
-            if let Ok(stream) = crate::project::stream_tracks::described(file, &self.files, run.to_tape()) {
+            if let Ok(stream) = crate::project::stream_tracks::described(&place, &self.files, run.to_tape()) {
                 crate::parts::take_stream_def(d, *track, (&stream, None))?;
             }
         }
