@@ -34,7 +34,7 @@ mod shows;
 mod unsaved;
 mod windows;
 
-pub use banks::{BANK_SIGNALS, BankOp, BanksMismatch, Said, check_banks, check_banks_seen};
+pub use banks::{BANK_SIGNALS, BankOp, BanksMismatch, BanksSeen, Said, check_banks, check_banks_seen};
 pub use drive::{Backing, Mismatch};
 pub use dropping::{
     DROPPING_OPS_MAX, DROPPING_TRACKS, DroppingMismatch, DroppingOp, DroppingSeen, check_dropping, decode_dropping, encode_dropping,
@@ -48,7 +48,7 @@ pub use unsaved::{
     PUSH_ITEMS_MAX, UNSAVED_OPS_MAX, UNSAVED_RUNS_MAX, UNSAVED_TRACKS, UnsavedMismatch, UnsavedOp, UnsavedSeen, check_unsaved,
     decode_unsaved, encode_unsaved,
 };
-pub use windows::{WINDOW_PUSH_MAX, WindowMismatch, WindowOp, WindowsSeen, check_windows};
+pub use windows::{JUDGES, KeptMax, WINDOW_PUSH_MAX, WaitMax, WindowMismatch, WindowOp, WindowsSeen, check_windows};
 
 /// Apply `ops` to the model, a memory store and a file store in step, each operation to all three; the first read
 /// or call where a store differs from the model.

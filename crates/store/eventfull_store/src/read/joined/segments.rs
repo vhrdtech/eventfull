@@ -48,6 +48,8 @@ struct Late<'r, 'a> {
     cuts: Vec<(Range<usize>, u32)>,
     /// The run's first ordinal after every item given so far, and the last tick any of them starts at for certain
     past: (u64, i64),
+    /// The run's last segment given starts in the range: from there on no item of it that starts in the range is left out
+    is_in_range: bool,
     out: VecDeque<Segment>,
     /// The range's start
     from: i64,
@@ -88,6 +90,7 @@ impl<'a> JoinedReads<'a> {
                 range: inside,
                 cuts: Vec::new(),
                 past: (0, i64::MIN),
+                is_in_range: false,
                 out: VecDeque::new(),
                 from: range.start().0,
                 failed: false,
@@ -192,6 +195,7 @@ impl Late<'_, '_> {
         let before = self.items.below(s.start());
         let starts_after = if ordinals.end - ordinals.start == 1 { s.start() } else { s.end() };
         self.past = (ordinals.end, starts_after);
+        self.is_in_range = s.start() >= self.from;
         // the last tick an item of a segment with `s` may end at
         let last = i128::from(s.start()) + i128::from(self.window.max(1)) - 1;
         let is_narrow = i128::from(s.end()) <= last;
@@ -310,8 +314,11 @@ impl Late<'_, '_> {
     /// past the last item given of the run.
     fn places(&self, r: usize, start: i64) -> Result<Range<u64>, StoreError> {
         let (past, last) = self.past;
-        // the items of the run given so far start by `last`, the next one after `start`
-        if last != i64::MIN && start >= last && self.next.is_none_or(|n| n.start() > start) && self.follows(past)? {
+        // the items of the run given so far start by `last`, the next one given after `start`; before the range, items of it that
+        // do not reach in are given by none
+        let all_given =
+            || self.is_in_range || self.next.is_some_and(|n| n.ordinals().start == past) || past == self.reads.own.end_ordinal();
+        if last != i64::MIN && start >= last && self.next.is_none_or(|n| n.start() > start) && all_given() && self.follows(past)? {
             let at = past + r as u64;
             return Ok(at..at + 1);
         }

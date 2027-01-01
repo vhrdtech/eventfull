@@ -38,6 +38,7 @@ cargo run --release -p eventfull_benchmarks -- media-read [FILE]
 cargo run --release -p eventfull_benchmarks -- live-stream [FILE [MINUTES]]
 cargo run --release -p eventfull_benchmarks -- project-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
+RUNS=1070 KEEP=DIR cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
 cargo run --release -p eventfull_benchmarks -- history SCRATCH [removed|shown|followed|asked]
 cargo run --release -p eventfull_benchmarks -- store-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]

@@ -67,6 +67,8 @@ pub enum Absent {
 pub enum Gone {
     /// Its pieces holding the range were removed from the head of its chain.
     HeadPieces,
+    /// A keep rule let go of pieces holding a part of the range (CORE-277).
+    KeepRule,
     /// The whole run: hidden in the project, or with `removed`, its bytes removed by a compact or a prune.
     Run { removed: bool },
 }
@@ -322,6 +324,8 @@ pub fn check_span<P: PieceSources + Sync>(
             || report.links.iter().any(|l| *l != ww_tape::piece::ChainLink::Linked);
         return Ok(if !covers && before_all && report.head_cut {
             SpanCheck::Absent(Absent::Gone(Gone::HeadPieces))
+        } else if chain.holes(track).part_of((items.start, items.end)).next().is_some() {
+            SpanCheck::Absent(Absent::Gone(Gone::KeepRule))
         } else if broken {
             SpanCheck::Damaged
         } else {

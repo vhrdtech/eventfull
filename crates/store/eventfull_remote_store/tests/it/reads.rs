@@ -69,7 +69,7 @@ pub fn end(r: &RunReader, track: TrackId) -> Result<u64, StoreError> {
     Ok(chunks.iter().map(|c| c.first_item + c.count).max().unwrap_or(0))
 }
 
-fn samples(store: &Store, run: RunId) -> Result<String, StoreError> {
+pub fn samples(store: &Store, run: RunId) -> Result<String, StoreError> {
     let r = store.read_run(run)?;
     let read = r.chain_of(volts_id()).samples::<i32>(volts_id(), None)?;
     Ok(format!("{:?} stopped: {:?}", read.runs, read.stopped))

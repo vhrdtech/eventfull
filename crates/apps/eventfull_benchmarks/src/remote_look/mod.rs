@@ -16,8 +16,21 @@
 //! - `play packets`: a seek into the packet track and 60 s of packets in order.
 //! - `copy`: the packet track's file read from its first byte to its last.
 //!
+//! With `RUNS=` it is another project (module `many_runs`): so many closed runs, `LANES=` lanes (130) of which each run has
+//! `RUN_LANES=` (4), all in the project file of `MIB=` (1144) in `PIECES=` (3) pieces and the one its close gathers. The steps:
+//!
+//! - `open`: the project.
+//! - `first lane`: the timeline widget over the whole time, until it draws the data of a lane.
+//! - `all lanes`: until no lane lacks bytes.
+//!
+//! Then it says what the opening's bytes hold. `RUNS=1070` is the shape of a year's recordings.
+//!
+//! `KEEP=DIR` writes the project into DIR and leaves it there, and a later call takes the one it finds.
+//!
 //! A request's round trip is one more than the most of the requests answered before it was made, so the count of a step is its
 //! longest chain of requests of which each waited for the one before.
+
+mod many_runs;
 
 use std::ops::Range;
 use std::os::unix::fs::FileExt as _;
@@ -204,6 +217,16 @@ fn packet_defs() -> PacketTrackDefs {
     })
 }
 
+/// Fill `payload` from `x`, as good as random: no codec makes the file shorter.
+fn random_payload(x: &mut u64, payload: &mut [u8; EVENT_BYTES]) {
+    for word in payload.as_chunks_mut::<8>().0 {
+        *x ^= *x << 13;
+        *x ^= *x >> 7;
+        *x ^= *x << 17;
+        *word = x.to_le_bytes();
+    }
+}
+
 /// Write `bytes` of recording into a project in `folder`, closed or only flushed.
 fn write(folder: &Path, bytes: u64, closed: bool) -> Res<Made> {
     let each = bytes / TRACKS;
@@ -244,13 +267,7 @@ fn write(folder: &Path, bytes: u64, closed: bool) -> Res<Made> {
         let mut payload = [0; EVENT_BYTES];
         let mut x = 0x2545_f491_4f6c_dd1d_u64 + u64::from(n);
         for i in 0..events {
-            // as good as random: no codec makes the file shorter
-            for word in payload.as_chunks_mut::<8>().0 {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                *word = x.to_le_bytes();
-            }
+            random_payload(&mut x, &mut payload);
             h.push(Tick(i * step), Tick(i * step), 0, &payload)?;
         }
     }
@@ -285,16 +302,16 @@ fn write(folder: &Path, bytes: u64, closed: bool) -> Res<Made> {
     })
 }
 
-/// Frames until the timeline lacks no byte and rests.
-fn complete(host: &mut Host, store: &Store) -> Res<()> {
+/// Frames until the timeline of `tracks` tracks at least lacks no byte and rests.
+fn complete_of(host: &mut Host, store: &Store, tracks: u64) -> Res<()> {
     let mut told = store.subscribe();
     let since = Instant::now();
     loop {
         host.frame()?;
         if host.timeline().settled() && host.timeline().missed().is_none() && !host.timeline().refining() {
             let lanes = host.timeline().lane_times().len() as u64;
-            if lanes < TRACKS || host.shapes() == 0 {
-                return Err(format!("{lanes} lanes of {TRACKS} tracks, {} shapes: nothing was looked at", host.shapes()).into());
+            if lanes < tracks || host.shapes() == 0 {
+                return Err(format!("{lanes} lanes of {tracks} tracks, {} shapes: nothing was looked at", host.shapes()).into());
             }
             return Ok(());
         }
@@ -305,6 +322,11 @@ fn complete(host: &mut Host, store: &Store) -> Res<()> {
             told.wait(Duration::from_millis(5));
         }
     }
+}
+
+/// [complete_of] the one recording's tracks.
+fn complete(host: &mut Host, store: &Store) -> Res<()> {
+    complete_of(host, store, TRACKS)
 }
 
 /// The windows of the pan: where each starts and how long it is, as parts of the recording.
@@ -326,38 +348,35 @@ fn number(name: &str, default: u64) -> Res<u64> {
     std::env::var(name).map_or(Ok(default), |v| Ok(v.parse()?))
 }
 
-pub(crate) fn run(scratch: &str) -> Res<()> {
-    let bytes = number("MIB", 1024)? << 20;
-    let latency = Duration::from_millis(number("LATENCY_MS", 20)?);
-    let dir = tempfile::tempdir_in(scratch)?;
-    let folder = dir.path().join("project");
-    std::fs::create_dir(&folder)?;
-    let since = Instant::now();
-    let closed = number("WRITING", 0)? == 0;
-    let made = write(&folder, bytes, closed)?;
-    let ranges_max = usize::try_from(number("RANGES", RANGES_MAX as u64)?)?;
-    let link = Link {
-        folder: folder.clone(),
-        latency,
-        ranges_max,
-        carried: Arc::default(),
-    };
-    let listed = link.list()?;
-    println!(
-        "== remote-look: {} tracks, {:.0} MB in {} files (written in {:.1} s), {}, a link of {} ms and {} ranges a request",
-        TRACKS,
-        listed.files.iter().map(|f| f.len).sum::<u64>() as f64 / 1e6,
-        listed.files.len(),
-        since.elapsed().as_secs_f64(),
-        if closed { "closed" } else { "still written" },
-        latency.as_millis(),
-        ranges_max
-    );
-    println!("{:<14} {:>10} {:>9} {:>8} {:>12} {:>9}", "step", "MB", "requests", "ranges", "round trips", "ms");
-    let mut since = Instant::now();
-    let mut step = |name: &str| {
-        let took = since.elapsed();
-        let c = link.take();
+/// The folder a look's project is in and the link to it, its steps printed as they are done.
+struct Look {
+    /// Holds the block caches, and the project unless it is kept
+    dir: tempfile::TempDir,
+    link: Link,
+    since: Instant,
+}
+
+impl Look {
+    /// At the project in `folder`, which is as `said`.
+    fn new(dir: tempfile::TempDir, folder: PathBuf, said: &str) -> Res<Self> {
+        let latency = Duration::from_millis(number("LATENCY_MS", 20)?);
+        let ranges_max = usize::try_from(number("RANGES", RANGES_MAX as u64)?)?;
+        let link = Link { folder, latency, ranges_max, carried: Arc::default() };
+        let files = link.list()?.files;
+        println!(
+            "== remote-look: {said}, {:.0} MB in {} files, a link of {} ms and {ranges_max} ranges a request",
+            files.iter().map(|f| f.len).sum::<u64>() as f64 / 1e6,
+            files.len(),
+            latency.as_millis(),
+        );
+        println!("{:<14} {:>10} {:>9} {:>8} {:>12} {:>9}", "step", "MB", "requests", "ranges", "round trips", "ms");
+        Ok(Self { dir, link, since: Instant::now() })
+    }
+
+    /// Print what was carried since the step before as step `name`.
+    fn step(&mut self, name: &str) {
+        let took = self.since.elapsed();
+        let c = self.link.take();
         println!(
             "{name:<14} {:>10.2} {:>9} {:>8} {:>12} {:>9.0}",
             c.bytes as f64 / 1e6,
@@ -366,49 +385,90 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
             c.trips,
             took.as_secs_f64() * 1e3
         );
-        since = Instant::now();
-    };
+        self.since = Instant::now();
+    }
 
-    let open = |cache: &str| -> Res<(Arc<RemoteStoreFiles>, Arc<Store>)> {
-        let cache = BlockCache::open(&dir.path().join(cache), Bytes::new(4 << 30))?;
-        let files = RemoteStoreFiles::open(link.clone(), &cache, RemoteOptions::default(), Path::new(SHOWN), WAIT)?;
+    /// The project opened with nothing of it here yet: `cache` names a block cache of its own.
+    fn open(&self, cache: &str) -> Res<(Arc<RemoteStoreFiles>, Arc<Store>)> {
+        let cache = BlockCache::open(&self.dir.path().join(cache), Bytes::new(4 << 30))?;
+        let files = RemoteStoreFiles::open(self.link.clone(), &cache, RemoteOptions::default(), Path::new(SHOWN), WAIT)?;
         let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
         let store = Store::open_read(&Path::new(SHOWN).join(PROJECT), options, Follow::OnRefresh)?;
         Ok((files, Arc::new(store)))
-    };
-    let (_files, store) = open("cache")?;
-    step("open");
+    }
+}
+
+pub(crate) fn run(scratch: &str) -> Res<()> {
+    let dir = tempfile::tempdir_in(scratch)?;
+    match many_runs::Shape::asked()? {
+        Some(shape) => look_at_many(dir, shape),
+        None => look_at_one(dir),
+    }
+}
+
+/// The looks at a project of many runs.
+fn look_at_many(dir: tempfile::TempDir, shape: many_runs::Shape) -> Res<()> {
+    let folder = std::env::var_os("KEEP").map_or_else(|| dir.path().join("project"), PathBuf::from);
+    if !folder.join(PROJECT).exists() {
+        std::fs::create_dir_all(&folder)?;
+        shape.write(&folder)?;
+    }
+    let mut look = Look::new(dir, folder.clone(), &format!("{shape}, closed"))?;
+    let (_files, store) = look.open("cache")?;
+    look.step("open");
+    // a window high enough for every lane
+    let size = vec2(1600.0, 100.0 * shape.lanes() as f32);
+    let mut host = Host::with_options((&store, TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() }), shape.span()?, size)?;
+    many_runs::first_lane(&mut host, &store)?;
+    look.step("first lane");
+    complete_of(&mut host, &store, u64::from(shape.lanes()))?;
+    look.step("all lanes");
+    many_runs::print_reads(&folder)?;
+    many_runs::print_indexes(&folder)
+}
+
+/// The looks at one long run.
+fn look_at_one(dir: tempfile::TempDir) -> Res<()> {
+    let bytes = number("MIB", 1024)? << 20;
+    let folder = dir.path().join("project");
+    std::fs::create_dir(&folder)?;
+    let closed = number("WRITING", 0)? == 0;
+    let made = write(&folder, bytes, closed)?;
+    let said = format!("{TRACKS} tracks, {}", if closed { "closed" } else { "still written" });
+    let mut look = Look::new(dir, folder, &said)?;
+    let (_files, store) = look.open("cache")?;
+    look.step("open");
 
     let whole = TickSpan::new(Tick(0), Tick(SPAN_TICKS)).ok_or("a span")?;
     let size = vec2(1600.0, 1200.0);
     let options = |refine_bytes: u64| TimelineOptions { refine_bytes, ..TimelineOptions::default() };
     let refine = number("REFINE_KIB", 4096)? << 10;
     complete(&mut Host::with_options((&store, options(0)), whole, size)?, &store)?;
-    step("whole length");
+    look.step("whole length");
     let mut host = Host::with_options((&store, options(refine)), whole, size)?;
     complete(&mut host, &store)?;
-    step("exact");
+    look.step("exact");
 
     look_at(&mut host, &store, ZOOMS)?;
-    step("zoom after it");
+    look.step("zoom after it");
 
     // each of these with a cache of its own, open already: what was read before tells nothing of what it costs
-    let (_files, store) = open("cache of the zoom")?;
-    step("open again");
+    let (_files, store) = look.open("cache of the zoom")?;
+    look.step("open again");
     #[expect(clippy::cast_possible_truncation, reason = "ticks of a window inside the recording")]
     let tick = |part: f64| Tick((part * SPAN_TICKS as f64) as i64);
     let span = |(from, len): (f64, f64)| TickSpan::new(tick(from), tick(from + len)).ok_or("a span");
     look_at(&mut Host::with_options((&store, options(refine)), span(ZOOMS[0])?, size)?, &store, ZOOMS)?;
-    step("zoom");
+    look.step("zoom");
 
-    let (_files, store) = open("cache of the pan")?;
-    step("open again");
+    let (_files, store) = look.open("cache of the pan")?;
+    look.step("open again");
     let first = pans().next().ok_or("a window")?;
     look_at(&mut Host::with_options((&store, options(refine)), span(first)?, size)?, &store, pans())?;
-    step("pan");
+    look.step("pan");
 
-    let (_files, store) = open("cache of the packets")?;
-    step("open again");
+    let (_files, store) = look.open("cache of the packets")?;
+    look.step("open again");
     let mut source = TapePackets::open(store, made.run, &[made.packets])?;
     source.seek(Tick(i64::try_from(PLAY_FROM.as_nanos())?)).map_err(|e| -> Failed { e })?;
     for _ in 0..PLAY.as_secs() * u64::from(FPS) {
@@ -417,14 +477,14 @@ pub(crate) fn run(scratch: &str) -> Res<()> {
         }
     }
     drop(source);
-    step("play packets");
+    look.step("play packets");
 
-    let (files, _store) = open("cache of the copy")?;
-    step("open again");
+    let (files, _store) = look.open("cache of the copy")?;
+    look.step("open again");
     let project = Path::new(SHOWN).join(PROJECT);
     let path = eventfull_store::layout::stream_file(&eventfull_store::layout::files_dir(&project), made.run, made.packets.packets);
     let mut reader = files.reader(&path)?;
     std::io::copy(&mut reader, &mut std::io::sink())?;
-    step("copy");
+    look.step("copy");
     Ok(())
 }

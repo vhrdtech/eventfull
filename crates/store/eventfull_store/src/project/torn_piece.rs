@@ -34,7 +34,7 @@ use super::gather::{in_blocks, units};
 use super::memory::MemoryBound;
 use crate::describe::run_described_by;
 use crate::error::StoreError;
-use crate::kinds::has_tree;
+use crate::kinds::{has_tree, is_chunk};
 use crate::read::read_err;
 use crate::sink::{RunTapes, SinkError};
 use crate::write::{PROJECT_SUMMARY_BLOCK_BYTES_MAX, summary_blocks};
@@ -66,6 +66,11 @@ pub(super) fn hold_tracks<S: ByteSource>(
 /// Whether the piece `resumed` tells of was left without its end and holds chunks with a summary tree written after its last one.
 pub(super) fn is_torn(resumed: &Resumed) -> bool {
     resumed.entries.iter().any(|e| has_tree(e.kind))
+}
+
+/// Whether the piece `resumed` tells of was left without its end before any data: what its cut carried may be torn.
+pub(super) fn may_lack_slots(resumed: &Resumed) -> bool {
+    resumed.after_close.is_none() && resumed.entries.iter().all(|e| !is_chunk(e.kind) && e.kind != BlockKind::Records)
 }
 
 /// Whether the last piece of `src` holds chunks with a summary tree written after its last end: their last summary blocks are not in it.

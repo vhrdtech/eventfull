@@ -27,6 +27,7 @@
 //! the index: the blocks of definitions and entries ([ProjectIndex::shared_before]), and the blocks of the runs not
 //! closed there ([ProjectIndex::owned_before]), their events pages read then.
 
+mod index_ahead;
 mod resume;
 mod tail;
 
@@ -216,6 +217,11 @@ impl ByOwner {
 /// every bundle of the file, so the bytes are shared: a project keeps a set per release of each of its apps.
 pub(crate) type Bundles = BTreeMap<ItemHash, (Vec<u8>, Arc<[u8]>)>;
 
+/// Whether `e` lists a definition.
+fn is_definition(e: &IndexEntry) -> bool {
+    e.track_id == STATE_TRACK_ID && e.state().is_some_and(|s| s.slot.is_definition())
+}
+
 /// Whose each track and clock number of a file is by all its pieces' definitions: every reader's where they name several
 /// owners.
 #[derive(Debug, Default)]
@@ -400,9 +406,12 @@ impl ProjectIndex {
     }
 
     /// The blocks of definitions and entries that start before byte `at` of the file, in file order: each once, as
-    /// (piece, entry).
+    /// (piece, entry). Of a [tail](Self::is_tail) those with entries alone: it [holds](Self::held_definitions) the definitions.
     pub(crate) fn shared_before(&self, at: u64) -> Vec<(usize, IndexEntry)> {
-        self.before(at, |f| f.shared.clone())
+        self.before(at, |f| {
+            let is_read = |n: &u32| !self.is_tail || f.found.entries.get(*n as usize).is_none_or(|e| !is_definition(e));
+            f.shared.iter().copied().filter(is_read).collect()
+        })
     }
 
     /// The blocks of the tracks of `owners` that start before byte `at` of the file `src`, in file order: each once,
@@ -618,11 +627,15 @@ impl ProjectIndex {
         &self.stretches
     }
 
-    /// Where the blocks of definitions and entries lie in the file, and those every reader takes.
+    /// Where the blocks of definitions and entries lie in the file, and those every reader takes. Of a [tail](Self::is_tail)
+    /// those of definitions are left out, which it holds.
     pub(crate) fn shared_blocks(&self) -> Vec<Range<u64>> {
         let pieces = self.infos.iter().zip(&self.pieces).filter_map(|(info, f)| Some((info, f.as_ref()?)));
         pieces
-            .flat_map(|(info, f)| opened_blocks(info, f.shared_entries(), crate::read::CopiesRead::All))
+            .flat_map(|(info, f)| {
+                let is_read = |e: &&IndexEntry| !self.is_tail || !is_definition(e);
+                opened_blocks(info, f.shared_entries().filter(is_read), crate::read::CopiesRead::All)
+            })
             .collect()
     }
 
@@ -1216,14 +1229,14 @@ pub(crate) fn index_at(path: &std::path::Path, open: &Arc<OpenFiles>, newest: bo
     kept(&id, || ProjectIndex::read_file(&files.open(0)?)).ok()
 }
 
-/// The index of each source of `sources` from the first held on that is a piece file, as the process holds it or reads it
+/// The index of each source held of `sources` that is a piece file, as the process holds it or reads it
 /// now; None for one that isn't, or that a reader is to read itself and say why it doesn't read.
 pub(crate) fn indexes_of(sources: &impl PieceSources, newest: bool) -> Vec<Option<Arc<ProjectIndex>>> {
     let index = |i: usize| {
         let file = sources.file(i)?;
         kept(&file.id_now(sources.path(i)?, newest)?, || ProjectIndex::read_file(&file)).ok()
     };
-    (sources.first()..sources.count()).map(index).collect()
+    sources.held().into_iter().flatten().map(index).collect()
 }
 
 #[cfg(test)]

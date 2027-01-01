@@ -21,7 +21,7 @@ use eventfull_view::series::{Extents, SeriesLaneError};
 use eventfull_view::{AxisMove, IdleMode, NO_SPANS, TimeAxis, Viewport, Window};
 
 use crate::lane::layout::LaneBody;
-use crate::lane::reads::{LaneError, Waiting};
+use crate::lane::reads::{LaneError, Waiting, WaitsFor};
 use crate::widget::clips::Shows;
 
 /// The most stretches of a lane laid out alone in one list while the lane is not whole.
@@ -133,7 +133,7 @@ pub(crate) type Lay<'a> = dyn FnMut(&TimeAxis, &mut LaneBody, Option<&Extents>) 
 
 /// What is kept of the lanes of a list over files of another PC, or while runs are being opened.
 #[derive(Debug, Default)]
-pub(super) struct Remotes {
+pub(crate) struct Remotes {
     /// The lanes themselves.
     pub lanes: BTreeMap<LaneTrack, RemoteLane>,
     /// Their icon rows.
@@ -141,10 +141,25 @@ pub(super) struct Remotes {
 }
 
 impl Remotes {
-    /// The worst answer about bytes that are away a read of the lanes, or one made in `reads`, got since the last call.
-    pub(super) fn take_missed(&self, reads: &ReadView) -> Option<Missed> {
-        let views = self.lanes.values().chain(self.rows.values()).map(RemoteLane::view);
-        views.chain([reads]).filter_map(ReadView::take_missed).max()
+    /// The worst answer about bytes that are away a read of each lane's last layout got, or one made in `reads` since the
+    /// last call.
+    pub(super) fn missed(&mut self, reads: &ReadView) -> Option<Missed> {
+        let lanes = self.lanes.values_mut().chain(self.rows.values_mut());
+        lanes.filter_map(RemoteLane::missed).max().max(reads.take_missed())
+    }
+
+    /// Takes in that the lanes `is_due` names, and their icon rows, are laid out now ([RemoteLane::begin_reads]).
+    pub(super) fn begin_reads(&mut self, is_due: impl Fn(LaneTrack) -> bool) {
+        let lanes = self.lanes.iter_mut().chain(&mut self.rows);
+        lanes.filter(|(t, _)| is_due(**t)).for_each(|(_, lane)| lane.begin_reads());
+    }
+
+    /// Runs `read`, whose reads are those of lane `track` where it is kept here.
+    pub(crate) fn read<R>(of: Option<&Self>, track: LaneTrack, read: impl FnOnce() -> R) -> R {
+        match of.and_then(|kept| kept.lanes.get(&track)) {
+            Some(lane) => lane.view().read(read),
+            None => read(),
+        }
     }
 }
 
@@ -159,6 +174,14 @@ pub(crate) struct RemoteLane {
     laid: Option<(TimeAxis, Vec<(f64, f64)>)>,
     /// The body the next layout goes into.
     spare: LaneBody,
+    /// [ReadView::answered] when the last layout began, and the worst that its reads lacked.
+    answered: u64,
+    missed: Option<Missed>,
+    /// What of the lane was not open at the last layout, and the runs of it in view.
+    waits: WaitsFor,
+    front: BTreeSet<RunId>,
+    /// The next frame lays the lane out again: its bins are not all built, or its value range is on its way.
+    pub(super) is_moving: bool,
 }
 
 impl core::fmt::Debug for RemoteLane {
@@ -179,6 +202,45 @@ impl RemoteLane {
     /// The view the lane's reads are made in, on whichever thread.
     pub(crate) fn view(&self) -> &ReadView {
         &self.view
+    }
+
+    /// Takes in that the lane is laid out now: what it lacks is noted anew.
+    pub(crate) fn begin_reads(&mut self) {
+        self.answered = self.view.answered();
+        self.missed = None;
+        self.view.take_missed();
+    }
+
+    /// Whether something the lane lacked may have come since its last layout began.
+    pub(crate) fn is_answered(&self) -> bool {
+        self.view.answered() != self.answered
+    }
+
+    /// Whether runs that opened give the lane, which lacks something if it `is_away`, more than its last layout found.
+    /// `waits` is what of it is not open now.
+    pub(crate) fn may_show_opened(&self, waits: &WaitsFor, is_away: bool) -> bool {
+        let others = match self.missed {
+            Some(missed) => missed == Missed::Opening,
+            // it does not say what it waits for
+            None => is_away && self.waits.is_none(),
+        };
+        self.waits != *waits || (others && !waits.is_of_its_run())
+    }
+
+    /// Notes what of the lane is not open, and its runs in view, `front`.
+    pub(crate) fn wait_for(&mut self, waits: WaitsFor, front: BTreeSet<RunId>) {
+        (self.waits, self.front) = (waits, front);
+    }
+
+    /// The runs of the lane in view that were not open at its last layout.
+    pub(super) fn front(&self) -> &BTreeSet<RunId> {
+        &self.front
+    }
+
+    /// The worst that the lane's reads lacked since its last layout began.
+    pub(crate) fn missed(&mut self) -> Option<Missed> {
+        self.missed = self.missed.max(self.view.take_missed());
+        self.missed
     }
 
     /// Whether what the lane asked for last serves `axis` no more.

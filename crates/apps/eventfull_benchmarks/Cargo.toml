@@ -59,6 +59,8 @@ eventfull_spectrogram = { workspace = true }
 eventfull_selfperf = { workspace = true }
 # remote-look: a project read from another PC
 eventfull_remote_store = { workspace = true }
+# remote-look: what the bytes of an opening hold
+eventfull_query = { workspace = true }
 # signals: eight signals joined, in memory and as series of bits
 eventfull_signal = { workspace = true }
 eventfull_signal_store = { workspace = true }

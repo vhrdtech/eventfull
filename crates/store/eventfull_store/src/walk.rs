@@ -1,15 +1,14 @@
-//! A chain walked on by a follower of ww_tape_fs, every error of it told once ([ChainWalk]).
+//! A chain walked on by a follower of ww_tape_fs, each block seen to be of the file followed ([ChainWalk]).
 //!
-//! A [ChainFollower](ww_tape_fs::follow::ChainFollower) gives some errors again at every call: a caller that takes each for one block
-//! passed over never ends. It also opens a file by its path more than once: for the walk, and again for the blocks it held
-//! back. [ChainWalk::next] therefore says what an error means for the walk, and [id_at] which file a path names, for a
-//! caller that sees that all it takes is of one file.
+//! A [ChainFollower](ww_tape_fs::follow::ChainFollower) tells each error once, loses no block to one, and reads one file as
+//! long as it is open. It doesn't look at the path again: on this machine a file renamed over the one followed goes unseen. A
+//! caller therefore compares the path's file ([id_at]) with the one it began with, before it takes a block.
 
 use std::io::ErrorKind;
 use std::path::Path;
 
 use ww_tape::Cut;
-use ww_tape_fs::follow::{ChainWake, FollowError, Followed};
+use ww_tape_fs::follow::{ChainWake, Ended, FollowError, Followed};
 
 use crate::error::StoreError;
 use crate::files::{FileId, FollowChain, StoreFiles};
@@ -27,71 +26,65 @@ pub(crate) enum Step {
     End,
     /// A block that doesn't hold together with those before: it is handed out next
     Passed,
-    /// The walk reads no further, whatever is written: [ChainWalk::is_damaged] from here on. Whether the call before did not
-    /// say so
-    Stuck { is_new: bool },
-    /// The file is not the one read before, or a read failed that may have lost a block: what was taken is to be read anew, by
-    /// a new walk
+    /// A piece was removed before it was read to its end: the next block is of the first piece there
+    Removed,
+    /// The walk reads no further, whatever is written: said once, [ChainWalk::is_damaged] from here on
+    Stuck,
+    /// The file is not the one read before: what was taken is to be read anew, by a new walk
     Replaced,
 }
 
 /// A [FollowChain] read block by block.
 pub(crate) struct ChainWalk {
     chain: Box<dyn FollowChain>,
-    /// An error that passes with the block after it was given, and no block since
-    passed: bool,
-    /// The walk can't go on, as was said
-    stuck: bool,
-    /// A block may be lost: this walk gives no further one
-    lost: bool,
+    /// A block whose file could not be looked at: given again
+    again: Option<Followed>,
 }
 
 impl ChainWalk {
     /// The walk of `chain`, not begun yet.
     pub(crate) fn new(chain: Box<dyn FollowChain>) -> Self {
-        Self { chain, passed: false, stuck: false, lost: false }
+        Self { chain, again: None }
     }
 
-    /// Give no further block: the last one handed out was not taken.
-    pub(crate) fn lose(&mut self) {
-        self.lost = true;
-    }
-
-    /// The next block there now, or why there is none. An error is a read that failed: the next call
-    /// tries again where the bytes may still come, and says [Step::Replaced] after any other, as ww_tape_fs drops a block held
-    /// back that it can't read again and says nothing of it.
-    pub(crate) fn next(&mut self) -> Result<Step, StoreError> {
-        if self.lost {
-            return Ok(Step::Replaced);
-        }
-        let next = self.chain.try_next();
-        if next.is_ok() {
-            (self.passed, self.stuck) = (false, false);
-        }
+    /// The next block there now, or why there is none. `is_replaced` says whether another file is at the path by now: the
+    /// walk opened its files before, so a block it lets through is of the file followed. After an error of it, or of a read,
+    /// the next call goes on with the same block.
+    pub(crate) fn next(&mut self, is_replaced: impl FnOnce() -> Result<bool, StoreError>) -> Result<Step, StoreError> {
+        let next = match self.again.take() {
+            Some(f) => Ok(Some(f)),
+            None => self.chain.try_next(),
+        };
         match next {
-            Ok(Some(f)) => Ok(Step::Block(f)),
+            Ok(Some(f)) => match is_replaced() {
+                Ok(false) => Ok(Step::Block(f)),
+                Ok(true) => Ok(Step::Replaced),
+                Err(e) => {
+                    self.again = Some(f);
+                    Err(e)
+                }
+            },
+            // a replaced file stays one until a new walk begins
+            Ok(None) if matches!(self.chain.ended(), Some(Ended::Replaced { .. })) => Ok(Step::Replaced),
             Ok(None) => Ok(Step::End),
-            Err(FollowError::Io(e)) => {
-                self.lost = !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::NotConnected);
-                Err(StoreError::read(e))
-            }
-            Err(FollowError::Replaced { .. }) => Ok(Step::Replaced),
-            // the same again without a block between: the walk stands
-            Err(FollowError::Definitions { .. } | FollowError::Track { .. }) if !self.passed => {
-                self.passed = true;
-                Ok(Step::Passed)
-            }
-            // a run of blocks that is too long, and any error a later ww_tape_fs adds
-            Err(_) => {
-                let is_new = !std::mem::replace(&mut self.stuck, true);
-                Ok(Step::Stuck { is_new })
-            }
+            Err(FollowError::Io(e)) => Err(StoreError::read(e)),
+            Err(FollowError::Removed { .. }) => Ok(Step::Removed),
+            Err(_) => Ok(match self.chain.ended() {
+                Some(Ended::Replaced { .. }) => Step::Replaced,
+                Some(_) => Step::Stuck,
+                None => Step::Passed,
+            }),
         }
     }
 
-    /// Whether the walk stopped at bytes that are no good block and that the writer is not writing.
+    /// Whether the walk, which gave every block there now, stopped at bytes that are no good block and that the writer is not
+    /// writing.
     pub(crate) fn is_damaged(&self) -> bool {
-        self.stuck || self.chain.stopped().is_some_and(|c| !matches!(c, Cut::Truncated { .. }))
+        match self.chain.ended() {
+            Some(Ended::Replaced { .. }) => false,
+            Some(_) => true,
+            None => self.chain.stopped().is_some_and(|c| !matches!(c, Cut::Truncated { .. })),
+        }
     }
 
     /// Whether the chain is closed.
@@ -130,23 +123,34 @@ pub(crate) fn replaced_too_often() -> StoreError {
 mod tests {
     use std::collections::VecDeque;
 
-    use ww_tape::DescribeError;
+    use ww_tape::piece::write_close_summary;
+    use ww_tape::{BlockBuf, BlockId, DescribeError, SessionTag};
 
     use super::*;
 
-    /// A chain that gives what it is told to, then its last error at every call.
+    /// A chain that gives what it is told to, then nothing more.
     struct Told {
-        first: VecDeque<Result<Option<Followed>, FollowError>>,
-        then: fn() -> FollowError,
+        steps: VecDeque<Result<Option<Followed>, FollowError>>,
+        ended: Option<Ended>,
     }
 
     impl FollowChain for Told {
         fn try_next(&mut self) -> Result<Option<Followed>, FollowError> {
-            self.first.pop_front().unwrap_or_else(|| Err((self.then)()))
+            let step = self.steps.pop_front().unwrap_or(Ok(None));
+            match &step {
+                Err(FollowError::RunTooLong { offset }) => self.ended = Some(Ended::RunTooLong { offset: *offset }),
+                Err(FollowError::Replaced { piece }) => self.ended = Some(Ended::Replaced { piece: *piece }),
+                _ => {}
+            }
+            step
         }
 
         fn stopped(&self) -> Option<Cut> {
             None
+        }
+
+        fn ended(&self) -> Option<Ended> {
+            self.ended
         }
 
         fn is_closed(&self) -> bool {
@@ -158,49 +162,55 @@ mod tests {
         }
     }
 
-    fn walk(first: Vec<Result<Option<Followed>, FollowError>>, then: fn() -> FollowError) -> ChainWalk {
-        ChainWalk::new(Box::new(Told { first: first.into(), then }))
+    fn walk(steps: impl IntoIterator<Item = Result<Option<Followed>, FollowError>>) -> ChainWalk {
+        ChainWalk::new(Box::new(Told { steps: steps.into_iter().collect(), ended: None }))
     }
 
-    fn definitions() -> FollowError {
-        FollowError::Definitions { offset: 0, error: DescribeError::Unknown }
+    fn step(w: &mut ChainWalk) -> Result<Step, StoreError> {
+        w.next(|| Ok(false))
     }
 
     #[test]
-    fn an_error_that_comes_again_is_told_once() {
-        let mut w = walk(Vec::new(), || FollowError::RunTooLong { offset: 8 });
-        assert!(matches!(w.next(), Ok(Step::Stuck { is_new: true })));
+    fn a_walk_that_ended_is_damaged() {
+        let mut w = walk([Err(FollowError::RunTooLong { offset: 8 })]);
+        assert!(!w.is_damaged());
+        assert!(matches!(step(&mut w), Ok(Step::Stuck)));
         assert!(w.is_damaged());
-        assert!(matches!(w.next(), Ok(Step::Stuck { is_new: false })), "the same place");
-        let mut w = walk(Vec::new(), definitions);
-        assert!(matches!(w.next(), Ok(Step::Passed)), "its block comes next");
-        assert!(matches!(w.next(), Ok(Step::Stuck { is_new: true })), "it did not");
-        assert!(matches!(w.next(), Ok(Step::Stuck { is_new: false })), "never one more block passed over");
+        assert!(matches!(step(&mut w), Ok(Step::End)), "said once");
+        assert!(w.is_damaged());
     }
 
     #[test]
-    fn a_walk_that_can_go_on_is_damaged_no_more() {
-        let mut w = walk(vec![Err(FollowError::RunTooLong { offset: 8 }), Ok(None)], definitions);
-        assert!(matches!(w.next(), Ok(Step::Stuck { is_new: true })));
-        assert!(matches!(w.next(), Ok(Step::End)));
+    fn a_walk_goes_on_after_an_error_of_one_block() {
+        let error = FollowError::Definitions { offset: 0, error: DescribeError::Unknown };
+        let mut w = walk([
+            Err(error),
+            Err(FollowError::Removed { piece: 3 }),
+            Err(FollowError::Io(ErrorKind::Other.into())),
+        ]);
+        assert!(matches!(step(&mut w), Ok(Step::Passed)));
+        assert!(matches!(step(&mut w), Ok(Step::Removed)));
+        assert!(step(&mut w).is_err());
+        assert!(matches!(step(&mut w), Ok(Step::End)));
         assert!(!w.is_damaged());
     }
 
     #[test]
-    fn a_walk_goes_on_after_a_failed_read_only_where_the_bytes_may_come() {
-        let failed = |kind: ErrorKind| Err(FollowError::Io(kind.into()));
-        let mut w = walk(vec![failed(ErrorKind::TimedOut), Ok(None), failed(ErrorKind::Other), Ok(None)], definitions);
-        assert!(w.next().is_err());
-        assert!(matches!(w.next(), Ok(Step::End)));
-        assert!(w.next().is_err());
-        assert!(matches!(w.next(), Ok(Step::Replaced)), "a block may be lost");
+    fn a_replaced_file_is_never_passed_over() {
+        let mut w = walk([Err(FollowError::Replaced { piece: 0 })]);
+        for _ in 0..3 {
+            assert!(matches!(step(&mut w), Ok(Step::Replaced)));
+        }
+        assert!(!w.is_damaged(), "the file there now is another one");
     }
 
     #[test]
-    fn a_replaced_file_is_never_passed_over() {
-        let mut w = walk(Vec::new(), || FollowError::Replaced { piece: 0 });
-        for _ in 0..3 {
-            assert!(matches!(w.next(), Ok(Step::Replaced)));
-        }
+    fn a_block_whose_file_is_not_known_is_given_again() {
+        let block = BlockBuf::new(write_close_summary(b"any", BlockId { session: SessionTag::from_u32(1), seq: 0 }).expect("short"))
+            .expect("a block");
+        let mut w = walk([Ok(Some(Followed { piece: 0, offset: 8, block }))]);
+        assert!(w.next(|| Err(StoreError::read(std::io::Error::from(ErrorKind::Other)))).is_err());
+        assert!(matches!(step(&mut w), Ok(Step::Block(f)) if f.offset == 8));
+        assert!(matches!(step(&mut w), Ok(Step::End)));
     }
 }

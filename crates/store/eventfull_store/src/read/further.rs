@@ -60,6 +60,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             directories: Mutex::new(marks.lock("run.directories"), Default::default()),
             state_reads: Mutex::new(marks.lock("run.state_reads"), Default::default()),
             state_gaps: self.state_gaps.clone(),
+            rule_holes: self.rule_holes.clone(),
             paged_dirs: Mutex::new(marks.lock("run.paged_dirs"), Default::default()),
             event_nodes: Mutex::new(marks.lock("run.event_nodes"), Default::default()),
             grids: Mutex::new(marks.lock("run.grids"), Default::default()),

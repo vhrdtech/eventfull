@@ -251,8 +251,9 @@ pub struct ChunksExplain {
     /// items and its item tree's levels, a series track's stored summary levels, a grid track's space overviews and then
     /// its tiles' summary levels.
     pub levels: Vec<LevelBlocks>,
-    /// Items a run kept in memory dropped with its oldest pieces, all before the first held, when the range reaches
-    /// before the first chunk held: neither held nor lost.
+    /// Items a run kept in memory dropped: those with its oldest pieces, all before the first held, when the range reaches
+    /// before the first chunk held, and those a keep rule let go of between the chunks of the range (CORE-277). Neither
+    /// held nor lost.
     pub dropped: u64,
     /// Bytes held in memory for the range per column, see [Self::held_bytes]: a group's in its column, a block's in
     /// the column its first ordinal is in.
@@ -459,9 +460,21 @@ pub(crate) fn chunks<D: ChunkDir + ?Sized>(dir: &D, cols: &Columns, holding: &Ho
     };
     out.items = dir.held_before(chunks.end) - dir.held_before(chunks.start);
     out.bytes = dir.bytes_before(chunks.end) - dir.bytes_before(chunks.start);
-    out.lost = (last.end_item() - first.first_item).saturating_sub(out.items);
+    let between = dir.holes().part_of((first.first_item, last.end_item())).map(|(first, end)| end - first);
+    let between: u64 = between.sum();
+    out.dropped += between;
+    out.lost = (last.end_item() - first.first_item).saturating_sub(out.items + between);
     let gaps: Vec<usize> = dir.gaps_in(chunks.start + 1..chunks.end);
-    out.lost_stretches = gaps.len();
+    // a gap a keep rule let go of is no loss
+    let lost = |g: &&usize| {
+        let (before, after) = (g.checked_sub(1).and_then(|p| dir.entry(p)), dir.entry(**g));
+        before.zip(after).is_none_or(|(a, b)| !dir.holes().left_of((a.end_item(), b.first_item)).is_empty())
+    };
+    out.lost_stretches = if dir.holes().is_empty() {
+        gaps.len()
+    } else {
+        gaps.iter().filter(lost).count()
+    };
     let held = (holding.held)(chunks.clone());
     let sums = (holding.sums)(chunks.clone());
     let (mut h, mut k) = (0, 0);
@@ -622,11 +635,15 @@ fn stretches<D: ChunkDir + ?Sized>(dir: &D, chunks: Range<usize>, gaps: &[usize]
         let (Some(a), Some(b)) = (g.checked_sub(1).and_then(|p| dir.entry(p)), dir.entry(g)) else {
             continue;
         };
+        let lost = dir.holes().left_of((a.end_item(), b.first_item));
+        let (Some((first, _)), Some((_, end))) = (lost.first().copied(), lost.last().copied()) else {
+            continue;
+        };
         list.add(
             out,
             Stretch {
                 kind: StretchKind::Lost,
-                ordinals: a.end_item()..b.first_item,
+                ordinals: first..end,
                 ticks: (a.last_tick, b.first_tick),
                 place: None,
                 stretches: 1,

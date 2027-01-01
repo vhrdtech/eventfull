@@ -34,6 +34,7 @@ mod file_hold;
 pub mod files;
 mod follow;
 mod gaps;
+mod gone_pieces;
 mod grid_tiles;
 mod grid_writer;
 pub mod head;
@@ -41,6 +42,7 @@ mod held_open;
 pub mod input;
 pub mod item_name;
 mod join;
+mod judge;
 mod keep_hole;
 mod kept_timeline;
 mod kinds;
@@ -125,6 +127,7 @@ pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
+pub use judge::{Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
@@ -146,6 +149,7 @@ pub use paths::{
 pub use placed::LayerPlace;
 pub use project::blob_parts::{BLOB_PART_BYTES, BlobReader, BlobWriter};
 pub use project::hook::{CallHook, HookVerdict};
+pub use project::judges::{JudgeMark, NoJudge};
 pub use project::keep_apply::{HeldPastRule, KeepRuleSet, KeptBy, NoKeepRule};
 pub use project::memory::DroppedOf;
 pub use project::runs_to_remove::RunNeeded;

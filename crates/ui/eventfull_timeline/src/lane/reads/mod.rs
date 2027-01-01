@@ -186,6 +186,26 @@ pub(crate) struct Waiting {
     pub why: Missed,
 }
 
+/// What of a lane is not open yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WaitsFor {
+    /// Its stretches whose run is not.
+    stretches: Vec<Waiting>,
+    /// Why the run the lane is of is not, where bytes of another PC are why.
+    run: Option<Missed>,
+}
+
+impl WaitsFor {
+    /// Whether the run the lane is of is not open.
+    pub(crate) fn is_of_its_run(&self) -> bool {
+        self.run.is_some()
+    }
+
+    pub(crate) fn is_none(&self) -> bool {
+        self.stretches.is_empty() && self.run.is_none()
+    }
+}
+
 /// The ticks the items of a layer take, on the track's clock.
 #[derive(Debug, Clone, Copy)]
 struct LayerReach {
@@ -907,12 +927,12 @@ impl<'r> Readers<'r> {
         core::mem::take(&mut self.followed)
     }
 
-    /// The series tracks whose range is not whole, for the readers over the same runs that take the place of these: their
+    /// The series tracks whose range is not whole, or no lane was drawn on yet, for the readers over the same runs that take the place of these: their
     /// ranges go on where they are, never back to the first samples. One made without a run that was not open yet is not
     /// among them: it is opened again with that run.
     pub(crate) fn take_part_ranges(&mut self) -> BTreeMap<LaneTrack, Series> {
         let mut series = core::mem::take(&mut self.series);
-        series.retain(|_, s| !s.track.is_range_whole() && !s.lacks_run);
+        series.retain(|_, s| s.goes_on());
         series
     }
 
@@ -1028,6 +1048,49 @@ impl<'r> Readers<'r> {
     /// The stretches of `lane` whose run is not open yet, in order.
     pub(crate) fn waiting(&self, lane: LaneTrack) -> &[Waiting] {
         self.runs.waiting.get(&lane).map_or(&[], Vec::as_slice)
+    }
+
+    /// What of the lane of `facts` is not open yet; of run `alone` where it shows that run alone.
+    pub(crate) fn waits_for(&self, facts: &TrackFacts, alone: Option<RunId>) -> WaitsFor {
+        let run = self.runs.failed.get(&alone.unwrap_or(facts.run));
+        WaitsFor {
+            stretches: alone.map_or_else(|| self.waiting(facts.lane()).to_vec(), |_| Vec::new()),
+            run: run.and_then(eventfull_view::away::missed),
+        }
+    }
+
+    /// Whether late items of `facts`' track that the layers read so far leave out came since. It asks for those still to
+    /// come.
+    pub(crate) fn late_came(&mut self, store: &Store, facts: &TrackFacts) -> bool {
+        let Some(t) = self.events.get(&facts.lane()).filter(|t| !t.filling.is_empty()) else {
+            return false;
+        };
+        let state = |r: &JoinedReads<'_>| r.late().map(|l| (l.version(), l.unread(), l.is_away()));
+        let held: Vec<_> = t.filling.iter().filter_map(|k| t.layers.get(*k)).collect();
+        let held: Vec<_> = held.iter().map(|l| (l.reads().run_reads().run(), state(l.reads().run_reads()))).collect();
+        held.into_iter()
+            .any(|(run, was)| self.joined(store, facts, run).map_or(true, |now| state(&now) != was))
+    }
+
+    /// Has the lanes of `tracks` read again over the runs that are open; the value ranges being read go on.
+    pub(crate) fn forget(&mut self, tracks: &BTreeSet<TrackId>) {
+        let kept = |t: &LaneTrack| !tracks.contains(&t.track);
+        self.events.retain(|t, _| kept(t));
+        self.series.retain(|t, s| kept(t) || s.goes_on());
+        self.decoders.retain(|t, _| kept(t));
+        self.digits.retain(|(t, _), _| kept(t));
+        self.orientations.forget(tracks);
+    }
+
+    /// Has what is said beside the lanes, such as by their lights, read again.
+    pub(crate) fn forget_besides(&mut self) {
+        self.lights.clear();
+        self.timeline = None;
+    }
+
+    /// Whether runs being written are read on from their files.
+    pub(crate) fn is_following(&self) -> bool {
+        !self.followed.is_empty()
     }
 
     /// The worst that a stretch of a lane or a run of one waits for; None where every run is open.
@@ -1450,7 +1513,8 @@ impl<'r> Readers<'r> {
     /// ranges lanes share with it, sees what this read found.
     fn read_range_on(&mut self, facts: &TrackFacts) -> Result<(), LaneError> {
         let s = self.series.get_mut(&facts.lane()).ok_or(LaneError::NotReadable)?;
-        if s.track.is_range_whole() {
+        s.widened = !s.track.is_range_whole();
+        if !s.widened {
             return Ok(());
         }
         if s.merge.sources.is_empty() {
@@ -1800,6 +1864,7 @@ impl<'r> Readers<'r> {
             lacks_run,
             live,
             track,
+            widened: false,
             blocks: Vec::new(),
             blocks_fresh: false,
         })
@@ -1827,6 +1892,8 @@ pub(crate) struct Series {
     /// The run being written it follows.
     live: Option<RunId>,
     track: SeriesTrack,
+    /// Its range was read on after the last layout, which did not draw on what that found.
+    widened: bool,
     /// Where its blocks between gaps start in its stretches (TL-27), while [Self::blocks_fresh].
     blocks: Vec<usize>,
     /// The blocks were found from its stretches as they are.
@@ -1834,6 +1901,12 @@ pub(crate) struct Series {
 }
 
 impl Series {
+    /// Whether its range is still being read, or became whole and no lane was drawn on it yet: read anew it would begin at
+    /// the first samples again.
+    fn goes_on(&self) -> bool {
+        (self.widened || !self.track.is_range_whole()) && !self.lacks_run
+    }
+
     /// Takes the new samples of `run`, followed in `followed`: its layers merged again with its newer stretches.
     fn refresh(&mut self, followed: &BTreeMap<RunId, HeldRun>, run: RunId, track: TrackId) -> Result<(), LaneError> {
         self.blocks_fresh = false;

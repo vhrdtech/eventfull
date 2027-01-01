@@ -955,19 +955,7 @@ impl<P: PieceSources> ChainReader<P> {
             while let Some(p) = rest.next_if(|p| p.piece < pp.piece) {
                 all.push(p.clone());
             }
-            let src = self.sources.open(pp.source)?;
-            let mut piece = Vec::new();
-            for k in 0..pp.pages.len() {
-                if let Some(page) = self.puts_page(&src, number, (pp, k), false)? {
-                    let puts = page.iter().filter_map(|e| put_of(e, (pp.piece, pp.source, pp.start), false));
-                    piece.extend(puts.filter(|(n, _)| *n == number).map(|(_, p)| p));
-                }
-            }
-            // in file order, as a piece's entries are listed: the pages of a list mostly are already
-            if !piece.is_sorted_by_key(Put::offset) {
-                piece.sort_by_key(Put::offset);
-            }
-            for p in piece {
+            for p in self.paged_puts(number, pp, false)? {
                 all.push(p);
             }
         }
@@ -977,6 +965,43 @@ impl<P: PieceSources> ChainReader<P> {
         self.work.state_ordered((all.len() - taken) as u64);
         self.state_reads().all.insert(number, (all.clone(), listed.len(), pieces.len()));
         Ok(all)
+    }
+
+    /// The puts of state track `number` in the pages of `pp`, in file order, its pages kept when `keep`.
+    fn paged_puts(&self, number: u32, pp: &PagedPuts, keep: bool) -> Result<Vec<Put>, StoreError> {
+        let src = self.sources.open(pp.source)?;
+        let mut piece = Vec::new();
+        for k in 0..pp.pages.len() {
+            if let Some(page) = self.puts_page(&src, number, (pp, k), keep)? {
+                let puts = page.iter().filter_map(|e| put_of(e, (pp.piece, pp.source, pp.start), false));
+                piece.extend(puts.filter(|(n, _)| *n == number).map(|(_, p)| p));
+            }
+        }
+        // in file order, as a piece's entries are listed: the pages of a list mostly are already
+        if !piece.is_sorted_by_key(Put::offset) {
+            piece.sort_by_key(Put::offset);
+        }
+        Ok(piece)
+    }
+
+    /// The puts of state track `number` in piece `piece`, in chain order, where every put of the pieces before it is at tick
+    /// `at` or earlier, by their pages' rows. None where one is later. No page of another piece is read.
+    pub(super) fn puts_since(&self, number: u32, piece: usize, at: i64) -> Result<Option<PutList>, StoreError> {
+        let (pages, listed) = (self.puts.pages_of(number), self.puts.of(number));
+        let mut before = pages.iter().filter(|pp| pp.piece < piece).flat_map(|pp| pp.pages.iter());
+        if before.any(|page| page.row.latest_end > at) || listed.iter_from(0).any(|p| p.piece < piece && p.tick > at) {
+            return Ok(None);
+        }
+        let mut puts = PutList::default();
+        for p in listed.iter_from(0).filter(|p| p.piece == piece) {
+            puts.push(p.clone());
+        }
+        for pp in pages.iter().filter(|pp| pp.piece == piece) {
+            for p in self.paged_puts(number, pp, true)? {
+                puts.push(p);
+            }
+        }
+        Ok(Some(puts))
     }
 
     /// Whether part of the chain's puts is not known: by the indexes, or a page of puts that didn't read.

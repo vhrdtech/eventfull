@@ -1,6 +1,8 @@
 //! What a track's keep rules let go of, as a reader sees it (CORE-277): the holes of one run's entries, and the item numbers in
 //! them, which no read gives back even where their bytes are still there.
 
+use std::sync::Arc;
+
 use eventfull_core::{Actor, CallOwned, DropWhyOwned, FactRef, HoleOwned, KeepRule, KeepWindow, RunId, SetKeepRule, TrackId};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
@@ -64,20 +66,43 @@ impl KeepHole {
     }
 }
 
-/// Item numbers gone of one run's track: ranges in order, apart.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Gone(Vec<(u64, u64)>);
+/// Item numbers gone of one run's track: ranges in order, apart. A clone shares them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Gone(Arc<[(u64, u64)]>);
+
+impl FromIterator<(u64, u64)> for Gone {
+    /// These ranges, in order and apart; an empty one is left out.
+    fn from_iter<I: IntoIterator<Item = (u64, u64)>>(ranges: I) -> Self {
+        Self(ranges.into_iter().filter(|(first, end)| first < end).collect())
+    }
+}
 
 impl Gone {
     /// Those of `holes`, in order of item number.
     pub(crate) fn of<'a>(holes: impl Iterator<Item = &'a KeepHole>) -> Self {
         // one without an item, of a bank, has no number
-        Self(holes.map(|h| h.items).filter(|(first, end)| first < end).collect())
+        holes.map(|h| h.items).collect()
     }
 
     pub(crate) fn has(&self, number: u64) -> bool {
         let i = self.0.partition_point(|(_, end)| *end <= number);
         self.0.get(i).is_some_and(|(first, _)| *first <= number)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The ranges, in order.
+    pub(crate) fn ranges(&self) -> impl ExactSizeIterator<Item = (u64, u64)> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The parts of the numbers `from..to` that are gone, in order.
+    pub(crate) fn part_of(&self, (from, to): (u64, u64)) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let i = self.0.partition_point(|(_, end)| *end <= from);
+        let reaching = self.0.iter().skip(i).take_while(move |(first, _)| *first < to);
+        reaching.map(move |(first, end)| ((*first).max(from), (*end).min(to)))
     }
 
     /// The parts of the numbers `from..to` that are not gone, in order.
@@ -120,9 +145,8 @@ impl Store {
     /// past the window, without a further question. The same as [Store::call] of a [SetKeepRule], and it says whether the rule
     /// takes effect.
     ///
-    /// Pieces go from the front of a track only, and no rule covers what was recorded before it. So a rule set on a track that
-    /// has data already lets go of nothing yet ([KeepRuleSet::kept_by]): set it before the track's first item. A new rule in
-    /// place of another goes on where that one was.
+    /// No rule covers what was recorded before it: that stays, and is told ([KeepRuleSet::kept_by]), while all recorded from then
+    /// on goes as the rule says. A new rule in place of another goes on where that one was.
     ///
     /// # Errors
     ///
@@ -137,8 +161,9 @@ impl Store {
         Ok(KeepRuleSet { entry, kept_by })
     }
 
-    /// The tracks being written of a memory store that hold more than their keep rules say: how much, and what keeps it. No
-    /// setting of a rule bounds that yet, so an app shows it. Empty for a store of a file or a folder, which lets go of nothing.
+    /// The tracks being written of a memory store that hold more than their keep rules say: how much, and what keeps it.
+    /// Kept stretches hold at most what the rule says and one batch of pieces on their way out; data from before the rule has no
+    /// such bound, so an app shows it. Empty for a store of a file or a folder, which lets go of nothing.
     pub fn held_past_rule(&self) -> Vec<HeldPastRule> {
         self.inner.project.inner().held_past_rule()
     }
@@ -150,7 +175,7 @@ mod tests {
 
     #[test]
     fn numbers_in_a_hole_are_gone_and_the_rest_is_left() {
-        let gone = Gone(vec![(0, 10), (20, 30)]);
+        let gone: Gone = [(0, 10), (12, 12), (20, 30)].into_iter().collect();
         let has: Vec<u64> = (0..32).filter(|n| gone.has(*n)).collect();
         assert_eq!(has, (0..10).chain(20..30).collect::<Vec<_>>());
         assert_eq!(gone.left_of((0, 40)), [(10, 20), (30, 40)]);
@@ -158,5 +183,7 @@ mod tests {
         assert_eq!(gone.left_of((12, 25)), [(12, 20)]);
         assert_eq!(gone.left_of((30, 31)), [(30, 31)]);
         assert_eq!(Gone::default().left_of((3, 5)), [(3, 5)]);
+        assert_eq!(gone.part_of((5, 25)).collect::<Vec<_>>(), [(5, 10), (20, 25)]);
+        assert_eq!(gone.part_of((10, 20)).count(), 0);
     }
 }

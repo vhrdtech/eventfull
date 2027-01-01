@@ -73,6 +73,8 @@ pub(crate) struct MemTapes {
     loaded_end: u64,
     /// How often a compact wrote the pieces anew: a piece of another number holds other bytes under the same seq
     compacts: u64,
+    /// The first piece a writer taken up again looks for ([Self::behind_holes])
+    resume_from: u64,
 }
 
 /// Where a piece of [MemTapes] is.
@@ -99,6 +101,7 @@ impl MemTapes {
             written: PiecePlace::new(marks),
             loaded_end: end,
             compacts: 0,
+            resume_from: 0,
         }
     }
 
@@ -111,6 +114,7 @@ impl MemTapes {
             written: PiecePlace::new(marks),
             loaded_end: 0,
             compacts: self.compacts + 1,
+            resume_from: 0,
         }
     }
 
@@ -182,6 +186,15 @@ impl MemTapes {
     pub(crate) fn first(&self) -> Result<Option<u64>, StoreError> {
         let memory = self.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
         Ok(memory.into_iter().chain(self.file().and_then(|f| f.first())).min())
+    }
+
+    /// These for a writer that goes on with the chain: it looks for no piece before the last hole a keep rule left. ww_tape
+    /// resumes a chain whose front is gone, and refuses one with a hole that no close names.
+    pub(crate) fn behind_holes(&self) -> Result<Self, StoreError> {
+        let seqs = self.memory.keys().map_err(StoreError::read)?;
+        let before_hole = seqs.iter().zip(seqs.iter().skip(1)).rposition(|(a, b)| a + 1 < *b);
+        let resume_from = before_hole.and_then(|i| seqs.get(i + 1)).copied().unwrap_or(0);
+        Ok(Self { resume_from, ..self.clone() })
     }
 
     /// The seq of the newest piece held; None when none is.
@@ -495,6 +508,7 @@ impl PieceStore for RunTapes {
         match self {
             Self::Files(t) => t.files.first_from(from).map_err(SinkError::File),
             Self::Memory(t) => {
+                let from = from.max(t.resume_from);
                 let memory = PieceStore::first_from(&t.memory, from).map_err(SinkError::Memory)?;
                 let spilled = t.file().and_then(|f| f.seqs().into_iter().find(|s| *s >= from));
                 Ok(memory.into_iter().chain(spilled).min())

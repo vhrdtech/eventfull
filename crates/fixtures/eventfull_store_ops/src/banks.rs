@@ -5,17 +5,18 @@
 //! - every read gives each change, gap and level said anew before the tick passed once, in order;
 //! - a copy of the files taken at any moment, as a kill leaves them, opens and gives all of that before some tick, which is
 //!   no earlier than the last seal's;
-//! - a keep rule lets go of the oldest alone, which its entries name, and every read gives the rest;
+//! - a keep rule lets go of what its entries name, never of a tick that a stretch keeps, and every read gives the rest;
 //! - a close, a compact, a reopen and a spill change nothing of it, and the file's state is what its entries make.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{KeepRule, KeepWindow, RunId, TrackId};
+use eventfull_core::{CallOwned, KeepRule, KeepWindow, KeptSpan, KeptStretchOwned, NamedByOwned, RunId, TrackId};
 use eventfull_store::{
     Aborted, BankChain, BankOptions, BankWriter, CloseAs, Instants, MemoryBound, Refused, RunReader, Store, StoreError, StoreOptions,
     StoreWriter,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use exact_units::{Bytes, Nanos};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::bank::{LevelsDefOwned, SignalDefOwned, SignalLevels};
@@ -59,6 +60,8 @@ pub enum BankOp {
     Spill,
     /// Pass up to 64 stretches of 4 ticks in which nothing changes, each written as a chunk.
     Quiet { chunks: u8 },
+    /// Keep `len` ticks from `back` before the tick passed on, one at least, where a rule is set.
+    Keep { back: u8, len: u8 },
     /// Read the bank and check it.
     Read,
     /// Copy the files as they are, open the copy and check it.
@@ -173,6 +176,10 @@ struct Check {
     /// The file it lies in
     file: Option<PathBuf>,
     copies: u32,
+    /// The ticks that stretches keep, those gone before left out
+    kept: BTreeSet<i64>,
+    /// The most holes the bank had at once
+    holes: usize,
     /// Goes last
     dir: tempfile::TempDir,
 }
@@ -182,9 +189,18 @@ pub fn check_banks(ops: &[BankOp]) -> Result<(), BanksMismatch> {
     check_banks_seen(ops).map(drop)
 }
 
-/// [check_banks], and up to which tick the keep rule let go.
-pub fn check_banks_seen(ops: &[BankOp]) -> Result<i64, BanksMismatch> {
-    let mut gone = 0;
+/// What the keep rule did in a check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BanksSeen {
+    /// The tick behind the last one it let go of
+    pub gone_to: i64,
+    /// The most holes the bank had at once
+    pub holes: usize,
+}
+
+/// [check_banks], and what the keep rule did.
+pub fn check_banks_seen(ops: &[BankOp]) -> Result<BanksSeen, BanksMismatch> {
+    let mut seen = BanksSeen::default();
     for (backing, chain, is_ruled) in [
         (Backing::Memory, BankChain::Shared, false),
         (Backing::File, BankChain::Shared, false),
@@ -197,10 +213,11 @@ pub fn check_banks_seen(ops: &[BankOp]) -> Result<i64, BanksMismatch> {
             c.apply(op)?;
         }
         c.kill()?;
-        gone = gone.max(c.gone_to(&c.store));
+        seen.gone_to = seen.gone_to.max(c.gone(&c.store).last().map_or(0, |(_, end)| *end));
+        seen.holes = seen.holes.max(c.holes);
         c.finish()?;
     }
-    Ok(gone)
+    Ok(seen)
 }
 
 fn def((number, clock): (u32, u32)) -> ww_tape::TrackDefOwned {
@@ -270,6 +287,8 @@ impl Check {
             track,
             file,
             copies: 0,
+            kept: BTreeSet::new(),
+            holes: 0,
             dir,
         })
     }
@@ -330,9 +349,34 @@ impl Check {
                 }
                 Ok(())
             }
+            BankOp::Keep { back, len } => self.keep(i64::from(back), i64::from(len)),
             BankOp::Read => self.read(),
             BankOp::Kill => self.kill(),
         }
+    }
+
+    fn keep(&mut self, back: i64, len: i64) -> Result<(), BanksMismatch> {
+        if !self.is_ruled {
+            return Ok(());
+        }
+        let from = (self.model.known_to - back).max(0);
+        let to = from + len.max(1);
+        let kept = KeptStretchOwned {
+            run: self.run,
+            spans: vec![KeptSpan {
+                track: self.track,
+                span: TickSpan::new(Tick(from), Tick(to)).expect("in order"),
+            }],
+            by: NamedByOwned::Hand,
+            item: None,
+            why: None,
+            instead_of: None,
+        };
+        let gone = self.gone(&self.store);
+        self.store.call(CallOwned::KeptStretch(kept)).map_err(refused("keep"))?;
+        let is_gone = |t: &i64| gone.iter().any(|(a, b)| a <= t && t < b);
+        self.kept.extend((from..to).filter(|t| !is_gone(t)));
+        Ok(())
     }
 
     fn close(&mut self) -> Result<(), BanksMismatch> {
@@ -382,7 +426,8 @@ impl Check {
         self.read()
     }
 
-    fn read(&self) -> Result<(), BanksMismatch> {
+    fn read(&mut self) -> Result<(), BanksMismatch> {
+        self.holes = self.holes.max(self.gone(&self.store).len());
         let run = self.store.read_run(self.run).map_err(refused("read"))?;
         let known_to = self.told("read", (&self.store, &run))?;
         if known_to != self.model.told_to() {
@@ -413,18 +458,27 @@ impl Check {
     /// Hold what `run` tells of the bank against the model, up to the tick it is known to, which is given back.
     fn told(&self, at: &'static str, (store, run): (&Store, &RunReader)) -> Result<i64, BanksMismatch> {
         let bank = run.bank(self.track).map_err(refused(at))?;
-        let gone = self.gone_to(store);
-        let holes = store.dropped_by_rules(self.run, self.track);
-        if holes.len() > 1 || (gone > 0 && !self.is_ruled) {
-            return Err(differs(at, format!("more than the oldest went: {holes:?}")));
+        let gone = self.gone(store);
+        if !gone.is_empty() && !self.is_ruled {
+            return Err(differs(at, format!("no rule lets go: {gone:?}")));
         }
-        if bank.chunks().first().is_some_and(|c| c.first_tick < gone) {
-            return Err(differs(at, format!("a chunk before tick {gone}, where a hole ends")));
+        if let Some((t, hole)) = gone.iter().find_map(|(a, b)| Some((self.kept.range(a..b).next()?, (a, b)))) {
+            return Err(differs(at, format!("tick {t} is kept, and went with {hole:?}")));
+        }
+        let is_in_hole = |t: i64| gone.iter().any(|(a, b)| *a <= t && t < *b);
+        if let Some(c) = bank.chunks().iter().find(|c| is_in_hole(c.first_tick)) {
+            return Err(differs(at, format!("a chunk from tick {} on in a hole: {gone:?}", c.first_tick)));
         }
         for signal in 0..BANK_SIGNALS {
             let got = said(run, &bank, signal as u32).map_err(|why| differs(at, why))?;
             let want = self.model.before(signal, bank.known_to());
-            let want = if gone > 0 { from(&want, gone) } else { want };
+            let want = gone.iter().fold(want, |said, hole| without(&said, *hole));
+            // where a signal is lost at the tick at which the chunk behind a hole starts, that chunk still says what it was
+            let (got, want) = if gone.is_empty() {
+                (got, want)
+            } else {
+                (one_each_tick(&got), one_each_tick(&want))
+            };
             if got != want {
                 return Err(BanksMismatch::Said { at, signal, got, want });
             }
@@ -432,9 +486,18 @@ impl Check {
         Ok(bank.known_to())
     }
 
-    /// The tick before which a keep rule let all go, as the entries of `store` say; 0 where none did.
-    fn gone_to(&self, store: &Store) -> i64 {
-        store.dropped_by_rules(self.run, self.track).last().map_or(0, |h| h.span.end().0)
+    /// The ticks that a keep rule let go of, each stretch from its first tick to behind its last, in order, as the entries of
+    /// `store` say.
+    fn gone(&self, store: &Store) -> Vec<(i64, i64)> {
+        let mut gone: Vec<(i64, i64)> = Vec::new();
+        for h in store.dropped_by_rules(self.run, self.track) {
+            let (from, to) = (h.span.start().0, h.span.end().0);
+            match gone.last_mut() {
+                Some((_, end)) if *end == from => *end = to,
+                _ => gone.push((from, to)),
+            }
+        }
+        gone
     }
 
     fn finish(mut self) -> Result<(), BanksMismatch> {
@@ -510,11 +573,27 @@ fn said(run: &RunReader, bank: &eventfull_store::BankReader, signal: u32) -> Res
     Ok(said)
 }
 
-/// What is left of `said` from tick `at` on: what the signal was up to there, as the chunk there begins with it, then the rest.
-fn from(said: &[Said], at: i64) -> Vec<Said> {
-    let (gone, rest) = said.split_at(said.partition_point(|(t, _)| *t < at));
-    let there = gone.last().and_then(|(_, v)| *v);
-    there.map(|v| (at, Some(v))).into_iter().chain(rest.iter().copied()).collect()
+/// What is left of `said` without the ticks from `from` up to `to`: the signal is not known there, and the chunk behind them
+/// begins with what it was by then.
+fn without(said: &[Said], (from, to): (i64, i64)) -> Vec<Said> {
+    let before = said.get(..said.partition_point(|(t, _)| *t < from)).unwrap_or_default();
+    let (until, behind) = said.split_at(said.partition_point(|(t, _)| *t <= to));
+    let known = |said: &[Said]| said.last().and_then(|(_, v)| *v);
+    let lost = known(before).map(|_| (from, None));
+    let again = known(until).map(|v| (to, Some(v)));
+    before.iter().copied().chain(lost).chain(again).chain(behind.iter().copied()).collect()
+}
+
+/// `said` with the last word of each tick alone, where it is news.
+fn one_each_tick(said: &[Said]) -> Vec<Said> {
+    let mut out: Vec<Said> = Vec::new();
+    for (i, (t, v)) in said.iter().enumerate() {
+        let is_last = said.get(i + 1).is_none_or(|(next, _)| next != t);
+        if is_last && out.last().and_then(|(_, v)| *v) != *v {
+            out.push((*t, *v));
+        }
+    }
+    out
 }
 
 fn differs(at: &'static str, why: String) -> BanksMismatch {

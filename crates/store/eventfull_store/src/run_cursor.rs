@@ -840,7 +840,15 @@ impl RunCursor {
             return Ok(Next { ahead, start, complete: start, after });
         }
         if next < sealed {
-            let missing = |to| Ok(Next::of(Ahead::Gap(next..to, CursorHeld::Missing)));
+            let missing = |to| {
+                // what a keep rule let go of between two chunks is not missing
+                let hole = chain.holes(track).part_of((next, to)).next();
+                Ok(Next::of(match hole {
+                    Some((first, end)) if first <= next => Ahead::Gap(next..end, CursorHeld::Dropped),
+                    Some((first, _)) => Ahead::Gap(next..first, CursorHeld::Missing),
+                    None => Ahead::Gap(next..to, CursorHeld::Missing),
+                }))
+            };
             return match first {
                 None => missing(sealed),
                 Some(chunk) if chunk.first_item > next => missing(chunk.first_item),

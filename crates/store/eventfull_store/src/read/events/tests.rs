@@ -964,6 +964,7 @@ fn a_lost_chunk_is_never_a_smaller_count() {
         tail_damage: Vec::new(),
         tail_damage_places: 0,
         dropped: None,
+        dropped_between: Vec::new(),
     };
     for (span, want) in [
         (ticks(15_000, 45_000), count(2500, 0, &[], &[4000..5000])),
