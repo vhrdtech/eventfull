@@ -64,6 +64,9 @@ fn expected(take: &Take) -> [Track; 2] {
                 notes.gaps.push((noted, (*count).into()));
                 noted += u64::from(*count);
             }
+            Piece::Change { .. } | Piece::SignalLost { .. } | Piece::Reached(_) | Piece::ChangesLost(_) => {
+                panic!("signals are told by their digest: {piece:?}")
+            }
         }
     }
     (sound.end, notes.end) = (Some(n), Some(noted));

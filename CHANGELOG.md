@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `check_pipeline` covers banks: `Tape::bank` makes one, and gaps are put into it (FEED-11).
 - A reader module records banks of digital signals: `Recording::change`, `lose`, `advance`, and `gap` for a whole bank (DATA-10).
 - `check_recordings` covers banks: `RecordedTrack::bank` tells what each signal did, however the feed was cut (DATA-10).
+- The guide to modules tells how a reader writes digital signals (DATA-10).
 - `BankCursor` of `eventfull_store` reads a bank from a tick on, sealed and open, and goes on as it grows (FEED-11).
 - The bench `remote-look` takes `RUNS=`: a gathered project of many runs, each step measured apart (CORE-247).
 - `ReadView::answered` and `SourceView::answered` tell whether something a view lacked came; an own `SourceView` adds it (CORE-247).

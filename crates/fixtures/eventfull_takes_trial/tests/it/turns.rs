@@ -16,7 +16,9 @@ use eventfull_reader_module::api::{
 use eventfull_reader_module::value;
 use eventfull_store::{MemoryBound, RunOptions, Store, StoreOptions};
 use eventfull_table_host::{FeedLink, Opening, OwnError, Progress, RecordingSink, RunError, TURN};
-use eventfull_takes_trial::{DIGEST, LEVELS, TakesSettings, digest, made, record, takes, takes_file};
+use eventfull_takes_trial::{
+    DIGEST, LEVELS, SIGNALS_DIGEST, TakesSettings, digest, made, made_signals, record, recorded, signals_digest, takes, takes_file,
+};
 use exact_units::Bytes;
 use wasm_bindgen_test::wasm_bindgen_test;
 use web_time::Instant;
@@ -134,6 +136,21 @@ fn a_page_gets_the_runs_that_a_program_gives() {
     wasm_bindgen_test::console_log!("{said}");
     #[cfg(not(target_family = "wasm"))]
     println!("{said}");
+}
+
+/// A page and a program are both held to what the file says, and so to each other.
+#[wasm_bindgen_test(unsupported = test)]
+fn a_page_gets_the_signals_that_the_file_has() {
+    let file = takes_file(&[], &[made_signals(12_000)]);
+    let (module, store) = (takes(), memory());
+    let link = FeedLink::in_app(|request, carrier| module.attach(request, carrier));
+    let mut sink = recordings(&store);
+    let began = Instant::now();
+    let now = move || began.elapsed();
+    let (ended, _) = turns(read(&module, &link, &file, &mut sink, now, TURN, &goes_on), now);
+    ended.unwrap();
+    let recorded = recorded(&store, &sink.stored()[0]).unwrap();
+    assert_eq!(signals_digest(&recorded).unwrap(), SIGNALS_DIGEST);
 }
 
 /// A stop between two turns is heard in the next one, and the module and the store hear of it.
