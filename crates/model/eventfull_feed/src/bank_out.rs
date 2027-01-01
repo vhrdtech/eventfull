@@ -1,21 +1,24 @@
-//! A bank of digital signals that a pipeline puts out.
+//! A bank of digital signals as an author puts it out, one change of a signal at a time.
 
 use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
 use std::sync::Arc;
 
-use eventfull_feed::{BankLevels, LevelsBatch, LevelsRun, TrackForm, TrackShape};
 use eventfull_feed_api::GapCause as FeedCause;
 use eventfull_signal::{Alphabet, GapCause, Levels, LevelsBuf};
 use eventfull_time::Tick;
-use shrink_wrap::prelude::*;
 use ww_tape::levels::{Alphabet as TapeAlphabet, BankShape, LevelBuf};
-use ww_tape::{DescribeOwned, ItemNum, TrackDefOwned, TrackKindOwned, TrackNum};
+use ww_tape::{ItemNum, TrackNum};
 
-use crate::{Result, failed};
+use crate::levels::{BankLevels, LevelsBatch, LevelsRun, change_size};
 
 /// A bank that comes out: what was put and is not complete yet.
+///
+/// The changes of a signal are put in order of time, those of different signals in any order. What is put after
+/// [known_to](Self::known_to) waits until it is [taken](Self::take).
 #[derive(Debug)]
-pub(crate) struct BankOut {
+pub struct BankOut {
     track: TrackNum,
     /// The levels at the end of what was taken
     levels: BankLevels,
@@ -27,6 +30,8 @@ pub(crate) struct BankOut {
     /// The ticks of the last thing put, and of the first one not taken
     last: Option<Tick>,
     first: Option<Tick>,
+    /// The bytes of what was put and not taken
+    size: usize,
 }
 
 /// How far what was taken of a bank goes.
@@ -42,11 +47,35 @@ enum At {
 
 /// What comes of a bank next.
 #[derive(Debug)]
-pub(crate) enum BankPiece {
+pub enum BankPiece {
+    /// What it does over a stretch of time.
     Levels(LevelsBatch),
-    /// Nothing is known from here to the next levels
+    /// Nothing is known from here to the next levels.
     Gap(FeedCause),
 }
+
+/// What an author cannot put into a bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BankMisuse {
+    /// The bank has no signal of this number.
+    NoSignal(u32),
+    /// The levels are of another width, or of wires that this signal does not take.
+    Levels(u32),
+    /// A signal does something at the last tick there is: no time after it can say that it is complete.
+    LastTick(u32),
+}
+
+impl fmt::Display for BankMisuse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSignal(signal) => write!(f, "it puts signal {signal}, which its bank does not have"),
+            Self::Levels(signal) => write!(f, "these are no levels of signal {signal}"),
+            Self::LastTick(signal) => write!(f, "signal {signal} changes at the last tick there is"),
+        }
+    }
+}
+
+impl Error for BankMisuse {}
 
 impl BankOut {
     /// The bank of `shape` that comes out as `track`.
@@ -59,6 +88,7 @@ impl BankOut {
             now: BTreeMap::new(),
             last: None,
             first: None,
+            size: 0,
         }
     }
 
@@ -67,6 +97,19 @@ impl BankOut {
         let Some(signal) = signal else { return self.last };
         let run = self.runs.get(&signal)?.last()?;
         run.gap.map(|(at, _)| at).or_else(|| run.changes.ticks().last().copied().map(Tick))
+    }
+
+    /// Up to where it is told: what is taken next begins there. None while no signal is known.
+    pub fn known_to(&self) -> Option<Tick> {
+        match self.at {
+            At::Told(at) => Some(at),
+            At::Unknown | At::Untold(_) => None,
+        }
+    }
+
+    /// The bytes of what was put and is not taken, about. What it holds for each signal of the bank is not in it.
+    pub fn size(&self) -> usize {
+        self.size
     }
 
     /// The level of `signal` after all that was put.
@@ -78,15 +121,18 @@ impl BankOut {
     }
 
     /// `signal` is `level` from `at` on. Whether that is new.
-    pub fn change(&mut self, signal: u32, at: Tick, level: Levels<'_>) -> Result<bool> {
-        let of = self.levels.shape().signal(signal).ok_or_else(|| no_signal(signal))?;
+    pub fn change(&mut self, signal: u32, at: Tick, level: Levels<'_>) -> Result<bool, BankMisuse> {
+        let of = self.levels.shape().signal(signal).ok_or(BankMisuse::NoSignal(signal))?;
         let alphabet = match of.alphabet {
             TapeAlphabet::Two => Alphabet::Two,
             TapeAlphabet::Four => Alphabet::Four,
             TapeAlphabet::Nine => Alphabet::Nine,
         };
         if !level.are_valid(of.width.get().into(), alphabet) {
-            return Err(failed(format!("The module is faulty: these are no levels of signal {signal}.")));
+            return Err(BankMisuse::Levels(signal));
+        }
+        if at.0 == i64::MAX {
+            return Err(BankMisuse::LastTick(signal));
         }
         if self.level(signal, &mut LevelBuf::default()) == Some(level) {
             return Ok(false);
@@ -98,16 +144,18 @@ impl BankOut {
         if let Some(run) = runs.last_mut() {
             run.changes.push(at.0, level);
         }
-        let mut now = LevelsBuf::default();
-        now.set(level);
-        self.now.insert(signal, Some(now));
+        self.now.entry(signal).or_default().get_or_insert_default().set(level);
+        self.size = self.size.saturating_add(change_size(of));
         self.put(at);
         Ok(true)
     }
 
     /// `signal` is not known from `at` on. Whether that is new.
-    pub fn lose(&mut self, signal: u32, at: Tick, cause: GapCause) -> Result<bool> {
-        let of = self.levels.shape().signal(signal).ok_or_else(|| no_signal(signal))?;
+    pub fn lose(&mut self, signal: u32, at: Tick, cause: GapCause) -> Result<bool, BankMisuse> {
+        let of = self.levels.shape().signal(signal).ok_or(BankMisuse::NoSignal(signal))?;
+        if at.0 == i64::MAX {
+            return Err(BankMisuse::LastTick(signal));
+        }
         if self.level(signal, &mut LevelBuf::default()).is_none() {
             return Ok(false);
         }
@@ -119,6 +167,8 @@ impl BankOut {
             run.gap = Some((at, cause));
         }
         self.now.insert(signal, None);
+        // what follows it is a run of its own
+        self.size = self.size.saturating_add(size_of::<LevelsRun>());
         self.put(at);
         Ok(true)
     }
@@ -155,12 +205,14 @@ impl BankOut {
         if until == to {
             self.levels = all.levels_at_end();
             self.now.clear();
-            self.first = None;
+            (self.first, self.size) = (None, 0);
             return Some(all);
         }
         let (taken, rest) = all.split(until);
         let begins = |run: &LevelsRun| run.changes.ticks().first().copied().map(Tick).or(run.gap.map(|(at, _)| at));
         self.first = rest.runs.iter().filter_map(begins).min();
+        let losses = rest.runs.iter().filter(|run| run.gap.is_some()).count();
+        self.size = rest.changes_size().saturating_add(losses.saturating_mul(size_of::<LevelsRun>()));
         self.levels = rest.start;
         for run in rest.runs {
             self.runs.entry(run.signal).or_default().push(run);
@@ -195,24 +247,4 @@ impl BankOut {
         }
         was_told
     }
-}
-
-/// The signals of the bank `def`; None for a track of another kind.
-///
-/// # Errors
-///
-/// They make no bank.
-pub(crate) fn shape_of(def: &TrackDefOwned) -> Result<Option<Arc<BankShape>>> {
-    if !matches!(def.kind, TrackKindOwned::Levels(_)) {
-        return Ok(None);
-    }
-    let record = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(|e| failed(format!("{e:?}")))?;
-    match TrackForm::read(&record).map_err(failed)?.shape {
-        TrackShape::Levels(shape) => Ok(Some(shape)),
-        _ => Ok(None),
-    }
-}
-
-fn no_signal(signal: u32) -> crate::Error {
-    failed(format!("The module is faulty: it puts signal {signal}, which its bank does not have."))
 }

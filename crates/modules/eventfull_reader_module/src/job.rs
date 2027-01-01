@@ -11,13 +11,14 @@ use eventfull_module_api::misleads;
 use eventfull_module_kit::{Result, Talk, Turn, failed, own_fault};
 use eventfull_reader_api::{
     FoundOwned, JobCheck, LeftOutOwned, NextOwned, PartOwned, PartShapeOwned, ReadBreach, RecordingOwned, RequestOwned, RestOwned,
-    StartOwned, StepOwned, WantedOwned, WantedRecordingOwned,
+    SIGNAL_TEXT_MAX, StartOwned, StepOwned, WantedOwned, WantedRecordingOwned,
 };
 use eventfull_table_api::{
     ConditionOwned, ConditionValueOwned, JobErrorOwned, JobId, KindOwned, NAME_MAX, NoteOwned, SENTENCE_MAX, is_text, name, sentence,
 };
 use exact_units::Ppm;
-use ww_tape::TrackNum;
+use ww_tape::bank::LevelsDefOwned;
+use ww_tape::{TrackKindOwned, TrackNum};
 
 use crate::desk::{Answer, Question};
 use crate::feed::{Feed, Track, Written, faulty};
@@ -179,14 +180,14 @@ impl Job {
         let recording = *recording;
         let found = self.check.found().and_then(|found| found.recordings.get(usize::from(recording)));
         let said = found.cloned().ok_or_else(|| refused(NOTHING_OPEN))?;
-        let lanes = said.tracks.iter().map(|track| (track.def.number, tracks.get(&track.def.number).map(Track::lanes)));
-        let lanes = lanes.collect();
+        let holds = said.tracks.iter().map(|track| (track.def.number, tracks.get(&track.def.number).map(Track::holds)));
+        let holds = holds.collect();
         let told = |error: JobErrorOwned| FeedErrorOwned::Refused(error.with_sentences().to_string());
         let feed = Feed::begin((recording, &said), tracks.clone(), request, carrier).map_err(told)?;
         self.check.attached(request.number).map_err(|e| FeedErrorOwned::Bad(e.to_string()))?;
         feed.defined(&said, &mut self.check).map_err(told)?;
         self.feed = Some(feed);
-        self.talk.answer(Answer::Opened(lanes));
+        self.talk.answer(Answer::Opened(holds));
         self.due = Due::Start;
         Ok(())
     }
@@ -257,6 +258,7 @@ impl Job {
             Question::Rest(done) => self.rest(done),
             Question::Open(recording) => self.open(recording).map(Some),
             Question::Write(track, what) => self.write(track, what),
+            Question::Wrong(error) => Err(error),
             Question::Finish => self.finish(),
         }
     }
@@ -371,12 +373,33 @@ fn shown_recording(recording: &mut RecordingOwned) {
     for track in &mut recording.tracks {
         fit_name(&mut track.def.label);
         for dimension in &mut track.def.dimensions {
-            for text in [&mut dimension.name, &mut dimension.value] {
-                if text.contains(misleads) {
-                    *text = text.replace(misleads, " ");
-                }
-            }
+            fit_text(&mut dimension.name);
+            fit_text(&mut dimension.value);
         }
+        if let TrackKindOwned::Levels(bank) = &mut track.def.kind {
+            shown_bank(bank);
+        }
+    }
+}
+
+/// The names of a bank: of its signals, the scopes they stand in, and their values.
+fn shown_bank(bank: &mut LevelsDefOwned) {
+    let scopes = bank.scopes.iter_mut().flat_map(|scope| [&mut scope.name, &mut scope.kind]);
+    let values = bank.value_names.iter_mut().flat_map(|values| &mut values.names).map(|value| &mut value.name);
+    let signals = bank.signals.iter_mut().map(|signal| &mut signal.type_name);
+    let names = bank.names.iter_mut().map(|name| &mut name.name);
+    for text in signals.chain(scopes).chain(names).chain(values) {
+        fit_text(text);
+        if text.len() > SIGNAL_TEXT_MAX {
+            text.truncate(text.floor_char_boundary(SIGNAL_TEXT_MAX));
+        }
+    }
+}
+
+/// Leaves out of `text` what misleads. Any other text stays as it is.
+fn fit_text(text: &mut String) {
+    if text.contains(misleads) {
+        *text = text.replace(misleads, " ");
     }
 }
 
@@ -410,11 +433,14 @@ fn shown_texts(notes: &mut [NoteOwned], left_out: &mut [LeftOutOwned]) {
 #[expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 mod tests {
     use eventfull_reader_api::{
-        FileHeadOwned, FileInfoOwned, FoundOwned, NextOwned, PartOwned, PartShapeOwned, ReaderInfoOwned, RequestOwned, RestOwned, Sure,
+        FileHeadOwned, FileInfoOwned, FoundOwned, NextOwned, PartOwned, PartShapeOwned, ReaderInfoOwned, RequestOwned, RestOwned,
+        SIGNAL_TEXT_MAX, Sure,
     };
     use eventfull_table_api::{ColumnOwned, ConditionOwned, ConditionValueOwned, KindOwned, NAME_MAX, Role, Stored};
+    use shrink_wrap::prelude::UNib32;
+    use ww_tape::bank::{LevelsDefOwned, ScopeDefOwned, SignalNameOwned};
 
-    use super::Job;
+    use super::{Job, shown_bank};
     use crate::{Desk, Reader, Result, Work, only};
 
     /// Says a file holds texts that cannot be shown as they are.
@@ -458,6 +484,26 @@ mod tests {
                 Ok(RestOwned::default())
             })
         }
+    }
+
+    #[test]
+    fn names_of_a_bank_are_made_fit_to_be_shown() {
+        let long = "\u{e9}".repeat(SIGNAL_TEXT_MAX);
+        let mut bank = LevelsDefOwned {
+            signals: vec![],
+            scopes: vec![ScopeDefOwned { parent: UNib32(0), name: long, kind: "mod\nule".to_owned() }],
+            names: vec![SignalNameOwned {
+                signal: UNib32(0),
+                scope: UNib32(1),
+                name: "clk\u{202e} ".to_owned(),
+                range: None,
+            }],
+            value_names: vec![],
+            early: 0,
+        };
+        shown_bank(&mut bank);
+        assert_eq!((bank.scopes[0].name.len(), bank.scopes[0].kind.as_str()), (SIGNAL_TEXT_MAX, "mod ule"));
+        assert_eq!(bank.names[0].name, "clk  ", "what does not mislead stays");
     }
 
     #[test]

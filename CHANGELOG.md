@@ -46,6 +46,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
 - `Planning::only` picks signals of a bank, `Planning::bank` plans one; `Outputs::change` and `lose` write it (FEED-11).
 - `check_pipeline` covers banks: `Tape::bank` makes one, and gaps are put into it (FEED-11).
+- A reader module records banks of digital signals: `Recording::change`, `lose`, `advance`, and `gap` for a whole bank (DATA-10).
+- `check_recordings` covers banks: `RecordedTrack::bank` tells what each signal did, however the feed was cut (DATA-10).
+- The guide to modules tells how a reader writes digital signals (DATA-10).
 - `BankCursor` of `eventfull_store` reads a bank from a tick on, sealed and open, and goes on as it grows (FEED-11).
 - The bench `remote-look` takes `RUNS=`: a gathered project of many runs, each step measured apart (CORE-247).
 - `ReadView::answered` and `SourceView::answered` tell whether something a view lacked came; an own `SourceView` adds it (CORE-247).
@@ -163,6 +166,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `WriteItems::push_levels` is new and required; a writer without banks returns an error (FEED-11).
 - **Breaking:** `Source::taken` takes a `Next`; `SupplyBlock` has `known_to` (FEED-11).
 - **Breaking:** `Receiver::take` returns `Taken`, an iterator of up to two news; take all of them (FEED-11).
+- **Breaking:** `TrackBreach::Kind` and `Time` are new; `JobCheck::levels` takes what comes of a bank, `items` refuses one (DATA-10).
 - **Breaking:** `Takes::Signals` and `Gives::Signals` are new; exhaustive matches add them (FEED-11).
 - **Breaking:** `Work::levels` of `eventfull_pipeline` is new and required; `Pipeline::levels` does nothing by default (FEED-11).
 - **Breaking:** `Held` of `eventfull_pipeline_testkit` has `signals` and `known_to`; literals add them (FEED-11).

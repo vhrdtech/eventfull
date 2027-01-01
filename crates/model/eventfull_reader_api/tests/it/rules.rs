@@ -7,11 +7,11 @@ use eventfull_reader_api::{
     FRAME_WAIT_MAX, FeedBreach, FoundOwned, LeftOutOwned, NextOwned, ROOM_FRAMES_MAX, ReadBreach, RestOwned, Short, TrackBreach,
 };
 use eventfull_table_api::{BlockOwned, Breach, CellsOwned, IDLE_STEPS_MAX, What};
-use eventfull_time::{Clock, Rate};
+use eventfull_time::{Clock, Rate, Tick};
 use ww_tape::{ClockNum, ItemNum, Magnitude, TrackNum};
 
 use crate::messages::table;
-use crate::recordings::{BYTES, ITEMS, SAMPLES, STATED, clock, found, recording, wanted};
+use crate::recordings::{BANK, BYTES, ITEMS, SAMPLES, STATED, clock, found, recording, wanted};
 use crate::sides::{Frame, SIDES, Side, Sided, Turn, WORK, define, done, end, open, room, turn, with_rows};
 
 const PERIOD: i64 = 1_000_000;
@@ -346,6 +346,54 @@ fn the_number_and_the_time_of_an_item_stay_in_range() {
         let how = TrackBreach::Range;
         assert_eq!(sided.turn(&turn(gap, WORK)), Err(FeedBreach::Track { track: SAMPLES, how }.into()), "{side:?}");
     }
+}
+
+#[test]
+fn a_bank_goes_on_by_its_time_and_counts_its_changes() {
+    let levels = |first, count, span| Frame::Levels(BANK, first, count, span);
+    let good = [
+        turn(vec![], open(0)),
+        turn(
+            [
+                define(BANK),
+                // nothing changes in the second, and the gap after the third has no count
+                vec![
+                    levels(0, 3, (5, 9)),
+                    levels(3, 0, (9, 12)),
+                    levels(3, 1, (12, 13)),
+                    Frame::Gap(BANK, 4, 0),
+                ],
+                vec![levels(4, 2, (20, i64::MAX)), Frame::Gap(BANK, 6, 0)],
+                end(BANK, 6),
+            ]
+            .concat(),
+            room(10),
+        ),
+        turn(vec![], done()),
+    ];
+    for side in SIDES {
+        assert_eq!(run(side, &[(0, &[BANK])], &good), Ok(()), "{side:?}");
+    }
+    let order = |item, next| TrackBreach::Order { item: ItemNum::new(item), next: ItemNum::new(next) };
+    let time = |from, to| TrackBreach::Time { from: Tick(from), to: Tick(to) };
+    both_in(BANK, vec![levels(1, 1, (0, 1))], order(1, 0));
+    both_in(BANK, vec![levels(0, 2, (0, 1)), levels(1, 0, (1, 2))], order(1, 2));
+    both_in(BANK, vec![levels(0, 2, (0, 1)), Frame::Gap(BANK, 1, 0)], order(1, 2));
+    both_in(BANK, vec![levels(0, 2, (0, 1)), end(BANK, 3).remove(0)], order(3, 2));
+    both_in(BANK, vec![levels(0, 1, (4, 4))], time(4, 4));
+    both_in(BANK, vec![levels(0, 1, (4, 3))], time(4, 3));
+    both_in(BANK, vec![levels(0, 1, (0, 5)), levels(1, 1, (4, 6))], time(4, 6));
+    both_in(BANK, vec![levels(0, 1, (0, 5)), Frame::Gap(BANK, 1, 0), levels(1, 1, (4, 6))], time(4, 6));
+    both_in(BANK, vec![levels(0, u64::MAX, (0, 5)), levels(u64::MAX, 1, (5, 6))], TrackBreach::Range);
+    both_in(BANK, vec![end(BANK, 0).remove(0), levels(0, 1, (0, 1))], TrackBreach::Over);
+}
+
+#[test]
+fn what_comes_is_of_the_kind_of_its_track() {
+    both_in(BANK, vec![Frame::Items(BANK, 0, 1, 0)], TrackBreach::Kind);
+    both_in(BANK, vec![Frame::Gap(BANK, 0, 1)], TrackBreach::Kind);
+    both_in(SAMPLES, vec![Frame::Levels(SAMPLES, 0, 1, (0, 1))], TrackBreach::Kind);
+    both_in(BYTES, vec![Frame::Levels(BYTES, 0, 1, (0, 1))], TrackBreach::Kind);
 }
 
 #[test]

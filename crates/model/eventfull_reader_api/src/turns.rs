@@ -24,7 +24,8 @@ use crate::{
 /// |---|---|
 /// | The answer to an attach | [attached](Self::attached) |
 /// | A definition | [clock_defined](Self::clock_defined), [track_defined](Self::track_defined) |
-/// | A block, a gap, the end of a track | [items](Self::items), [gap](Self::gap), [track_ended](Self::track_ended) |
+/// | A block | [items](Self::items), of a bank of digital signals [levels](Self::levels) |
+/// | A gap, the end of a track | [gap](Self::gap), [track_ended](Self::track_ended) |
 /// | A new count of the frames taken | [frames](Self::frames) |
 /// | `Finish`, once it is taken | [ended](Self::ended) |
 /// | No frame for some time while the host waits | [waited](Self::waited) |
@@ -235,16 +236,28 @@ impl JobCheck {
     ///
     /// # Errors
     ///
-    /// No feed runs, the track is not there, or they are not those that were due or more than the file states.
+    /// No feed runs, the track is not there or a bank, or they are not those that were due or more than the file states.
     pub fn items(&mut self, track: TrackNum, first: ItemNum, count: u64, last: Tick) -> Result<(), ReadBreach> {
         Ok(self.flow.items(track, first, count, last)?)
+    }
+
+    /// What a bank of digital signals does over the ticks `span`, from the first up to before the second, came: `count` changes,
+    /// those from `first` on. Without any it says the levels all the same.
+    ///
+    /// That each change is one of a signal of the bank, in order and within `span`, is checked where the levels are read.
+    ///
+    /// # Errors
+    ///
+    /// As [items](Self::items), or the track is no bank, or its levels came already for some of that time.
+    pub fn levels(&mut self, track: TrackNum, first: ItemNum, count: u64, span: (Tick, Tick)) -> Result<(), ReadBreach> {
+        Ok(self.flow.levels(track, first, count, span)?)
     }
 
     /// A gap came.
     ///
     /// # Errors
     ///
-    /// As [items](Self::items), or the last lost sample has no time on the track's clock.
+    /// As [items](Self::items), or the last lost sample has no time on the track's clock. A gap of a bank has no items.
     pub fn gap(&mut self, gap: &Gap) -> Result<(), ReadBreach> {
         Ok(self.flow.gap(gap)?)
     }

@@ -239,7 +239,7 @@ impl<W> Taking<W> {
                 last.ok_or_else(|| breach(batch.track, TrackBreach::Range))
                     .and_then(|last| check.items(batch.track, batch.first_item, news.items_len(), Tick(last)))
             }
-            News::Levels(_) => return Err(RunError::answer("its feed brings digital signals, which no recording has yet")),
+            News::Levels(batch) => check.levels(batch.track, batch.first_item, news.items_len(), (batch.from, batch.to)),
             News::Gap(gap) => check.gap(gap),
             News::End(end) => check.track_ended(end),
             // how far a track is complete: the receiver holds what follows to it

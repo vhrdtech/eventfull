@@ -37,6 +37,8 @@ pub struct Track {
     pub items: Vec<(u64, i64, Vec<u8>)>,
     /// The first lost one of each gap, and how many.
     pub gaps: Vec<(u64, u64)>,
+    /// The changes of the signals of a bank.
+    pub changes: u64,
     /// The time up to which it is complete.
     pub mark: Option<i64>,
     /// The number of its items, once it ended.
@@ -178,7 +180,9 @@ impl WriteItems for List {
     }
 
     fn push_levels(&mut self, batch: &LevelsBatch) -> Result<(), Infallible> {
-        panic!("no recording has a bank yet: {batch:?}")
+        self.tracks.get_mut(&batch.track).unwrap().changes += batch.len() as u64;
+        *self.next.entry(batch.track).or_default() += batch.len() as u64;
+        Ok(())
     }
 
     fn gap(&mut self, gap: Gap) -> Result<(), Infallible> {

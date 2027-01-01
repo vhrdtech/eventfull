@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 
 use eventfull_module_kit::{Line, Result, failed, too_large, unfit};
 use eventfull_reader_api::{Ask, FoundOwned, WantedOwned, WantedRecordingOwned};
-use eventfull_table_api::{BlockOwned, CellsOwned, Place, blocks};
+use eventfull_table_api::{BlockOwned, CellsOwned, JobErrorOwned, Place, blocks};
 use exact_units::Ppm;
 use ww_tape::TrackNum;
 
 use crate::ahead::Ahead;
-use crate::feed::Written;
+use crate::feed::{Holds, Written};
 use crate::recording::Recording;
 
 /// What a work asks.
@@ -27,6 +27,8 @@ pub(crate) enum Question {
     Open(u16),
     /// To take this for a track of the recording that is open.
     Write(TrackNum, Written),
+    /// To end the work: the author wrote something wrong.
+    Wrong(JobErrorOwned),
     /// To end the recording that is open.
     Finish,
 }
@@ -38,8 +40,8 @@ pub(crate) enum Answer {
     Bytes(Vec<u8>),
     /// What is wanted.
     Wanted(WantedOwned),
-    /// The tracks of the recording, and of each that is wanted how many numbers a sample has.
-    Opened(BTreeMap<TrackNum, Option<usize>>),
+    /// The tracks of the recording, and what each that is wanted holds.
+    Opened(BTreeMap<TrackNum, Option<Holds>>),
     /// Go on.
     GoOn,
 }

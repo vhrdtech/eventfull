@@ -55,6 +55,7 @@
 #![forbid(unsafe_code)]
 
 mod ahead;
+mod bank;
 mod desk;
 mod feed;
 mod job;
@@ -66,6 +67,8 @@ mod recording;
 pub use eventfull_module_api as module_api;
 /// The contract's types.
 pub use eventfull_reader_api as api;
+/// The level of a digital signal, as [`Recording::change`] takes it, and why one is not known.
+pub use eventfull_signal as signal;
 /// Those of tables, notes and conditions.
 pub use eventfull_table_api as tables;
 

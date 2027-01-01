@@ -6,7 +6,7 @@ use eventfull_feed_api::HowOwned;
 use eventfull_reader_api::{FRAME_WAIT_MAX, FeedBreach, JobCheck, NextOwned, ReadBreach, RestOwned, StepOwned};
 use ww_tape::TrackNum;
 
-use crate::recordings::{BYTES, ITEMS, SAMPLES, STATED, found, wanted};
+use crate::recordings::{BANK, BYTES, ITEMS, SAMPLES, STATED, found, wanted};
 use crate::sides::{Frame, WORK, define, done, open, room, tell};
 
 /// Numbers that look random and are the same in every run: splitmix64.
@@ -44,7 +44,7 @@ impl Dice {
 struct Known {
     taken: u64,
     attach: u32,
-    next: [u64; 4],
+    next: [u64; 5],
 }
 
 fn tick(number: u64) -> i64 {
@@ -53,11 +53,11 @@ fn tick(number: u64) -> i64 {
 
 /// One call, answer or fact, right or wrong.
 fn act(check: &mut JobCheck, known: &mut Known, dice: &mut Dice) -> Result<(), ReadBreach> {
-    let track: TrackNum = dice.one_of(&[SAMPLES, ITEMS, BYTES]);
+    let track: TrackNum = dice.one_of(&[SAMPLES, ITEMS, BYTES, BANK]);
     let at = usize::try_from(track.get()).expect("small");
     let first = if dice.below(8) == 0 { dice.number() } else { known.next[at] };
     let step = |check: &mut JobCheck, next| check.step(&StepOwned { block: None, next });
-    match dice.below(14) {
+    match dice.below(15) {
         0 | 1 => check.take(),
         2 => step(check, WORK),
         3 => {
@@ -95,7 +95,14 @@ fn act(check: &mut JobCheck, known: &mut Known, dice: &mut Dice) -> Result<(), R
         }
         9 => {
             let count = dice.number();
+            let count = if track == BANK && dice.below(4) != 0 { 0 } else { count };
             tell(check, &Frame::Gap(track, first, count))?;
+            known.next[at] = first + count;
+            Ok(())
+        }
+        13 => {
+            let (count, from, to) = (dice.number(), tick(dice.number()), tick(dice.number()));
+            tell(check, &Frame::Levels(track, first, count, (from, to)))?;
             known.next[at] = first + count;
             Ok(())
         }
@@ -151,12 +158,16 @@ fn no_order_of_answers_and_facts_panics_or_waits_for_ever() {
         let mut check = JobCheck::new(100);
         check.take().expect("due");
         check.step(&StepOwned { block: None, next: NextOwned::Choose(lean.clone()) }).expect("due");
-        let last: &[TrackNum] = if seed % 3 == 0 { &[SAMPLES, BYTES] } else { &[BYTES] };
+        let last: &[TrackNum] = match seed % 3 {
+            0 => &[SAMPLES, BYTES],
+            1 => &[BYTES],
+            _ => &[BANK],
+        };
         check.read(&wanted(&[(0, &[SAMPLES]), (2, last)])).expect("due");
         // one in four goes on with what a breach left; the others go back to before it, and so get far
         let goes_on_broken = seed % 4 == 0;
         let mut known = Known::default();
-        for n in 0..400 {
+        for n in 0..600 {
             let before = (check.clone(), known);
             let acted = act(&mut check, &mut known, &mut dice);
             if goes_on_broken {

@@ -54,7 +54,7 @@ pub struct FoundTrack<'i> {
     pub amount: Option<Amount>,
 }
 
-/// How much a track holds: samples per channel, or items. Those that a [Gap](eventfull_feed_api::Gap) names count too.
+/// How much a track holds: samples per channel, items, or changes of a bank of digital signals, each to another level than before. Those that a [Gap](eventfull_feed_api::Gap) names count too.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum Amount {
     /// The file says so. More is never right, and fewer only with a [Short].

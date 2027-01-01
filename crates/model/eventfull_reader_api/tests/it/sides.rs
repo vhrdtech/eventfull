@@ -18,6 +18,8 @@ pub enum Frame {
     /// The track, its first item, how many, and the time of the last.
     Items(TrackNum, u64, u64, i64),
     Gap(TrackNum, u64, u64),
+    /// The bank, its first change, how many, and the ticks from the first up to before the second.
+    Levels(TrackNum, u64, u64, (i64, i64)),
     End(TrackNum, u64, HowOwned),
     Finish,
 }
@@ -77,6 +79,7 @@ pub fn tell(check: &mut JobCheck, frame: &Frame) -> Result<(), ReadBreach> {
         Frame::Clock(number, clock) => check.clock_defined(*number, clock),
         Frame::Define(def) => check.track_defined(def),
         Frame::Items(track, first, count, last) => check.items(*track, ItemNum::new(*first), *count, Tick(*last)),
+        Frame::Levels(track, first, count, (from, to)) => check.levels(*track, ItemNum::new(*first), *count, (Tick(*from), Tick(*to))),
         Frame::Gap(track, first, items) => check.gap(&Gap {
             track: *track,
             first_item: ItemNum::new(*first),

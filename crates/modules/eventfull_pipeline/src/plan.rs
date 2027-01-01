@@ -1,19 +1,21 @@
 //! Which tracks come out.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use eventfull_feed::FeedSample;
+use eventfull_feed::{FeedSample, TrackForm, TrackShape};
 use eventfull_feed_api::{WANTED_MAX, WantedOwned};
 use eventfull_look::LookOwned;
 use eventfull_pipeline_api::{GivesOwned, OpenOptionsOwned, PlanOwned, PlannedOwned};
 use shrink_wrap::prelude::*;
 use ww_tape::bank::LevelsDefOwned;
+use ww_tape::levels::BankShape;
 use ww_tape::{
-    ClockDefOwned, ClockKey, ClockNum, ClockOrigin, ClockRate, ClockResolution, DimensionOwned, ElementDesc, Ends, EventsDef, GridDefOwned,
-    ItemsOwned, Magnitude, Ratio64, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned, api_root_id, track_key,
+    ClockDefOwned, ClockKey, ClockNum, ClockOrigin, ClockRate, ClockResolution, DescribeOwned, DimensionOwned, ElementDesc, Ends,
+    EventsDef, GridDefOwned, ItemsOwned, Magnitude, Ratio64, Segment, TrackDefOwned, TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned,
+    api_root_id, track_key,
 };
 
-use crate::signals_out::shape_of;
 use crate::{Error, Info, Port, Result, Tracks, failed};
 
 /// Nanoseconds in a second, and seconds in a nanosecond: the clock of a source that plans none.
@@ -266,4 +268,20 @@ pub(crate) fn definition(
         relations: Vec::new(),
         defined_twice: false,
     })
+}
+
+/// The signals of the bank `def`; None for a track of another kind.
+///
+/// # Errors
+///
+/// They make no bank.
+pub(crate) fn shape_of(def: &TrackDefOwned) -> Result<Option<Arc<BankShape>>> {
+    if !matches!(def.kind, TrackKindOwned::Levels(_)) {
+        return Ok(None);
+    }
+    let record = DescribeOwned::Track(def.clone()).to_ww_bytes_owned().map_err(|e| failed(format!("{e:?}")))?;
+    match TrackForm::read(&record).map_err(failed)?.shape {
+        TrackShape::Levels(shape) => Ok(Some(shape)),
+        _ => Ok(None),
+    }
 }

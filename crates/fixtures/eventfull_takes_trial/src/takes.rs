@@ -2,7 +2,8 @@
 //!
 //! After four letters come the number of takes and the number of levels as one byte each, and the levels of two bytes: a table.
 //! Each take has the bytes of its pieces and its samples as four bytes each, the time between two samples in microseconds
-//! as two, and its channels as one. A piece is a letter and a number of four bytes, and what that letter has behind it.
+//! as two, and its channels as one, whose highest bit says that it has digital signals. A piece is a letter and a number of four
+//! bytes, and what that letter has behind it.
 
 use eventfull_reader_module::api::{
     Amount, FileHeadOwned, FoundClockOwned, FoundOwned, FoundTrackOwned, LeftOutOwned, PartOwned, PartShapeOwned, ReaderInfoOwned,
@@ -21,12 +22,16 @@ use ww_tape::{
     TrackKindOwned, TrackNum, TrackRepeat,
 };
 
+use crate::logic::{Logic, bank};
+
 /// The letters such a file starts with.
 const MAGIC: &[u8] = b"TAKE";
 /// The bytes before the pieces of a take.
 const HEAD_LEN: u64 = 11;
 /// The bytes of the letter and the number of a piece.
 const PIECE_LEN: u64 = 5;
+/// The bit of the channels that says that a take has digital signals.
+const HAS_SIGNALS: u8 = 0x80;
 /// The track of the samples.
 pub const SOUND: TrackNum = TrackNum::new(1);
 /// The track of the notes.
@@ -71,7 +76,7 @@ impl Group for TakesSettings {
 /// A take of a made file.
 #[derive(Debug, Clone)]
 pub struct Take {
-    /// The channels.
+    /// The channels, 1 to 127.
     pub channels: u8,
     /// The time between two samples.
     pub period: Micros<u16>,
@@ -90,6 +95,35 @@ pub enum Piece {
     Note(i64, u32),
     /// So many notes are lost.
     NotesLost(u32),
+    /// A digital signal changes.
+    Change {
+        /// Which one.
+        signal: u32,
+        /// When, in nanoseconds.
+        at: i64,
+        /// Its level: the plane `value`.
+        value: u64,
+        /// The plane `other`, 0 for levels of 0 and 1.
+        other: u64,
+    },
+    /// Nobody knows a digital signal from a time on.
+    SignalLost {
+        /// Which one.
+        signal: u32,
+        /// From when on, in nanoseconds.
+        at: i64,
+    },
+    /// Every change before this time is written.
+    Reached(i64),
+    /// So many changes are lost, and nobody knows any signal until its next one.
+    ChangesLost(u32),
+}
+
+impl Piece {
+    /// Whether it is one of the digital signals.
+    fn is_of_signals(&self) -> bool {
+        matches!(self, Self::Change { .. } | Self::SignalLost { .. } | Self::Reached(_) | Self::ChangesLost(_))
+    }
 }
 
 /// A module of one reader, which gives recordings.
@@ -117,13 +151,20 @@ pub fn takes_file(levels: &[u16], takes: &[Take]) -> Vec<u8> {
                 Piece::Lost(count) => (b'L', count.to_le_bytes()),
                 Piece::Note(_, value) => (b'N', value.to_le_bytes()),
                 Piece::NotesLost(count) => (b'M', count.to_le_bytes()),
+                Piece::Change { signal, .. } => (b'C', signal.to_le_bytes()),
+                Piece::SignalLost { signal, .. } => (b'X', signal.to_le_bytes()),
+                Piece::Reached(_) => (b'A', [0; 4]),
+                Piece::ChangesLost(count) => (b'B', count.to_le_bytes()),
             };
             pieces.push(letter);
             pieces.extend(number);
             match piece {
                 Piece::Samples(values) => pieces.extend(values.iter().flat_map(|value| value.to_le_bytes())),
-                Piece::Note(at, _) => pieces.extend(at.to_le_bytes()),
-                Piece::Lost(_) | Piece::NotesLost(_) => {}
+                Piece::Note(at, _) | Piece::SignalLost { at, .. } | Piece::Reached(at) => pieces.extend(at.to_le_bytes()),
+                Piece::Change { at, value, other, .. } => {
+                    pieces.extend([at.to_le_bytes(), value.to_le_bytes(), other.to_le_bytes()].as_flattened());
+                }
+                Piece::Lost(_) | Piece::NotesLost(_) | Piece::ChangesLost(_) => {}
             }
             if matches!(piece, Piece::Samples(_) | Piece::Lost(_)) {
                 samples += u32::from_le_bytes(number) as usize;
@@ -132,7 +173,8 @@ pub fn takes_file(levels: &[u16], takes: &[Take]) -> Vec<u8> {
         file.extend(four(pieces.len()));
         file.extend(four(samples));
         file.extend(take.period.get().to_le_bytes());
-        file.push(take.channels);
+        let has_signals = take.pieces.iter().any(Piece::is_of_signals);
+        file.push(take.channels | if has_signals { HAS_SIGNALS } else { 0 });
         file.extend(pieces);
     }
     file
@@ -149,6 +191,8 @@ struct Pieces {
     channels: u64,
     /// The samples that the file states.
     samples: u64,
+    /// It has a track of digital signals.
+    has_signals: bool,
 }
 
 impl Reader for Takes {
@@ -201,6 +245,7 @@ impl Reader for Takes {
 /// Writes the pieces of a take as they lie in the file, up to where it is cut short. The number of its samples.
 async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult<u64> {
     let (mut at, mut written) = (take.at, 0);
+    let mut signals = Logic::default();
     while at + PIECE_LEN <= take.end {
         let head = out.bytes(at, PIECE_LEN).await?;
         let (letter, number) = head.split_first_chunk().map_or((0, 0), |([letter], number)| (*letter, four(number)));
@@ -233,6 +278,15 @@ async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult
                 at += 8;
             }
             b'N' => break,
+            b'C' | b'X' | b'A' | b'B' if take.has_signals => {
+                let len = Logic::len(letter);
+                if at + len > take.end {
+                    break;
+                }
+                let bytes = out.bytes(at, len).await?;
+                signals.write(out, letter, number as u32, &bytes).await?;
+                at += len;
+            }
             _ => return Err(unfit(Place::All, format!("The file is damaged at byte {at}."))),
         }
     }
@@ -256,6 +310,7 @@ async fn find(desk: &mut Desk) -> ReadResult<(FoundOwned, Vec<u16>, Vec<Pieces>)
         let &[low, high, channels] = rest else {
             return Err(unfit(Place::All, "The file is cut short."));
         };
+        let (has_signals, channels) = (channels & HAS_SIGNALS != 0, channels & !HAS_SIGNALS);
         at += HEAD_LEN;
         // a file cut short still gives what is there
         let end = (at + len).min(desk.size());
@@ -263,8 +318,10 @@ async fn find(desk: &mut Desk) -> ReadResult<(FoundOwned, Vec<u16>, Vec<Pieces>)
         if channels == 0 || period.get() == 0 {
             return Err(unfit(Place::All, format!("Take {n} is damaged.")));
         }
-        takes.push(Pieces { at, end, channels: channels.into(), samples });
-        recordings.push(recording(n, u32::from(channels), period, samples)?);
+        takes.push(Pieces { at, end, channels: channels.into(), samples, has_signals });
+        let mut take = recording(n, u32::from(channels), period, samples)?;
+        take.tracks.extend(has_signals.then(bank));
+        recordings.push(take);
         at = end;
     }
     let parts = if levels.is_empty() {
@@ -329,7 +386,7 @@ pub fn recording(n: u8, channels: u32, period: Nanos<u64>, samples: u64) -> Read
     })
 }
 
-fn track(number: TrackNum, label: &str, items: ItemsOwned, kind: TrackKindOwned) -> TrackDefOwned {
+pub(crate) fn track(number: TrackNum, label: &str, items: ItemsOwned, kind: TrackKindOwned) -> TrackDefOwned {
     TrackDefOwned {
         number,
         key: TrackKey::new(number.get().into()),

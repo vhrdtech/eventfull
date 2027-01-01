@@ -557,6 +557,7 @@ eventfull_reader_module = { layer = "modules", wasm = true, desc = "The author's
     "eventfull_module_api",
     "eventfull_module_kit",
     "eventfull_reader_api",
+    "eventfull_signal",
     "eventfull_table_api",
     "eventfull_time",
 ] }
@@ -821,6 +822,7 @@ eventfull_table_testkit = { layer = "fixtures", wasm = true, desc = "What step a
     "eventfull_module_host",
     "eventfull_program_testkit",
     "eventfull_reader_api",
+    "eventfull_signal",
     "eventfull_step_api",
     "eventfull_table_api",
     "eventfull_table_client",

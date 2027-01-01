@@ -696,10 +696,11 @@ fn wrong(number: u64, what: &str) -> eventfull_reader_module::tables::JobErrorOw
 
 A **recording** is a set of tracks of samples or items that share a clock, such as a sound file or a capture of a bus. The app stores each recording as a **run** of its project and shows its tracks on the timeline. A reader can give recordings, tables, or both from one file.
 
-A **track** holds one thing over time. There are two kinds:
+A **track** holds one thing over time. There are three kinds:
 
 - A **series** has samples at a fixed rate, such as the two channels of a sound file. You give the numbers, and the app computes the time of each.
 - An **events** track has items, each with a time of its own, such as the messages of a bus or the notes of a person.
+- A **bank** has digital signals, each with its changes, such as the lines of a logic analyser. [Write digital signals](#write-digital-signals) tells how.
 
 The code of this section is from a reader of takes, a format made up for tests. A take has 16-bit samples at a fixed rate, notes with a time, and marks where samples were lost. The part that finds the takes in the file reads bytes as [the reader of tables](#write-a-reader) does, so it is not repeated here. You find the whole file at the path above each block, in the repository of eventfull.
 
@@ -883,6 +884,7 @@ Write samples and items as they come out of the file, in pieces of any size, and
 /// Writes the pieces of a take as they lie in the file, up to where it is cut short. The number of its samples.
 async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult<u64> {
     let (mut at, mut written) = (take.at, 0);
+    let mut signals = Logic::default();
     while at + PIECE_LEN <= take.end {
         let head = out.bytes(at, PIECE_LEN).await?;
         let (letter, number) = head.split_first_chunk().map_or((0, 0), |([letter], number)| (*letter, four(number)));
@@ -915,6 +917,15 @@ async fn write(out: &mut Recording<'_>, take: &Pieces, batch: u64) -> ReadResult
                 at += 8;
             }
             b'N' => break,
+            b'C' | b'X' | b'A' | b'B' if take.has_signals => {
+                let len = Logic::len(letter);
+                if at + len > take.end {
+                    break;
+                }
+                let bytes = out.bytes(at, len).await?;
+                signals.write(out, letter, number as u32, &bytes).await?;
+                at += len;
+            }
             _ => return Err(unfit(Place::All, format!("The file is damaged at byte {at}."))),
         }
     }
@@ -934,12 +945,92 @@ The app shows nothing of a file before all of it came. Where a recording fails o
 
 One job at a time reads recordings. A write that is wrong ends the job with a sentence that names the track and the item.
 
+#### Write digital signals
+
+A logic analyser or a simulator records many digital signals at once. They lie in one track, a **bank**, and the app shows each signal on a line of its own. The definition of the track says how many wires each signal has, which levels a wire takes, and the names of the signals:
+
+<!-- from: crates/fixtures/eventfull_takes_trial/src/logic.rs -->
+```rust
+/// The track of the digital signals of a take. Nobody knows how many changes it has before all of them are read.
+#[must_use]
+pub fn bank() -> FoundTrackOwned {
+    let signal = |(_, width, alphabet): (&str, u32, Alphabet)| SignalDefOwned {
+        width: UNib32(width),
+        levels: if alphabet == Alphabet::Two {
+            SignalLevels::Two
+        } else {
+            SignalLevels::Four
+        },
+        type_name: String::new(),
+        value_names: UNib32(0),
+    };
+    let name = |(signal, (name, ..)): (u32, (&str, u32, Alphabet))| SignalNameOwned {
+        signal: UNib32(signal),
+        scope: UNib32(1),
+        name: name.to_owned(),
+        range: None,
+    };
+    let signals = LevelsDefOwned {
+        signals: SIGNALS.into_iter().map(signal).collect(),
+        scopes: vec![ScopeDefOwned { parent: UNib32(0), name: "take".to_owned(), kind: String::new() }],
+        names: (0..).zip(SIGNALS).map(name).collect(),
+        value_names: vec![],
+        early: 0,
+    };
+    let def = track(BITS, "Signals", ItemsOwned::RawBytes, TrackKindOwned::Levels(signals));
+    FoundTrackOwned { def, amount: None }
+}
+```
+
+`SIGNALS` lists the name of each signal, its wires and their levels. The number of a signal is its place in `signals`. A scope is a part of the design, such as a module, and scopes can lie in each other. Two names can have the same signal, so a signal that appears under two names in the file is written once. Where the signals were sampled at a fixed rate, set `early` to the time between two samples in ticks: a change then happened up to that much before its tick.
+
+The reader of takes writes the pieces of its signals like this. `check` refuses a signal, a level or a time that only a damaged file has:
+
+<!-- from: crates/fixtures/eventfull_takes_trial/src/logic.rs -->
+```rust
+    /// Writes a piece of which `bytes` are behind the number.
+    pub async fn write(&mut self, out: &mut Recording<'_>, letter: u8, signal: u32, bytes: &[u8]) -> ReadResult<()> {
+        let eight = |at: usize| bytes.get(at..).and_then(|rest| rest.first_chunk().copied()).unwrap_or_default();
+        let at = Tick(i64::from_le_bytes(eight(0)));
+        match letter {
+            b'C' => {
+                let (value, other) = ([u64::from_le_bytes(eight(8))], [u64::from_le_bytes(eight(16))]);
+                let level = Levels { value: &value, other: Some(&other), strength: None };
+                self.check(signal, at, Some(level))?;
+                out.change(BITS, signal, at, level).await
+            }
+            b'X' => {
+                self.check(signal, at, None)?;
+                out.lose(BITS, signal, at, GapCause::Damaged).await
+            }
+            b'A' => {
+                self.complete = self.complete.max(Some(at));
+                out.advance(BITS, at).await
+            }
+            _ => {
+                // the signals are known up to the last thing that any of them did
+                let end = self.last.values().max().and_then(|last| last.0.checked_add(1)).map(Tick);
+                self.complete = self.complete.max(end);
+                out.gap(BITS, signal.into()).await
+            }
+        }
+    }
+```
+
+- **`change` says a new level.** A signal is unknown before its first change. `Levels::of_bits` takes the bits of a level in words of 64, wire 0 in the lowest bit. Levels such as Z and X need the other planes of `Levels`.
+- **The changes of one signal go forward in time.** Those of different signals can come in any order, so a file that lists one signal after the other needs no sorting.
+- **`advance` says that everything before a time is written.** Changes wait in the module until then, because another signal can still change earlier. Call it as often as the time of the file moves on. More than 64 MiB of waiting changes end the job.
+- **Call `advance` once more at the end,** with the time at which the file ends. The last levels hold up to there.
+- **`lose` says that one signal is unknown from a time on,** and `gap` says it of all signals. Each signal is unknown until its next change.
+- **A design with very many signals needs several banks.** The definition of a track has at most 1 MiB, which is enough for about 40 000 signals with short names.
+
 #### What a first reader of recordings gets wrong
 
 - **The wire version is `w0.0`.** A project then keeps none of your items. The test kit says so. Set `w1.0`.
 - **The number stated is that of single numbers.** A stereo file of 1000 samples has 2000 numbers. State 1000.
 - **`finish` is forgotten.** Each recording that you open needs it, also an empty one.
 - **A lost part is left out in silence.** Everything after it then moves to an earlier time. Call `gap`.
+- **A bank never advances.** The changes then wait in the module, and a large file ends the job. Call `advance`.
 - **A whole file is read into memory.** Read and write in pieces, so that a file of many gigabytes needs no more memory than a small one.
 - **Times are added up in floating point.** The error grows over a long file. Let the app compute the times of samples, and compute those of items from whole numbers.
 

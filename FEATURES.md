@@ -2129,6 +2129,7 @@ checked against the code on 3 Dec 2026.
     refuses such a project by name. A project without a bank is written as before.
   - Tested by random operations on a memory and a file store, with copies as a kill leaves them (`eventfull_store_ops::check_banks`).
     Speed and size: `eventfull_benchmarks bank` and `signals`.
+  - ✅ Pipelines (FEED-11) and readers of files (DATA-10) write banks.
   - ✅ `Tracks::banks` lists the banks a store shows, each in each run that has it; lanes draw them (TL-394).
   - 📋 Menus, the inspector and exports of banks. `ef tracks` leaves a bank out; `ef run` names it and `ef track` counts it. The
     inspector lists no damaged chunks of it.
@@ -7020,9 +7021,9 @@ track of one run. The receiver believes nothing it is sent, and a recording neve
   - `StoreSink` writes a bank by its time and keeps no list of its numbers; `StoreReader` gives the same batches in the process.
   - A pipeline takes a bank in parts that tile time, each signal a `SignalRead` (`Takes::Signals`), and gives banks (`Gives::Signals`).
     After a gap of an input every signal of its output banks is unknown until the pipeline says it again.
-  - Open: a recording that a reader module makes has no banks.
-  - Where: `eventfull_feed_api/src/{attach,frame}.rs`, `eventfull_feed/src/{levels,bank_place}.rs`, `eventfull_feed/src/writer/bank.rs`,
-    `eventfull_store/src/bank_cursor.rs`, `eventfull_feed_store/src/{banks,bank_sink}.rs`, `eventfull_pipeline/src/{signals,signals_out}.rs`.
+  - A reader module gives banks in its recordings (DATA-10). `BankOut` takes what an author puts into one, for both kits.
+  - Where: `eventfull_feed_api/src/{attach,frame}.rs`, `eventfull_feed/src/{levels,bank_place,bank_out}.rs`, `eventfull_feed/src/writer/bank.rs`,
+    `eventfull_store/src/bank_cursor.rs`, `eventfull_feed_store/src/{banks,bank_sink}.rs`, `eventfull_pipeline/src/signals.rs`.
   - Tested: `eventfull_feed/tests/it/bank.rs`, `eventfull_feed_store/tests/it/bank.rs`: random banks over links that break, against a naive model;
     `eventfull_pipeline_trial/tests/it/logic.rs`: a decoder in a program gives the steps that a read in the process gives.
 
@@ -7130,23 +7131,29 @@ Results that are no recording: a sweep, a limit test, an efficiency map. A row i
   - An author writes a recording by `Desk::open`: samples, items and gaps in pieces of any size. The kit cuts them into blocks, keeps
     the time after a gap, rests while the app has no room, and turns each fault of the author into a sentence. Small reads in a row
     are read ahead, never past what a job may ask for. A program and an app give the same.
+  - Digital signals are written as a bank (CORE-284, FEED-11) by `Recording::change`, `lose`, `gap` and `advance`. The signals come in
+    any order, each forward in time. At most 64 MiB of changes wait for `advance`; more ends the work with a sentence.
+  - Nothing that a module says of a bank is taken on trust: its shape and names, each change's signal and levels, the order of time
+    and the count of changes are checked, and each has a refusal of its own (`TrackBreach`, `Breach`).
   - An app takes recordings by `Reading::run`: a `RecordingSink` begins a run for each, or refuses it with a sentence, and hears once
     how the whole job ended. A module that sends no frame it promised is given up after 10 s; the time of the disk does not count.
     A module in the app and a program go one path.
   - `StoreRecordings` is that sink over a store. Its runs carry the name of the import and are shown by nothing until the app makes
     one `ShowPuts`. A job that is not done has its runs taken back; those of an app that was killed are found by the name.
-  - `check_recordings` is the test of a reader of recordings. It finds each lie and fault that the repo's own trials make.
+  - `check_recordings` is the test of a reader of recordings. It finds each lie and fault that the repo's own trials make, those of
+    digital signals too.
   - A page or its worker reads in turns of about 4 ms (`Opening::in_turns`), by the same code. `just web-test` holds the runs that
     wasm32 makes to the digest that the app and confined programs are held to.
   - `eventfull_benchmarks reader-tracks`, an hour of stereo sound (691 MB) into a run on a quiet virtual machine of 16 cores: 2.2 s
     in the app, 2.4 s in turns, 3.8 s confined, by large reads and small ones alike; 2.5 s by symphonia without a module. A confined
     reader whose sink works on the thread of the job (`store_here`) takes 8.8 s, so an app gives the sink its own thread there.
   - Open: files that belong together, the readers themselves.
-  - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/`, `eventfull_table_{host,client,program}/src/`,
+  - Where: `eventfull_reader_api/src/` (`recording.rs`, `flow.rs`, `turns.rs`), `eventfull_reader_module/src/` (`bank.rs`), `eventfull_table_{host,client,program}/src/`,
     `eventfull_reader_api/src/sink.rs`, `eventfull_feed_store/src/runs/recordings.rs`.
   - Tested: `eventfull_reader_api/tests/it/` (a made format, a hostile module, each rule broken on both sides, random orders), `eventfull_table_trial/tests/it/`
     (`takes/`: recordings in the app and confined, late counts, gaps, faults of authors, what reads cost; a hostile module, slow disks
     by a clock of the test, jobs that end early, an app killed at each step of an import), `eventfull_takes_trial/tests/it/` (turns, in Node too).
+    Digital signals: one digest, made from the rule of the file by a script, holds the app, programs and a page.
 - ✅ **DATA-11 shared-table-blocks**
   - Steps and readers describe tables alike and send rows in the same typed blocks, with the same limits, notes and errors.
   - Where: `eventfull_table_api/src/`. Tested: `eventfull_table_api/tests/it/`.

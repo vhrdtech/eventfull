@@ -10,6 +10,7 @@
 //!   item of it is given. A [Fault] ends the feed.
 
 mod answer;
+mod bank_out;
 mod bank_place;
 mod batch;
 mod by_time;
@@ -34,6 +35,7 @@ mod write;
 mod writer;
 
 pub use answer::{AnswerError, go_on, wanted};
+pub use bank_out::{BankMisuse, BankOut, BankPiece};
 pub use bank_place::BankPlace;
 pub use batch::{EventBatch, EventItems, News, SampleBatch};
 pub use by_time::ByTime;

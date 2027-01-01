@@ -64,10 +64,33 @@ fn expected(take: &Take) -> [Track; 2] {
                 notes.gaps.push((noted, (*count).into()));
                 noted += u64::from(*count);
             }
+            Piece::Change { .. } | Piece::SignalLost { .. } | Piece::Reached(_) | Piece::ChangesLost(_) => {
+                panic!("signals are told by their digest: {piece:?}")
+            }
         }
     }
     (sound.end, notes.end) = (Some(n), Some(noted));
     [sound, notes]
+}
+
+/// A take of digital signals alone: each does something, all are lost between, and it ends after the last change.
+fn short_signals() -> Take {
+    let change = |signal, at, value, other| Piece::Change { signal, at, value, other };
+    let pieces = vec![
+        change(0, 0, 1, 0),
+        change(1, 5, 200, 0),
+        // the signals are in order, each for itself
+        change(2, 2, u64::MAX, 0),
+        change(3, 2, 0b1010, 0b1100),
+        Piece::SignalLost { signal: 1, at: 8 },
+        Piece::Reached(20),
+        change(0, 20, 0, 0),
+        Piece::ChangesLost(5),
+        change(1, 50, 1, 0),
+        change(0, 60, 1, 0),
+        Piece::Reached(100),
+    ];
+    Take { channels: 1, period: Micros::new(10), pieces }
 }
 
 fn assert_whole(got: &Got, takes: &[Take], case: &str) {

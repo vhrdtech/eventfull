@@ -5,6 +5,7 @@ use core::fmt;
 use eventfull_table_api::Breach;
 #[cfg(feature = "std")]
 use eventfull_table_api::JobErrorOwned;
+use eventfull_time::Tick;
 use ww_tape::{ClockNum, ItemNum, TrackNum};
 
 use crate::Ask;
@@ -151,6 +152,15 @@ pub enum TrackBreach {
     },
     /// It ended before all of it came.
     Unfinished,
+    /// Levels come for a track that is no bank of digital signals, or items, samples or a count of lost ones for a bank.
+    Kind,
+    /// The levels of a bank cover no time, or a time before that up to which it came already.
+    Time {
+        /// The first tick of them.
+        from: Tick,
+        /// The tick after their last one.
+        to: Tick,
+    },
 }
 
 impl fmt::Display for FeedBreach {
@@ -188,6 +198,8 @@ impl fmt::Display for TrackBreach {
             Self::Range => f.write_str("the number or the time of an item is too large"),
             Self::TooMany { stated } => write!(f, "more than the {stated} items that the file states"),
             Self::Unfinished => f.write_str("it ended before all of it came"),
+            Self::Kind => f.write_str("what comes is of another kind than the track"),
+            Self::Time { from, to } => write!(f, "levels from tick {} to {} do not follow those before", from.0, to.0),
         }
     }
 }

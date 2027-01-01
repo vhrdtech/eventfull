@@ -6,7 +6,7 @@ use std::fmt;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_feed::{ByTime, EventBatch, LevelsBatch, News, ReadItems, SampleBatch, WriteItems};
+use eventfull_feed::{BankPiece, ByTime, EventBatch, LevelsBatch, News, ReadItems, SampleBatch, WriteItems};
 use eventfull_feed_api::{Gap as FeedGap, GapCause, HowOwned, Input, Late, Position};
 use eventfull_pipeline_api::At;
 use eventfull_time::Tick;
@@ -19,7 +19,6 @@ use crate::input::Refusals;
 use crate::module::{Doing, Job};
 use crate::outputs::{OutputTrack, Outputs, Piece};
 use crate::signals::BankInput;
-use crate::signals_out::BankPiece;
 use crate::source::{Going, Opens};
 use crate::{CHANGES_MAX, Cause, EVENTS_MAX, Error, Events, Gap, Port, Result, SAMPLES_MAX, Samples, Signals, Tracks, failed};
 

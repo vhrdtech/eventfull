@@ -16,8 +16,8 @@ use crate::keep_hole::KeepHole;
 use crate::project::judges::{JudgeMark, NoJudge};
 use crate::store::{Inner, Store};
 
-/// Tracks one judge may write ([Judge::makes]).
-pub const JUDGE_OUTPUTS_MAX: usize = 64;
+/// Tracks one judge may write ([Judge::makes]): as many as a feed carries.
+pub const JUDGE_OUTPUTS_MAX: usize = 4096;
 
 /// A reader that says what to keep of one track, or that it is past a tick ([Store::add_judge]).
 ///

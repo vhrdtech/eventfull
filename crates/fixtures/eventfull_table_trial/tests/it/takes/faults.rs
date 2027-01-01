@@ -44,6 +44,17 @@ fn each_fault_of_an_author_gives_a_sentence() {
         (TakeFault::LosesTooMany, "track 2"),
         (TakeFault::StateTrack, "track 2: a feed carries events, series and banks of signals only"),
         (TakeFault::Idle, "gave nothing"),
+        (TakeFault::NoSignal, "track 3: it puts signal 9, which its bank does not have"),
+        (TakeFault::WideLevel, "track 3: these are no levels of signal 0"),
+        (TakeFault::OtherLevel, "track 3: these are no levels of signal 0"),
+        (TakeFault::LastTick, "track 3: signal 0 changes at the last tick there is"),
+        (TakeFault::SignalBackInTime, "signal 0 of track 3 changes at tick 3, before tick 9"),
+        (TakeFault::BeforeAdvance, "signal 0 of track 3 changes at tick 19, before tick 20"),
+        (TakeFault::NeverAdvances, "over 64 MiB of changes wait for `Recording::advance`"),
+        (TakeFault::SamplesForBank, "track 3 is a bank of digital signals"),
+        (TakeFault::ItemsForBank, "track 3 is a bank of digital signals"),
+        (TakeFault::ChangesItems, "track 2 is no bank of digital signals"),
+        (TakeFault::AdvancesSamples, "track 1 is no bank of digital signals"),
     ];
     let mut wrong = Vec::new();
     for (fault, part) in faults {

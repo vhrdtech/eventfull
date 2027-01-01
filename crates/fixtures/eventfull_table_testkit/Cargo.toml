@@ -17,6 +17,7 @@ eventfull_look = { workspace = true }
 eventfull_module_api = { workspace = true, features = ["local"] }
 eventfull_program_testkit = { workspace = true }
 eventfull_reader_api = { workspace = true, features = ["local"] }
+eventfull_signal = { workspace = true }
 eventfull_step_api = { workspace = true, features = ["local"] }
 eventfull_table_api = { workspace = true, features = ["std"] }
 eventfull_table_host = { workspace = true }
