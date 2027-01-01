@@ -48,7 +48,9 @@ where
     let lens = lost.iter().map(|l| l.len).chain(told.unread.iter().map(|l| l.1));
     let may_be_lost = lens.fold(0_u64, |sum, len| sum.saturating_add(len.div_ceil(ENTRY_BYTES_MIN)));
     let to = read.model.next_place().max(told.next).saturating_add(may_be_lost);
-    read.model.check_place(to).map_err(|_| StoreError::Refused(hole))?;
+    if read.model.check_place(to).is_err() {
+        return Err(StoreError::Refused(hole));
+    }
     read.model.pass_to(to);
     Ok(())
 }

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use eventfull_core::{EntryOwned, RunId, TrackId};
 use eventfull_store::check::{Check, Verdict, check};
 use eventfull_store::{
-    BankChain, BankOptions, CloseAs, EntriesLost, Follow, ProjectLayout, ProjectOptions, Refused, RunOptions, RunRefused, SeriesChain,
-    Store, StoreError, StoreOptions,
+    BankChain, BankOptions, CloseAs, EntriesLost, Follow, ProjectLayout, ProjectOptions, Refused, RunOptions, RunReader, RunRefused,
+    SeriesChain, Store, StoreError, StoreOptions,
 };
 use eventfull_time::Tick;
 use exact_units::Magnitude;
@@ -246,27 +246,8 @@ struct Reads {
     new: [u64; 5],
 }
 
-fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
-    let r = store.read_run(run).ok()?;
-    let mut out = Reads::default();
-    let mut seen = BTreeSet::new();
-    if let Ok(read) = r.chain_of(id(&notes())).items(id(&notes()), None) {
-        for i in read.items {
-            assert!(seen.insert(i.ordinal), "{run:?}: two items number {}", i.ordinal);
-            if i.payload == NEW {
-                assert!(i.ordinal >= ITEMS, "{run:?}: an item written on has the number {} of another", i.ordinal);
-                out.new[0] += 1;
-            } else {
-                assert_eq!(
-                    (i.payload, i.start),
-                    (payload(seed, i.ordinal), i.ordinal.cast_signed() * 1_000),
-                    "{run:?} item {}",
-                    i.ordinal
-                );
-                out.items += 1;
-            }
-        }
-    }
+/// Count into `out` the samples of the series of run `r` made with `seed`, each the one written under its number.
+fn read_series((run, r): (RunId, &RunReader), seed: u64, out: &mut Reads) {
     for (k, def) in [voltage(), streamed()].iter().enumerate() {
         let chain = r.chain_of(id(def));
         let Ok(read) = chain.samples::<i32>(id(def), None) else {
@@ -289,6 +270,10 @@ fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
             );
         }
     }
+}
+
+/// Count into `out` the changes of the banks of run `r`, each number once and those first written before those written on.
+fn read_banks((run, r): (RunId, &RunReader), out: &mut Reads) {
     for (k, (number, _)) in BANKS.iter().enumerate() {
         let Ok(bank) = r.bank(id(&bank(*number))) else { continue };
         let mut taken = BTreeSet::new();
@@ -301,6 +286,31 @@ fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
             *(if is_new { &mut out.new[k + 3] } else { &mut out.banks[k] }) += c.count;
         }
     }
+}
+
+fn reads(store: &Store, (run, seed): (RunId, u64)) -> Option<Reads> {
+    let r = store.read_run(run).ok()?;
+    let mut out = Reads::default();
+    let mut seen = BTreeSet::new();
+    if let Ok(read) = r.chain_of(id(&notes())).items(id(&notes()), None) {
+        for i in read.items {
+            assert!(seen.insert(i.ordinal), "{run:?}: two items number {}", i.ordinal);
+            if i.payload == NEW {
+                assert!(i.ordinal >= ITEMS, "{run:?}: an item written on has the number {} of another", i.ordinal);
+                out.new[0] += 1;
+            } else {
+                assert_eq!(
+                    (i.payload, i.start),
+                    (payload(seed, i.ordinal), i.ordinal.cast_signed() * 1_000),
+                    "{run:?} item {}",
+                    i.ordinal
+                );
+                out.items += 1;
+            }
+        }
+    }
+    read_series((run, &r), seed, &mut out);
+    read_banks((run, &r), &mut out);
     Some(out)
 }
 
