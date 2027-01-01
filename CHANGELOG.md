@@ -114,6 +114,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `PieceSources` has `held`, `Rescanned` and `EventCount` a field `dropped_between`: pieces may lack between others (CORE-277).
 - **Breaking:** `Gone` has the variant `KeepRule`; exhaustive matches add it (CORE-277).
 - A chain read from a file counts what a keep rule let go of as dropped, not as lost (CORE-277).
+- A spread counts samples and items that a keep rule let go of as dropped (AX-37, CORE-277).
 - **Breaking:** `menu_entries` takes `AppRuns`: pass `AppRuns::default().with_calls()` with a host for calls, else the default (MOD-31).
 - **Breaking:** a shape with `Runs::Call` is refused unless it serves `eventfull_call_api`: add it to `serves` (MOD-31).
 - A button that is on is turned round: its ink becomes the ground, in both themes (TL-321).

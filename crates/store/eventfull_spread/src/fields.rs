@@ -104,10 +104,11 @@ impl Fields {
         };
         let before = *tally.at;
         tally.skip_dropped(reads.first_ordinal().unwrap_or(held).min(held));
+        let to_hole = tally.skip_holes(&reads.dropped_between(), held);
         if *tally.at > before {
             self.items.pass(0);
         }
-        let end = held.min(tally.at.saturating_add(ITEMS_MAX));
+        let end = to_hole.min(tally.at.saturating_add(ITEMS_MAX));
         let mut bytes = 0;
         while *tally.at < end && bytes < BYTES_MAX {
             let from = *tally.at;

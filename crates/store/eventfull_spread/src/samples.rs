@@ -165,10 +165,11 @@ impl Samples {
         if let Some(dropped) = reader.dropped(self.track)? {
             tally.skip_dropped(dropped.items.end.min(held));
         }
+        let to_hole = tally.skip_holes(&reader.dropped_between(self.track), held);
         // a power of two on its own multiples: summary nodes fill it
         let samples = (VALUES_MAX / self.width).max(1);
         let batch = 1u64 << samples.ilog2();
-        let end = held.min((*tally.at / batch + 1).saturating_mul(batch));
+        let end = to_hole.min((*tally.at / batch + 1).saturating_mul(batch));
         if *tally.at >= end {
             return Ok(held);
         }

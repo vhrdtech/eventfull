@@ -176,6 +176,17 @@ impl Tally<'_> {
         *self.at = first.max(*self.at);
     }
 
+    /// Pass what a keep rule let go of at the next item: `holes` are in order. Where the next of them starts, at most `held`.
+    pub fn skip_holes(&mut self, holes: &[Range<u64>], held: u64) -> u64 {
+        for hole in holes.iter().filter(|h| h.start < held) {
+            if *self.at < hole.start {
+                return hole.start;
+            }
+            self.skip_dropped(hole.end.min(held));
+        }
+        held
+    }
+
     /// Count `times` values of each spread as not read.
     pub fn unread(&mut self, times: u64) {
         for s in &mut *self.spreads {
