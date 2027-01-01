@@ -5,11 +5,11 @@ use std::path::Path;
 
 use eventfull_core::{Element, ElementDesc, Ends, EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_store::{
-    Aborted, CloseAs, EventsChain, EventsOptions, EventsWriter, RunOptions, SeriesChain, SeriesWriter, Store, StoreOptions, StoreWriter,
-    default_codec,
+    Aborted, CloseAs, EventsChain, EventsOptions, EventsWriter, GatherOptions, ProjectOptions, RunOptions, SeriesChain, SeriesWriter,
+    Store, StoreOptions, StoreWriter, default_codec,
 };
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
-use exact_units::{Magnitude, Ratio64};
+use exact_units::{Bytes, Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::{TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
@@ -225,6 +225,32 @@ pub fn closed(store: &Store, seed: u64) -> RunId {
     let run = hidden(store, seed);
     put(store, run);
     run
+}
+
+/// Options whose close gathers what an opening needs, whatever that gains.
+pub fn gathering() -> ProjectOptions {
+    ProjectOptions {
+        gather: GatherOptions {
+            bytes_min: Bytes::new(0),
+            times_min: 0,
+            ..GatherOptions::default()
+        },
+        ..ProjectOptions::deterministic()
+    }
+}
+
+/// A closed run of seed `seed` in `store` whose notes lie in `chunks` chunks of one item in the project file.
+pub fn many_chunks(store: &Store, seed: u64, chunks: u64) {
+    let options = RunOptions { chunk_items: 1, window: 0, ..RunOptions::deterministic() };
+    let mut writer = store.begin_run(&record(seed), options).expect("begin");
+    writer.add_clock(&clock()).expect("clock");
+    let mut items = writer.add_events_track(&notes()).expect("notes");
+    for i in 0..chunks {
+        let at = Tick(i64::try_from(i * PERIOD).expect("small"));
+        items.push(at, at, 0, &[1]).expect("a note");
+    }
+    drop(items);
+    writer.close(CloseAs::Closed).expect("close");
 }
 
 /// A project in `folder` with one closed run, itself closed.

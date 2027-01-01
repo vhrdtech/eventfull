@@ -2,29 +2,32 @@
 //! [EventsChain::Pieces](crate::EventsChain::Pieces), [BankChain::Pieces](crate::BankChain::Pieces)), CORE-277.
 //!
 //! The project's pieces hold every track mixed, so none can go for one track alone. A track in a chain of its own has pieces
-//! that hold nothing else: its keep rules let go of its oldest ones ([Keeping]) while every other track stays. The project's
-//! entries name the track as any other.
+//! that hold nothing else: its keep rules let go of those past the window ([Keeping]) while every other track stays. What a kept
+//! stretch holds stays with pieces gone before and behind it: readers see the hole by the numbers the pieces' heads state. The
+//! project's entries name the track as any other.
 //!
-//! The bound of the project ([MemoryBound](crate::MemoryBound)) stands above the rules and counts these pieces with its own.
-//! Pieces go from the front of a chain only, so what a kept stretch holds keeps all that came after it too (piece 4 of the
-//! rules changes that).
+//! The bound of the project ([MemoryBound](crate::MemoryBound)) stands above the rules and counts these pieces with its own: it
+//! takes the oldest, kept or not.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, Weak};
 
-use eventfull_core::{FactRef, KeepRule, ProjectModel, RunId, TrackId};
-use eventfull_time::Tick;
+use eventfull_core::{DroppedSpan, FactRef, KeepRule, KeptStretchOwned, NamedByOwned, ProjectModel, RunId, TrackId};
+use eventfull_time::{Tick, TickSpan};
+use exact_units::Bytes;
 use ww_tape::ByteSource;
 use ww_tape::sink::{MemPiece, MemPieces};
 
-use super::keep_apply::{Going, KeptBy, dropped_span};
-use super::keep_window::{Batch, Keeping, Past};
+use super::judges::{JudgeMark, Judges, NoJudge};
+use super::keep_apply::{Going, dropped_span};
+use super::keep_window::{Goes, Held, Keeping, Past, Reached, Why};
 use super::memory::{InPiece, mem_err};
 use super::own_copy::{Moving, SentAs};
 use super::run::TrackOut;
 use crate::error::{Refused, StoreError};
-use crate::live::{LiveRun, MemoryHome};
+use crate::judge::{JudgeNotice, JudgeNoticeWhat};
+use crate::live::{LiveRun, MemoryHome, Stopped};
 use crate::marks::Marks;
 use crate::sink::MemTapes;
 use crate::sync::Mutex;
@@ -102,17 +105,27 @@ pub(crate) struct Items {
     pub starts: (i64, i64),
 }
 
+/// Add `span` to `spans`, which are in order and apart.
+pub(super) fn join_span(spans: &mut Vec<TickSpan>, span: TickSpan) {
+    let at = spans.partition_point(|h| h.end() < span.start());
+    let touched = spans.iter().skip(at).take_while(|h| h.start() <= span.end()).count();
+    let all = spans.iter().skip(at).take(touched).fold(span, |a, h| a.hull(*h));
+    spans.splice(at..at + touched, [all]);
+}
+
 /// A piece of a chain that is held, with those after it that hold no item: a close may start one for what it says last.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OwnPiece {
     pub seq: u64,
     /// The seq of the last of them, its own without one
-    last: u64,
+    pub(super) last: u64,
     /// When it was finished, counted over all pieces of the project; none while it is written
     pub finished: Option<u64>,
     pub bytes: u64,
     /// None before its first chunk.
     pub items: Option<Items>,
+    /// The first start in the piece written after it, where that one follows it in order of tick; none for late items.
+    pub next_start: Option<i64>,
     chunks: u64,
     /// Named by a [Dropped](eventfull_core::Dropped) entry on its way: no bound takes it
     pub going: bool,
@@ -135,12 +148,18 @@ pub(crate) struct OwnChain {
     /// Bytes of [Self::pieces]
     bytes: u64,
     dropped: u64,
-    /// The latest start of an item written
-    pub(super) newest: Option<i64>,
+    /// Bytes of every piece ever, and the latest start of an item written
+    reached: Reached,
     told: Arc<OwnTold>,
     /// The run whose late items it holds, its backfill run's track; none for a track of a run itself
     pub(super) late_of: Option<RunId>,
     pub(super) keeping: Keeping,
+    /// Of a track of a run itself: its late items have the same
+    judges: Arc<Judges>,
+    /// What was said of judges behind since they last caught up
+    said: BTreeSet<JudgeNoticeWhat>,
+    /// The kept stretches that an entry counted as not kept in whole, as what is kept was full
+    not_kept: BTreeSet<FactRef>,
     /// Of a track of late items, the rule in force on the run it takes them of
     wanted: Option<KeepRule>,
     /// How its chunks are sent into the project's chain; none before its definition is there
@@ -170,7 +189,12 @@ pub(crate) struct OwnChains {
     pauses: u32,
     /// The chains of each run that moved into the project's, with the pieces that went from them before
     moved: BTreeMap<RunId, u64>,
+    /// What a person is to be told of judges, oldest first, at most [NOTICES_MAX]
+    notices: VecDeque<JudgeNotice>,
 }
+
+/// Notices of judges kept for a host that does not take them; past it the oldest goes.
+const NOTICES_MAX: usize = 256;
 
 impl OwnChains {
     pub(crate) fn new(piece_bytes: u64) -> Self {
@@ -188,7 +212,7 @@ impl OwnChains {
         }
         let home = MemoryHome {
             tapes: MemTapes::new(MemPieces::new(), ask.marks),
-            first_piece: Arc::default(),
+            gone: Arc::default(),
         };
         let told = Arc::new(OwnTold {
             changes: AtomicU64::new(0),
@@ -203,10 +227,13 @@ impl OwnChains {
             writing: true,
             bytes: 0,
             dropped: 0,
-            newest: None,
+            reached: Reached::default(),
             told: Arc::clone(&told),
             late_of: ask.late_of,
             keeping: Keeping::new(ask.clock),
+            judges: Arc::default(),
+            said: BTreeSet::new(),
+            not_kept: BTreeSet::new(),
             wanted: None,
             sent_as: None,
             moving: None,
@@ -263,18 +290,24 @@ impl OwnChains {
         self.of_run(run).map(|(t, c)| ((run, t.0), count(c))).filter(|(_, n)| *n > 0).collect()
     }
 
-    /// Take the rules of the track `key` from `model`, or of every track for None: a writer whose track has others now is told
-    /// to look, and a kept stretch that held a track's oldest piece is asked again.
+    /// Take the rules and the kept stretches of the track `key` from `model`, or of every track for None: a writer whose track
+    /// has others now is told to look.
     pub(super) fn take_rules(&mut self, model: &ProjectModel, key: Option<OwnKey>) {
         let piece_bytes = self.piece_bytes;
         let chains = self.chains.iter_mut().filter(|(k, _)| key.is_none_or(|key| key == **k));
         for ((run, track), c) in chains {
+            let track = TrackId(*track);
             let keep = |run: &RunId| model.state.runs.get(run).map(|r| &r.keep);
-            let rules = keep(run).and_then(|k| k.rules.get(&TrackId(*track))).map_or(&[][..], Vec::as_slice);
-            let of = c.late_of.and_then(|of| keep(&of)?.rule(TrackId(*track)).map(|r| r.rule));
+            let rules = keep(run).and_then(|k| k.rules.get(&track)).map_or(&[][..], Vec::as_slice);
+            let of = c.late_of.and_then(|of| keep(&of)?.rule(track).map(|r| r.rule));
+            // a stretch kept of the track's own run holds its late items too
+            let mut held = keep(run).map_or_else(Vec::new, |k| k.held(track));
+            for span in c.late_of.and_then(|of| keep(&of)).into_iter().flat_map(|k| k.held(track)) {
+                join_span(&mut held, span);
+            }
             // the piece being written is the next one until it has a chunk
             let next_piece = c.pieces.back().map_or(0, |p| if p.items.is_some() { p.last + 1 } else { p.seq });
-            let changed = c.keeping.set(rules, next_piece) || c.wanted != of;
+            let changed = c.keeping.set(rules, held, next_piece, c.reached) || c.wanted != of;
             c.wanted = of;
             if changed {
                 c.tell(piece_bytes);
@@ -283,71 +316,223 @@ impl OwnChains {
         }
     }
 
-    /// The pieces of the track `key` to go now ([Keeping::batch]); None for a chain no longer written.
-    pub(super) fn batch(&mut self, key: OwnKey, now: Tick) -> Option<Batch> {
-        if self.pauses > 0 {
-            return None;
+    /// The stretch `kept` keeps its ticks from now on, its late items too. False when the stretches are to be taken anew
+    /// ([Self::take_rules]).
+    pub(super) fn keep(&mut self, kept: &KeptStretchOwned) -> bool {
+        let mut room = true;
+        for ((run, track), c) in &mut self.chains {
+            if *run == kept.run || c.late_of == Some(kept.run) {
+                for s in kept.spans.iter().filter(|s| s.track.0 == *track) {
+                    room &= c.keeping.keep(s.span);
+                }
+            }
         }
-        // late items are as old as the newest of their track says, in whichever run that is
-        let of = self.chains.get(&key)?.late_of;
-        let of = of.and_then(|of| self.chains.get(&(of, key.1))?.newest);
-        let c = self.chains.get_mut(&key).filter(|c| c.writing)?;
-        let newest = c.newest.max(of);
-        c.keeping.batch(&c.pieces, (c.bytes, newest), now)
+        room
     }
 
-    /// Mark the pieces of the track `key` to go now, if any: what an entry is to say of each.
-    pub(super) fn mark(&mut self, key: OwnKey, now: Tick) -> Option<Going> {
-        let batch = self.batch(key, now)?;
-        let c = self.chains.get_mut(&key)?;
-        let mut spans = Vec::with_capacity(batch.count);
-        for i in 0..batch.count {
-            let next = c.pieces.get(i + 1).and_then(|p| p.items).map(|i| i.starts.0);
-            // late items lie in any order: what one piece holds says nothing of the ticks up to the next one's
-            let next = next.filter(|_| c.late_of.is_none());
-            let p = c.pieces.get_mut(i)?;
-            p.going = true;
-            spans.extend(p.items.and_then(|items| dropped_span(items, p.bytes, next)));
-        }
-        Some(Going {
-            spans,
-            rule: batch.rule,
-            window: batch.window,
-            late_of: c.late_of,
-        })
+    /// Whether pieces of the track `key` are to go now ([Keeping::batch]); false for a chain no longer written.
+    pub(super) fn has_batch(&mut self, key: OwnKey, now: Tick) -> bool {
+        let Some(reached) = self.reached(key) else { return false };
+        let judges = self.judges_of(key);
+        let Some(c) = self.chains.get_mut(&key) else { return false };
+        let has_batch = !c.batch(reached, &judges, now).is_empty();
+        self.look_at_waits(key, &judges);
+        has_batch
     }
 
-    /// Of the pieces of the track `key` marked to go, only the first `count` do: kept stretch `by` holds the next, or their entry
-    /// was not written.
-    pub(super) fn unmark(&mut self, key: OwnKey, count: usize, by: Option<FactRef>) {
+    /// The track whose judges the track `key` has: of late items that of the run they came late to.
+    fn judged_as(&self, (run, track): OwnKey) -> OwnKey {
+        let late_of = self.chains.get(&(run, track)).and_then(|c| c.late_of);
+        (late_of.unwrap_or(run), track)
+    }
+
+    fn judges_of(&self, key: OwnKey) -> Arc<Judges> {
+        self.chains.get(&self.judged_as(key)).map(|c| Arc::clone(&c.judges)).unwrap_or_default()
+    }
+
+    /// Say that judges are behind when half of what may wait for them does, and stop the run where its rule says so.
+    fn look_at_waits(&mut self, key: OwnKey, judges: &Judges) {
+        let of = self.judged_as(key);
         let Some(c) = self.chains.get_mut(&key) else { return };
-        for p in c.pieces.iter_mut().skip(count) {
+        let Some(waits) = c.keeping.waits_now() else { return };
+        if waits.bytes <= waits.max / 4 {
+            // they caught up
+            c.said.clear();
+        }
+        if waits.bytes > waits.max / 2 {
+            self.say(key, self.behind(key, judges), JudgeNoticeWhat::HalfWaits);
+        }
+        if waits.stops {
+            let behind = self.behind(key, judges);
+            self.say(key, behind.clone(), JudgeNoticeWhat::Stopped);
+            if let Some(live) = self.chains.get(&of).and_then(|c| c.live.upgrade()) {
+                live.stop(Stopped { track: TrackId(key.1), judges: behind, wait_max: waits.max });
+            }
+        }
+    }
+
+    /// The judges that the oldest piece waiting of the track `key` waits for.
+    fn behind(&self, key: OwnKey, judges: &Judges) -> Vec<String> {
+        let Some(c) = self.chains.get(&key) else { return Vec::new() };
+        let spans = c.pieces.iter().filter(|p| !p.going).filter_map(|p| dropped_span(p.items?, p.bytes, p.next_start));
+        spans.map(|s| judges.behind(s.span.end())).find(|b| !b.is_empty()).unwrap_or_default()
+    }
+
+    /// Say `what` of the judges `behind` of the track `key`, once until they caught up.
+    pub(super) fn say(&mut self, key: OwnKey, behind: Vec<String>, what: JudgeNoticeWhat) {
+        let Some(c) = self.chains.get_mut(&key) else { return };
+        let Some(waits) = c.keeping.waits_now() else { return };
+        if !c.said.insert(what) {
+            return;
+        }
+        if self.notices.len() >= NOTICES_MAX {
+            self.notices.pop_front();
+        }
+        self.notices.push_back(JudgeNotice {
+            run: key.0,
+            track: TrackId(key.1),
+            judges: behind,
+            waiting: Bytes::new(waits.bytes),
+            wait_max: Bytes::new(waits.max),
+            what,
+        });
+    }
+
+    /// Whether the run of the track `key` stopped as a judge was behind.
+    pub(super) fn is_stopped(&self, key: OwnKey) -> bool {
+        let live = self.chains.get(&self.judged_as(key)).and_then(|c| c.live.upgrade());
+        live.is_some_and(|l| l.stopped().is_some())
+    }
+
+    pub(super) fn take_notices(&mut self) -> Vec<JudgeNotice> {
+        self.notices.drain(..).collect()
+    }
+
+    /// A judge `name` of the track `key` begins ([Judges::join]); None for a track in no chain of its own.
+    pub(super) fn add_judge(&mut self, key: OwnKey, name: &str) -> Option<Result<(u64, Option<Tick>), NoJudge>> {
+        let of = self.judged_as(key);
+        self.chains.get_mut(&of).map(|c| Arc::make_mut(&mut c.judges).join(name))
+    }
+
+    /// Change the judges of the track `key` by `change`; None for a track in no chain of its own.
+    pub(super) fn change_judges<R>(&mut self, key: OwnKey, change: impl FnOnce(&mut Judges) -> R) -> Option<R> {
+        let of = self.judged_as(key);
+        self.chains.get_mut(&of).map(|c| change(Arc::make_mut(&mut c.judges)))
+    }
+
+    /// The judges of the track `key`, the one furthest behind first.
+    pub(super) fn judge_marks(&self, key: OwnKey) -> Vec<JudgeMark> {
+        self.judges_of(key).marks()
+    }
+
+    /// What the track `key` holds: all its bytes, and those past the window of its rule; None for one in no chain of its own.
+    pub(super) fn holds(&self, key: OwnKey) -> Option<(u64, Past)> {
+        let c = self.chains.get(&key)?;
+        let judges = self.judges_of(key);
+        let reached = self.reached(key).unwrap_or(c.reached);
+        Some((c.bytes_staying(), c.keeping.past(&c.held(reached, &judges)).unwrap_or_default()))
+    }
+
+    /// How far the track `key` is written, late items being as old as the newest of their track says, in whichever run that
+    /// is; None while no piece of it may go: its rule changed on the run it takes late items of, and its writer did not take
+    /// that one yet.
+    fn reached(&self, key: OwnKey) -> Option<Reached> {
+        let has_its_rule = |c: &OwnChain| c.late_of.is_none() || c.wanted == c.keeping.in_force();
+        let c = self.chains.get(&key).filter(|c| c.writing && self.pauses == 0 && has_its_rule(c))?;
+        let of = c.late_of.and_then(|of| self.chains.get(&(of, key.1))?.reached.newest);
+        Some(Reached { newest: c.reached.newest.max(of), ..c.reached })
+    }
+
+    /// Mark the pieces of the track `key` to go now, if any: what entries are to say of them, the pieces of one rule and reason
+    /// together.
+    pub(super) fn mark(&mut self, key: OwnKey, now: Tick) -> Vec<Going> {
+        let (reached, judges) = (self.reached(key), self.judges_of(key));
+        let Some((reached, c)) = reached.zip(self.chains.get_mut(&key)) else {
+            return Vec::new();
+        };
+        let mut going: Vec<Going> = Vec::new();
+        for g in c.batch(reached, &judges, now) {
+            // a piece without items is in no batch
+            let Some(span) = g.piece.items.and_then(|items| dropped_span(items, g.piece.bytes, g.piece.next_start)) else {
+                continue;
+            };
+            let behind = if g.why == Why::Unjudged {
+                judges.behind(span.span.end())
+            } else {
+                Vec::new()
+            };
+            if let Some(e) = going.iter_mut().find(|e| e.rule.by == g.rule.by && e.why == g.why && e.behind == behind) {
+                e.spans.push(span);
+                e.seqs.push(g.piece.seq);
+            } else {
+                going.push(Going {
+                    spans: vec![span],
+                    seqs: vec![g.piece.seq],
+                    rule: *g.rule,
+                    why: g.why,
+                    behind,
+                });
+            }
+        }
+        for p in c.pieces.iter_mut().filter(|p| going.iter().any(|g| g.seqs.contains(&p.seq))) {
+            p.going = true;
+        }
+        going
+    }
+
+    /// The stretches of `held` that lose a part of what the track `key` holds as `spans` go and that [Self::told_not_kept] does not
+    /// name yet.
+    pub(super) fn not_told<'a>(
+        &self,
+        key: OwnKey,
+        spans: &[DroppedSpan],
+        held: impl Iterator<Item = (FactRef, TickSpan, &'a NamedByOwned)>,
+    ) -> Vec<(FactRef, TickSpan, &'a NamedByOwned)> {
+        let Some(c) = self.chains.get(&key) else { return Vec::new() };
+        let is_new = |at: &FactRef, span: &TickSpan| !c.not_kept.contains(at) && spans.iter().any(|s| s.span.overlaps(*span));
+        held.filter(|(at, span, _)| is_new(at, span)).collect()
+    }
+
+    /// Entries counted the stretches `told` as not kept in whole; those that `is_there` is false of are forgotten.
+    pub(super) fn told_not_kept(&mut self, key: OwnKey, told: impl IntoIterator<Item = FactRef>, is_there: impl Fn(&FactRef) -> bool) {
+        if let Some(c) = self.chains.get_mut(&key) {
+            c.not_kept.extend(told);
+            c.not_kept.retain(is_there);
+        }
+    }
+
+    /// The pieces `seqs` of the track `key`, marked to go, stay: their entry was not written.
+    pub(super) fn unmark(&mut self, key: OwnKey, seqs: &[u64]) {
+        let pieces = self.chains.get_mut(&key).into_iter().flat_map(|c| &mut c.pieces);
+        for p in pieces.filter(|p| seqs.contains(&p.seq)) {
             p.going = false;
         }
-        if let Some(by) = by.filter(|_| count == 0) {
-            c.keeping.hold(by);
-        }
     }
 
-    /// The first `count` pieces of the track `key` go: an entry named them.
-    pub(super) fn let_go(&mut self, key: OwnKey, count: usize) -> Result<(), StoreError> {
+    /// The pieces `seqs` of the track `key` go: an entry named them.
+    pub(super) fn let_go(&mut self, key: OwnKey, seqs: &[u64]) -> Result<(), StoreError> {
         let Some(c) = self.chains.get_mut(&key) else { return Ok(()) };
         c.keeping.batch_done();
-        c.let_go(TrackId(key.1), count).map(|_| ())
+        c.let_go(TrackId(key.1), |p| seqs.contains(&p.seq)).map(|_| ())
     }
 
-    /// What keeps the oldest items of the track `key` whatever a rule set now says: items no rule covers.
-    pub(super) fn kept_from_rules(&self, key: OwnKey) -> Option<KeptBy> {
-        let c = self.chains.get(&key)?;
+    /// Whether the track `key` holds items that no rule covers: recorded before the one set now, they stay whatever it says.
+    pub(super) fn has_items_without_rule(&self, key: OwnKey) -> bool {
+        let Some(c) = self.chains.get(&key) else { return false };
         // its open items alone: recorded before the rule that waits for its first one
         let open = || !c.keeping.covers_any() && c.live.upgrade().is_some_and(|l| l.has_open(TrackId(key.1)));
-        c.keeping.starts_without_rule(&c.pieces).unwrap_or_else(open).then_some(KeptBy::NoRule)
+        c.keeping.starts_without_rule(&c.pieces).unwrap_or_else(open)
     }
 
-    /// Each track that holds bytes past its rules: how many, and why.
+    /// Each track that holds bytes past the window of its rule: how many, and what keeps them.
     pub(super) fn held_past_rule(&self) -> Vec<(OwnKey, Past)> {
-        let written = self.chains.iter().filter(|(_, c)| c.writing);
-        written.filter_map(|(key, c)| Some((*key, c.keeping.past(&c.pieces, c.bytes, c.newest)?))).collect()
+        let of = |(key, c): (&OwnKey, &OwnChain)| {
+            let reached = self.reached(*key).unwrap_or(c.reached);
+            let judges = self.judges_of(*key);
+            let past = c.keeping.past(&c.held(reached, &judges))?;
+            (past.kept > 0 || past.without_rule > 0 || past.waiting > 0).then_some((*key, past))
+        };
+        self.chains.iter().filter(|(_, c)| c.writing).filter_map(of).collect()
     }
 
     /// The oldest finished piece at the front of a chain that no rule lets go of now, of a run `may_go` says so of: when it
@@ -405,7 +590,7 @@ impl OwnChains {
     pub(super) fn moved(&mut self, key: OwnKey) -> Option<Arc<LiveRun>> {
         let c = self.chains.remove(&key)?;
         *self.moved.entry(key.0).or_default() += c.dropped + 1;
-        c.home.first_piece.store(0, Ordering::Release);
+        c.home.gone.clear();
         c.live.upgrade()
     }
 
@@ -446,8 +631,18 @@ impl OwnChain {
     }
 
     fn bytes_staying(&self) -> u64 {
-        let going: u64 = self.pieces.iter().take_while(|p| p.going).map(|p| p.bytes).sum();
+        let going: u64 = self.pieces.iter().filter(|p| p.going).map(|p| p.bytes).sum();
         self.bytes - going
+    }
+
+    fn held<'a>(&'a self, reached: Reached, judges: &'a Judges) -> Held<'a> {
+        Held { pieces: &self.pieces, bytes: self.bytes, reached, judges }
+    }
+
+    /// The pieces to go now, the track being written up to `reached` and the wall time `now`.
+    fn batch<'a>(&'a mut self, reached: Reached, judges: &'a Judges, now: Tick) -> Vec<Goes<'a>> {
+        let held = Held { pieces: &self.pieces, bytes: self.bytes, reached, judges };
+        self.keeping.batch(&held, now)
     }
 
     /// Tell the writer how its pieces are cut: as its rules say, else at `piece_bytes`.
@@ -469,12 +664,19 @@ impl OwnChain {
                 finished: None,
                 bytes: 0,
                 items: None,
+                next_start: None,
                 chunks: 0,
                 going: false,
             });
         }
         if let Some(new) = items {
-            self.newest = self.newest.max(Some(new.starts.1));
+            self.reached.newest = self.reached.newest.max(Some(new.starts.1));
+            // late items lie in any order: what one piece holds says nothing of the ticks up to the next one's
+            let is_first = self.late_of.is_none() && self.pieces.back().is_some_and(|p| p.items.is_none());
+            let before = self.pieces.len().checked_sub(2).and_then(|i| self.pieces.get_mut(i));
+            if let Some(before) = before.filter(|p| is_first && p.items.is_some()) {
+                before.next_start = Some(new.starts.0);
+            }
         }
         self.size_last()?;
         if let Some((p, new)) = self.pieces.back_mut().zip(items) {
@@ -506,6 +708,7 @@ impl OwnChain {
         let first = last.items.map(|i| i.starts.0);
         self.writing = true;
         self.live = Arc::downgrade(live);
+        self.said.clear();
         Some((self.home.clone(), Arc::clone(&self.told), first))
     }
 
@@ -522,6 +725,7 @@ impl OwnChain {
             bytes += tape.map_or(Ok(0), |t| t.size()).map_err(mem_err("sizing a piece"))?;
         }
         self.bytes = self.bytes - p.bytes + bytes;
+        self.reached.written += bytes.saturating_sub(p.bytes);
         p.bytes = bytes;
         Ok(())
     }
@@ -535,14 +739,22 @@ impl OwnChain {
         Ok(())
     }
 
-    /// Let go of its `count` oldest pieces: readers are told first, then the bytes are freed. What went.
-    pub(super) fn let_go(&mut self, track: TrackId, count: usize) -> Result<Vec<OwnPiece>, StoreError> {
-        let count = count.min(self.pieces.len());
-        let gone: Vec<OwnPiece> = self.pieces.drain(..count).collect();
-        let Some(last) = gone.last() else { return Ok(gone) };
-        self.home.first_piece.fetch_max(last.last + 1, Ordering::AcqRel);
+    /// Let go of the pieces `goes` is true of: readers are told first, then the bytes are freed. What went.
+    pub(super) fn let_go(&mut self, track: TrackId, goes: impl Fn(&OwnPiece) -> bool) -> Result<Vec<OwnPiece>, StoreError> {
+        let (gone, held): (VecDeque<OwnPiece>, VecDeque<OwnPiece>) = std::mem::take(&mut self.pieces).into_iter().partition(goes);
+        self.pieces = held;
+        let Some(last) = gone.back() else { return Ok(Vec::new()) };
+        self.keeping.went();
+        let first = self.pieces.front().map_or(last.last + 1, |p| p.seq);
+        // what lay before the first piece held went with the pieces that held something
+        if gone.iter().any(|p| p.seq < first) {
+            self.home.gone.drop_before(first);
+        }
+        if last.seq > first {
+            self.home.gone.drop_between(gone.iter().filter(|p| p.seq > first).map(|p| p.seq..p.last + 1));
+        }
         if let Some(live) = self.live.upgrade() {
-            live.drop_own_pieces(track, last.last + 1);
+            live.drop_own_pieces(track);
         }
         for p in &gone {
             self.bytes -= p.bytes;
@@ -551,7 +763,7 @@ impl OwnChain {
                 self.home.tapes.memory.remove(&seq).map_err(mem_err("dropping a piece"))?;
             }
         }
-        Ok(gone)
+        Ok(gone.into())
     }
 
     /// The first start of an item held; None without one.

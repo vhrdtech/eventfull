@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use eventfull_core::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, OnOwned, ProjectId, ProjectModel, UserItemOwned};
 use ww_tape::SessionTag;
 
-use crate::check::scan::{Found, Scan};
+use crate::check::scan::{Counts, Found, Scan};
 use crate::project::{Failed, Resolve, offer_noted, offer_slots};
 
 /// Bits of an item id its entry's ordinal takes ([EntryRef::item_id]).
@@ -126,6 +126,9 @@ fn pass(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, (ids, 
             w.open = Some(found.session);
             w.lacked.clear();
             w.passed_over = piece.passed_over(scan.entries.get(..i).unwrap_or_default(), first.unwrap_or(found.block), entry.place);
+            if let Some(counts) = scan.passed_places.get(&i) {
+                w.passed_over.extend(w.newest_uncounted(&model, counts, found.piece));
+            }
             lacked_once.extend(&w.passed_over);
         }
         if found.piece != piece.piece {
@@ -141,7 +144,9 @@ fn pass(scan: &Scan, start: ProjectModel, resolver: Option<&dyn Resolve>, (ids, 
             places_again |= p < place_next;
             // a writer whose model took again the calls an earlier one lacked counts them too
             let full = model.next_place();
-            places_gone += p.saturating_sub(if p >= full { full.max(place_next) } else { place_next });
+            let gone = p.saturating_sub(if p >= full { full.max(place_next) } else { place_next });
+            // an open passes over more places than the bytes it couldn't read held: what they held is found, or told as damage
+            places_gone += if scan.passed_places.contains_key(&i) { 0 } else { gone };
             model.pass_to(p);
             place_next = p + 1;
         }
@@ -272,6 +277,27 @@ impl Writers<'_> {
     fn entry(&self, track: EntryTrack, ordinal: u64) -> Option<usize> {
         let i = ordinal.checked_sub(*self.starts.get(&track)?)?;
         self.of_track.get(&track)?.get(usize::try_from(i).ok()?).copied()
+    }
+
+    /// The entries an open lacked that passed over the places of all behind the last one it read, piece `piece` the newest:
+    /// as many of each track as `counts`, what its slots counted with its own first entry, are short of `model`, which took
+    /// every entry before. None when these are not the newest of the piece: it lacked others too.
+    fn newest_uncounted(&self, model: &ProjectModel, counts: &Counts, piece: usize) -> BTreeSet<usize> {
+        let mut gone = BTreeSet::new();
+        for (track, entries) in &self.of_track {
+            let own = u64::from(*track == EntryTrack::Project);
+            let counted = counts.get(track).map_or(0, |n| n.saturating_sub(own));
+            let short = ordinal_of(model.next_ref(*track)).saturating_sub(counted);
+            let short = usize::try_from(short).unwrap_or(usize::MAX);
+            gone.extend(entries.iter().rev().take(short));
+        }
+        let newest = self.ordinals.len() - gone.len();
+        let in_piece = self.scan.entries.get(newest).is_some_and(|e| e.piece == piece);
+        if in_piece && gone.first() == Some(&newest) {
+            gone
+        } else {
+            BTreeSet::new()
+        }
     }
 
     /// What the model lacked of `track` that wrote `found`; `counted` entries of it, where its slots say.

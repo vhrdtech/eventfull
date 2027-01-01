@@ -122,14 +122,16 @@ checked against the code on 3 Dec 2026.
     read them, `ReadMode::Salvage` past damage.
   - A sector lost anywhere but in the file's first lets the project be read. An index or a close that doesn't read loses
     nothing: a scan finds its blocks, and `EntriesLost::indexes` tells of it. The first sector names the project, so
-    without it an open is refused (`NotAProject`). An open to write is refused where a sector took the end of an older
-    writer (CORE-273).
+    without it an open is refused (`NotAProject`). An open to write goes on past the lost end of an older writer
+    (CORE-273).
   - A reopened run goes on after the last item written, also when that one is damaged: a tree block, an index page or
     the run's close names the end. Where none does, the reopen is refused (`RunRefused::EndLost`), and the run still
     reads.
   - Blank bytes at a file's end held records that never reached the disk: a state's value before them is told as unsure
     (`whole` is false) until the next writer cuts them off.
   - Entries lost at the very end of the file look as after a crash: no damage is told, and their places are taken again.
+    Of those lost before a later close or index, no place is given again: the next entry passes over as many as the lost
+    bytes could hold.
   - Where: `eventfull_store/src/write.rs`, `layout.rs`, `read/mod.rs`, `gaps.rs`, `project/next_item.rs`.
   - Tested: `tests/it/cut.rs`, `salvage.rs`, `determinism.rs`, `round_trip.rs`, `lost_sector.rs` (each sector of a
     project's files lost in turn).
@@ -833,11 +835,10 @@ checked against the code on 3 Dec 2026.
     `compact::a_follower_in_another_process_follows_a_compact` (CORE-144).
 - ✅ **CORE-281 replaced-while-read**
   - A project file or stream file replaced while a follower or a `Measure` reads it (a compact) is read anew from the new
-    file, in the same call at most `ANEW_MAX` times. A refresh always ends: an error that comes again without the walk
-    having moved ends it.
+    file, in the same call at most `ANEW_MAX` times. A refresh always ends: ww_tape_fs tells an error once.
   - No block is taken before its path is seen to name still the file that the follow began with.
-  - After a read that failed (a drive pulled out for a moment) the next refresh reads anew: ww_tape_fs drops a block held
-    back that it can't read again. Bytes that may still come (`WouldBlock`, `TimedOut`, `NotConnected`) are read on.
+  - After a read that failed (a drive pulled out for a moment) the next refresh reads on at the same block, whatever the
+    error: the follower of ww_tape_fs loses none.
   - Where: `eventfull_store/src/walk.rs` (`ChainWalk`), `follow.rs`, `measure.rs`, `store.rs` (`let_replaced_go`).
   - Tested: `tests/it/swapped.rs` (the file replaced at every ask of a read, every ask failing once), `walk.rs`.
 - ✅ **CORE-146 refresh-growth**
@@ -964,6 +965,8 @@ checked against the code on 3 Dec 2026.
     (`Refused::WrongKind`). Each call waits for the mux, so a refusal is typed at the call and writes nothing
     (`Refused::Keyed`: a key past `STATE_KEY_LEN_MAX`, a `KeyId` collision with a live key, a carry past the index
     policy's state entries or kept bytes, `CarryTooLong`).
+  - Keys that fill the carry leave no room for the entry of the run's close: the close is refused and the run stays whole. It
+    closes at a later open once keys are deleted; a memory project has no later open.
   - Readers: `ChainReader::keys_at` (every key of a prefix in force at a tick) and `key_at` (one key), each with
     `whole`. A key's put in force is its newest at or before the tick, as `state_at` picks; only the newest put of
     each key is read, found by the `KeyId` of its index entry. Each cut carries every live key, so a piece whose
@@ -1622,6 +1625,9 @@ checked against the code on 3 Dec 2026.
   - A read inside `ReadView::read` notes every place it lacks and asks for all of them together when it ends.
   - A link that takes one range a request gets near places joined: no more round trips than with blocks.
   - `StoreFile::is_here` says whether bytes are here and asks for nothing.
+  - A view asks for a byte once for as long as it wants it; the mark `store.remote.ask` counts only what is newly asked.
+    `ReadView::answered` moves when something the view lacked came, or the link or the list of files changed.
+    Where: `eventfull_remote_store/src/wants.rs`. Tested: `eventfull_remote_store/tests/it/asks.rs`.
   - Open: the checkpoints of a run still written each name the one before alone, so an opening walks them one by one:
     about 100 round trips for 1 GiB. Fewer need a checkpoint that names several older ones, an addition to the format.
   - Open: the follower of a reopened run waits for its earlier blocks on its own thread, up to the files' wait.
@@ -1629,9 +1635,16 @@ checked against the code on 3 Dec 2026.
     without the 8 MiB behind it. Inside `ReadView::read` a missing byte is `StoreError::Link` while the link is down.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
   - Measured by the bench `remote-look`: bytes, requests and round trips of each step of a look at 1 GiB, eight tracks.
+  - With `RUNS=` the bench looks at a gathered project of many runs over `LANES=` lanes. 1,070 runs, 130 lanes and 4 pieces, 1.27 GB:
+    the opening fetches 17.6 MB in 27 round trips (25.4 MB in 66 before the reads named in CORE-248), the first lane 1.1 MB, all
+    lanes 0.2 MB. Of the opening 9.3 MB are indexes, 8.2 MB of them the entries of definitions, and 5.7 MB definitions. Each run
+    holds its record 6 times, once in each of its describe items.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
+  - Over a link it asks for the parts of the indexes it needs, of every piece at once: not where chunks and the older pieces'
+    state slots lie (`read/project_index/index_ahead.rs`). Of the two copies of a definition it reads the last alone, and the
+    other where that one is damaged. The slots come from the newest piece where it carries them all (`keys_at_in_order`).
   - The close of an open that wrote makes such a piece when that saves enough (a gather): it cuts, which carries the state's
     slots, and puts every definition in force beside them. `ProjectOptions::gather` says when: 32 MiB passed over since the
     last, and 4 times what it writes, so a file grows by a quarter at most. With a run open it does nothing.
@@ -1709,7 +1722,7 @@ checked against the code on 3 Dec 2026.
   - Open: each run's reader still clones and hashes the typed items of the whole file, about 0.7 us an item and run, on the thread.
     Decoding them once in the index, as bundles are, would share them, but `Described::items` would then become a method.
   - Where: `eventfull_store/src/opener.rs`, `describe/mod.rs`; `eventfull_timeline/src/lane/reads/mod.rs`, `widget/list/{mod,away}.rs`.
-  - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote.rs`.
+  - Tested: `eventfull_remote_store/tests/it/opener.rs`, kittests `eventfull_timeline/tests/ui/remote/mod.rs`.
 - ✅ **CORE-251 first-lanes-from-few-blocks**
   - An event lane cuts its cells by where ranges of items start and end. `EventReads::node_extent` gives that: a chunk whose
     items are all in the range is taken from its index entry, which states its first start, last start and latest end. Only
@@ -1828,7 +1841,7 @@ checked against the code on 3 Dec 2026.
     be closed and whole. One at a close looks at 16 runs and about 64 stream files, one asked for at all; it writes nothing where it gains nothing. On the made project the catalogue then opens no stream file.
   - Where: `eventfull_store/src/read/mod.rs` (`OpenStreams`), `read/further.rs`, `read/known.rs`, `parts.rs` (`Need`), `opener.rs`,
     `store.rs` (`stated_end`, `open_further`).
-  - Tested: `eventfull_store/tests/it/opening_blocks.rs`; over a link in `eventfull_timeline/tests/ui/remote.rs`.
+  - Tested: `eventfull_store/tests/it/opening_blocks.rs`; over a link in `eventfull_timeline/tests/ui/remote/mod.rs`.
 - ✅ **CORE-257 tracks-in-the-order-added**
   - A closed run lists its tracks in the order they were added, whatever file holds each: the same open for its definitions, opened
     further or whole, reopened, and after a gather. Since CORE-254 those in stream files came last, or first once the run was open whole.
@@ -2037,11 +2050,22 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/src/series/mod.rs` (`fold_tails`); ww_tape's MUX-8.
   - Tested: store `tests/it/summary_sizes.rs`; view `tests/it/series_lengths.rs`, runs in the project file and in stream files just
     before and after each level's first block.
-- 🐛 **CORE-273 older-end-lost**
-  - Bug: a project file closed, opened to write and closed again keeps the first close and its tail in the middle. One lost
-    sector that takes both lets the project be read, all of it, but an open to write is refused (`GoodBlockAfterCut`).
-  - Cause: ww_tape's resume goes on behind a lost close only where its tail reads. The fix belongs there.
-  - Tested: `eventfull_store/tests/it/lost_sector.rs` (`a_project_whose_older_end_is_lost_opens_to_write`, ignored).
+- ✅ **CORE-273 older-end-lost**
+  - A project file closed, opened to write and closed again keeps the first close and its tail in the middle. With both lost
+    in one sector, the project opens to write, and so does a stream file.
+  - A track goes on only where its next item number is proven: no data was lost after its last chunk, or the run's close states
+    the end. Else the reopen is refused (`RunRefused::EndLost`), and the run still reads. Attachments pass over the numbers
+    the lost bytes could hold, and so do the places of entries. Where such bytes read again, the next open takes the calls in
+    them, and the check names them.
+  - In a folder an open after a lost end, the last one included, starts a new piece that holds the whole state, on the disk
+    before the open returns: the hurt piece may not prove its state once the next close names the lost bytes.
+  - Still refused: a newer writer that was killed, whose file reads only up to the loss, and entries
+    that may be lost with the end when nothing behind them states a place (`Refused::Hole`).
+  - A second end lost in the same project leaves its state unproven: a trim is refused (`StateNotHeld`) and keeps every piece.
+    With the older pieces trimmed before, such a project no longer opens.
+  - Where: `eventfull_store/src/project/mod.rs` (`open`), `next_item.rs`, `lost_places.rs`; ww_tape's WRITE-2.
+  - Tested: `eventfull_store/tests/it/lost_sector.rs` (each sector of an older end, in a file, a folder and a stream file),
+    `state_kills.rs` (`OlderEndLost` among every short sequence of acts).
 - ✅ **CORE-274 signal-read**
   - One interface to read digital signals of 1 to 65535 wires, `SignalRead`: level changes in batches of columns, the level at
     a tick, the next and the last change, columns for drawing. Levels of 2, 4 or 9 kinds; the clean case is one bit a wire.
@@ -2133,18 +2157,32 @@ checked against the code on 3 Dec 2026.
     An older build refuses one that had a rule (`Refused::WireLine`): it would record on without it and take holes for lost data.
   - An entry of late items takes 559 bytes: 4.7 MiB a day at one each 10 s. A small window at a higher rate writes one for each
     piece of 1 MiB, 0.05 % of the bytes that go (`eventfull_benchmarks keep-rules late`).
-  - Open: pieces go from the front only. A kept stretch, or data from before the rule, keeps all that came after it, and `kept_max`
-    is not enforced: only the project's bound is. `Store::held_past_rule` tells it.
-  - Open: the overview is not kept, judges are not asked, and a project file applies no rule.
+  - Pieces go from anywhere in a track: a kept stretch, or data from before the rule, keeps nothing but itself. Readers of the
+    timeline, a chain, a snapshot or a cursor tell a hole there, in memory and in the file the project moves to.
+  - `kept_max` is enforced by whole pieces. Keep first: further stretches go as `DropWhy::KeptFull`, and `NotKept` counts each
+    once. Keep newest: the oldest go as `DropWhy::LetGo`. `Store::held_past_rule` tells what stretches hold, and what no rule covers.
+  - A stretch let go stays one more window, so an undo in that time loses nothing.
+  - Judges: a host names readers of a track with `Store::add_judge`. Data past the window goes once each of them passed it, late
+    items too. `Judge::keep` and `Store::keep` name a stretch and tell what of it was gone already; `NotKept` counts that.
+  - A judge behind holds data up to `wait_max`. Then the oldest goes as `DropWhy::Unjudged` with the names of those behind, or the
+    run refuses further data (`Refused::StoppedForJudge`) and its close says `Abort`; what was taken stays.
+  - A handle dropped without `Judge::finished` holds as a hung judge does, until one of its name takes its place and its mark.
+  - `Store::take_judge_notices` tells each once: half of `wait_max` waits, data goes unjudged, the run stopped. `Store::keep_now`
+    tells what the window, the judges and the stretches hold.
+  - A track holds at most its window, `wait_max`, `kept_max`, the piece being written and a batch of pieces on their way out.
+  - Open: marks are not saved, so a judge begins anew after the app starts again.
+  - Open: the overview is not kept, and a project file applies no rule. So no kept stretch is written to disk by itself.
   - Open: no rule for state tracks, keyed tracks and grids.
   - Open: no control of the timeline sets a rule.
   - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
   - At 4096 kept stretches a new one takes the place of the oldest that holds nothing. The writer names it, as only it knows whether a
     late item is left there (`KeptStretch::instead_of`). With none the new one is refused, and `NotKept` counts it.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
-    `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`.
+    `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
+    `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`.
   - Tested: `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
-    `eventfull_store/tests/it/keep_window.rs`, `keep_banks.rs`; `BankOp` under a rule.
+    `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`; `WindowOp` (judges too)
+    and `BankOp` under a rule.
 - 🚧 **CORE-236 dataset-paths**
   - Things of a project that belong to no track have a path, `data/loop gain`: tables, grids and files. Add, rename, move and
     remove are entries of the project, so each is undone and redone.
@@ -4167,7 +4205,7 @@ checked against the code on 3 Dec 2026.
   - The budget of a view (TL-378) was never passed: 348,160 of 400,000 bytes. The test also counted chunks that the lane had asked for in the harness' first window, 0 to 2 s, before the test set its own. A view that jumps drops such an ask, but a busy PC had already sent it.
   - `a_coarse_block_says_so_and_becomes_exact` had the same fault, and a busy PC could make its blocks exact before its first look.
   - Now the tests open in their own window (`Both::far_in`), and the link stands still until the coarse picture was looked at.
-  - Where: `eventfull_timeline/tests/ui/remote.rs`.
+  - Where: `eventfull_timeline/tests/ui/remote/mod.rs`.
 - ✅ **TL-394 signal-lanes**
   - Digital signals (CORE-274) draw as lanes of logic levels: 0 and 1 as a line with a filled 1, Z as a line at mid height, X and U hatched, weak levels lighter. A signal of several wires is a bus: a band with its value, in hex, binary or decimal, or by the names its definition gives.
   - A lane reads the signal by tiles of 256 columns, from summaries once a column holds more than a tick, and keeps them: a pan reads what comes into view. Columns with several changes draw as one busy stretch; an X or a Z in any of them is a mark at least 3 points long. What is not known is a gap with its reason, never a 0.
@@ -4850,6 +4888,8 @@ checked against the code on 3 Dec 2026.
   - A new layout takes the lane's place once it is whole. The stretches beside the old one are laid out alone where they are here.
   - `the other PC is not reached` stands there while the link is down. What was read stays, and neither answer is kept as a fault.
   - Bytes that come ask for one frame; waiting asks for none. After a jump or a zoom, what is on screen is fetched first.
+  - An answer lays out only the lanes that lacked some of it, each with the lanes that share its value range.
+    An events lane asks for the chunks at both ends of its window in one layout.
   - Bins built on the thread pool read inside their lane's view. Over files of this PC nothing changes.
   - The first picture of dense events comes from the summaries: a block of 2048 items up to 32 points wide is drawn evenly
     over its length while its times are not here. It is coarse: a quiet wash and the word `coarse` lie over it, an error
@@ -4862,7 +4902,7 @@ checked against the code on 3 Dec 2026.
     `Timeline::refining` is true while times are on their way. A view that follows a live run is not refined.
   - A small lane (TL-377) keeps its values and says the same; before its first value the words stand in place of its graph.
   - Where: `eventfull_timeline/src/widget/list/away.rs`, `src/away.rs`, `src/lane/reader.rs`, `src/lane/refine.rs`; `eventfull_view/src/away.rs`, `axis_move.rs`.
-  - Tested: kittests `eventfull_timeline/tests/ui/remote.rs`, over another PC in memory; `eventfull_view/tests/it/coarse.rs`.
+  - Tested: kittests `eventfull_timeline/tests/ui/remote/mod.rs`, `remote/asks.rs` (asks and layouts counted), over another PC in memory; `eventfull_view/tests/it/coarse.rs`.
 - 🚧 **TL-377 small-lane**
   - One lane as a widget outside the timeline, for a panel (`SmallLane`): a measured value over time, drawn as the timeline draws it.
   - It starts at zero; fitted to the values and fixed bounds are the other scales. The last stretch up to now, or from tick to tick.

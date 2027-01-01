@@ -334,7 +334,7 @@ pub(crate) struct Known {
 /// state. Without it the slots are all there is, so the others are taken and the model counts it
 /// ([ProjectModel::slots_left_out]).
 fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) -> Result<Option<(ProjectModel, u64)>, StoreError> {
-    let Some(keys) = r.keys_at(state_id(), Tick(at), &[])? else {
+    let Some(keys) = r.keys_at_in_order(state_id(), Tick(at))? else {
         return Ok(None);
     };
     if !keys.whole {
@@ -403,7 +403,7 @@ pub(crate) fn model_held(
 /// The keys live at the chain's end, those `model` was made without, and whether they are behind it. Reads every live
 /// slot: only an open to write needs them.
 pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, model: &ProjectModel) -> Result<Known, StoreError> {
-    let Some(keys) = r.keys_at(state_id(), Tick(i64::MAX), &[])? else {
+    let Some(keys) = r.keys_at_in_order(state_id(), Tick(i64::MAX))? else {
         return Ok(Known { behind: true, ..Known::default() });
     };
     let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
@@ -457,8 +457,18 @@ fn are_of_model(model: &ProjectModel, slots: &BTreeMap<Vec<u8>, crate::read::Key
 /// None without one, or when a record not known may be a newer one.
 pub(super) fn applied_at_end<P: PieceSources>(r: &ChainReader<P>) -> Result<Option<u64>, StoreError> {
     let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    let at_end = r.key_at(state_id(), &head, Tick(i64::MAX))?.filter(|k| k.whole);
+    let at_end = r.key_at_in_order(state_id(), &head, Tick(i64::MAX))?.filter(|k| k.whole);
     Ok(at_end.and_then(|k| k.value).and_then(|v| applied_by(&v.value)))
+}
+
+/// Whether the open whose first entry is at place `place` passed over places before it: the head slot in force there counts
+/// fewer entries. False when that slot is not known for certain.
+pub(super) fn is_passed_over<P: PieceSources>(r: &ChainReader<P>, place: u64) -> Result<bool, StoreError> {
+    let Some(before) = place.checked_sub(1) else { return Ok(false) };
+    let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+    let slot = r.key_at(state_id(), &head, Tick(read_ticks(before)?))?.filter(|k| k.whole);
+    let applied = slot.and_then(|k| k.value).and_then(|v| applied_by(&v.value));
+    Ok(applied.is_some_and(|at| at < place))
 }
 
 /// The place the head slot of bytes `slot` states; None for another slot, or one that doesn't read.

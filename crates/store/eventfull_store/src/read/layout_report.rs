@@ -429,8 +429,7 @@ impl<P: PieceSources> ChainReader<P> {
         let spans_max = spans_max.clamp(1, LAYOUT_SPANS_MAX);
         let mut out = LayoutSpans { spans: Vec::new(), next: None };
         let mut read = 0;
-        for source in from.source.max(self.lens.first())..self.lens.end() {
-            let len = self.lens.get(source).copied().unwrap_or(0);
+        for (source, &len) in self.lens.numbered().filter(|(source, _)| *source >= from.source) {
             let mut at = if source == from.source { from.offset } else { 0 };
             if at >= len {
                 continue;

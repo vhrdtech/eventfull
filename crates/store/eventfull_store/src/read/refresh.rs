@@ -21,6 +21,7 @@
 //! place, also when a reader fell behind its whole chain ([ChainReader::refresh]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_core::TrackId;
@@ -305,7 +306,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let mut out = Refreshed::default();
         let mut unreported = std::mem::take(&mut self.unreported);
         let pieces = self.pieces.first();
-        let dropped = self.sources.first() <= self.infos.first() || self.drop_front(&mut unreported);
+        let dropped =
+            (self.sources.first() <= self.infos.first() || self.drop_front(&mut unreported)) && self.drop_between(&mut unreported);
         self.unreported = unreported;
         // a grid index lets go of the blocks of the pieces dropped on its next ask
         if self.pieces.first() != pieces {
@@ -768,21 +770,21 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// started) is left for the next refresh.
     fn add_sources(&mut self, added: &mut Added, mut grown: Option<Grown>) -> Result<bool, StoreError> {
         let from = self.infos.end();
-        let mut found = Vec::new();
+        let mut found = super::Numbered::starting_at(from);
         // a source that doesn't open fails the refresh: the next one looks at it again
-        for i in from..self.sources.count() {
+        for i in self.sources.held().into_iter().flatten().filter(|i| *i >= from) {
             // a series track's entries of a closed piece stay on disk, paged as an open pages them
             let (infos, len, f) = self.find(i, true, None)?;
-            self.infos.push(infos);
-            self.lens.push(len);
-            found.push(f);
+            self.infos.push_at(i, infos);
+            self.lens.push_at(i, len);
+            found.push_at(i, f);
         }
-        let last = self.infos.end().checked_sub(1);
+        let last = self.infos.last().map(|(l, _)| l);
         if last.is_some_and(|l| l >= from && self.infos.get(l).is_none_or(|p| p.iter().all(|p| p.summary.is_none()))) {
             let l = last.expect("checked above");
             self.infos.truncate(l);
             self.lens.truncate(l);
-            found.pop();
+            found.truncate(l);
         }
         // another format or layout: an open refuses it
         let refused = |p: &KeptPiece| p.version.is_some() || p.head_read().is_some_and(|h| h.error.is_some()) || p.close_error.is_some();
@@ -799,16 +801,21 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if order.get(..read) != Some(self.pieces.as_slice()) {
             return Ok(false);
         }
+        let pieces = self.number(order);
+        // the pieces read keep their numbers
+        if pieces.numbers().get(..read) != Some(self.pieces.numbers()) {
+            return Ok(false);
+        }
         self.report = report;
-        self.pieces = super::Numbered::from_vec(self.pieces.first(), order);
+        self.pieces = pieces;
         let mut indexed = true;
-        for i in self.pieces.first() + read..self.pieces.end() {
+        let new: Vec<(usize, PieceAt)> = self.pieces.numbered().skip(read).map(|(i, at)| (i, *at)).collect();
+        for (i, at) in new {
             self.mark_records(i);
-            let at = *self.pieces.get(i).expect("i is below the count");
             // a new piece of a source read before: one after its last piece read, or not one this reader can add
             let f = match grown.as_mut().filter(|g| g.source == at.source) {
                 Some(g) => at.piece.checked_sub(g.from).and_then(|k| g.found.get_mut(k)),
-                None => at.source.checked_sub(from).and_then(|s| found.get_mut(s)).and_then(|f| f.get_mut(at.piece)),
+                None => found.get_mut(at.source).and_then(|f| f.get_mut(at.piece)),
             };
             let Some(f) = f else {
                 return Ok(false);
@@ -857,8 +864,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let first = self.sources.first();
         let dropped = self.pieces.iter().take_while(|p| p.source < first).count();
         // every piece read dropped: the pieces held are numbered from the first source held, as an open numbers them
-        let all = dropped == self.pieces.len();
-        let piece = if all { first } else { self.pieces.first() + dropped };
+        let piece = self.pieces.numbers().get(dropped).copied().unwrap_or(first);
         if piece != first || self.pieces.iter().skip(dropped).any(|p| p.source < first) || !self.log.is_empty() || self.states_lost() {
             return false;
         }
@@ -899,7 +905,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
             !list.is_empty()
         });
-        self.page_cache.get_mut().expect("no panic holds the page cache").drop_before(piece);
+        self.page_cache.get_mut().expect("no panic holds the page cache").retain_pieces(|p| p >= piece);
         self.state_reads.get_mut().expect("no panic holds the state reads").drop_before(first);
         // the first item held, else past the last dropped: the verdicts of the chunks before it go
         for (id, end) in lost_end {
@@ -924,7 +930,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             list.drop_front(n);
             !list.is_empty()
         });
-        self.series_blocks.get_mut().expect("no panic holds the series blocks").drop_before(piece);
+        self.series_blocks
+            .get_mut()
+            .expect("no panic holds the series blocks")
+            .retain_pieces(|p| p >= piece);
         if let Some((cache, p)) = &self.cache {
             cache.drop_before((p.run, p.chain), p.files, self.sources.seq(self.sources.first()));
         }
@@ -938,6 +947,111 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             self.chunks_changed(*track);
         }
         true
+    }
+
+    /// Drop what the reader holds of the sources dropped between those held ([PieceSources::held]), in place, as
+    /// [Self::drop_front] does for the first ones: a keep rule let go of them, behind a stretch kept. Costs the chunks held
+    /// of the tracks that lost some. False when the reader reads the chain again whole: a chain of more than one track's chunks,
+    /// whose records, puts or grids would have to be told apart, and one whose pieces are not numbered as their sources.
+    fn drop_between(&mut self, tracks: &mut BTreeSet<TrackId>) -> bool {
+        let ranges = self.sources.held();
+        let held = |source: usize| ranges.iter().any(|r| r.contains(&source));
+        if self.infos.numbers().iter().all(|s| held(*s)) {
+            return true;
+        }
+        let alone = self.log.is_empty() && self.records.is_empty() && self.puts.counts().is_empty() && !self.states_lost();
+        let no_grid = self.grids.get_mut().expect("no panic holds the grids").is_empty();
+        if !alone || !no_grid || self.pieces.numbered().any(|(i, at)| i != at.source || at.piece != 0) {
+            return false;
+        }
+        // the first number of each track's chunks that go, and the end of the last, to let go of their verdicts
+        let mut gone: BTreeMap<TrackId, Range<u64>> = BTreeMap::new();
+        for id in self.chunks.keys().chain(self.paged.keys()).map(|id| TrackId(*id)).collect::<BTreeSet<_>>() {
+            let listed = self.chunks.get(&id.0).into_iter().flat_map(Held::iter).filter(|c| !held(c.piece));
+            let paged = self.paged.get(&id.0).into_iter().flat_map(|l| l.pieces()).filter(|p| !held(p.piece));
+            let items = listed
+                .map(|c| c.first_item..c.end_item())
+                .chain(paged.filter_map(|p| Some(p.least_first()?..p.end_item()?)));
+            if let Some(items) = items.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)) {
+                gone.insert(id, items);
+            }
+        }
+        self.infos.retain(held);
+        self.lens.retain(held);
+        let (report, order) = self.link();
+        self.pieces.retain(held);
+        if order.as_slice() != self.pieces.as_slice() {
+            return false;
+        }
+        self.report = report;
+        self.record_marks.retain(held);
+        self.walk = self.walk.filter(|w| held(w.pos));
+        self.unread.retain(|(s, _)| held(*s));
+        self.damage.retain(|d| held(d.source));
+        self.stretches.retain(|s| held(s.at.source));
+        self.attributed.retain(|(s, _)| held(*s));
+        self.chunks.retain(|_, list| {
+            list.retain(|c| held(c.piece));
+            !list.is_empty()
+        });
+        self.paged.retain(|_, list| {
+            list.retain_pieces(held);
+            !list.is_empty()
+        });
+        self.page_cache.get_mut().expect("no panic holds the page cache").retain_pieces(held);
+        let mut blocks: BTreeMap<(u64, u8), BTreeSet<u64>> = BTreeMap::new();
+        self.summaries.retain(|key, list| {
+            blocks.insert(*key, list.iter().filter(|c| !held(c.piece)).map(|c| c.first_item).collect());
+            list.retain(|c| held(c.piece));
+            !list.is_empty()
+        });
+        for ((id, level), firsts) in blocks.iter().filter(|(_, firsts)| !firsts.is_empty()) {
+            tracks.insert(TrackId(*id));
+            let verdicts = self.verdicts.summaries_in(self.run, self.generation, TrackId(*id), *level);
+            for first in firsts {
+                verdicts.drop_between(*first..first.saturating_add(1));
+            }
+        }
+        self.series_blocks.get_mut().expect("no panic holds the series blocks").retain_pieces(held);
+        self.relation_bounds
+            .get_mut()
+            .expect("no panic holds the bounds kept")
+            .retain(|(_, p, _, _)| held(*p));
+        for (track, items) in gone {
+            let holes = self.holes(track);
+            let verdicts = self.verdicts.track_in(self.run, self.generation, track);
+            for (first, end) in holes.part_of((items.start, items.end)) {
+                verdicts.drop_between(first..end);
+            }
+            // made again by the next read, of the chunks left
+            self.directories.get_mut().expect("no panic holds the directories").remove(&track);
+            self.trim_timeline(track, (0, u64::MAX), held);
+            tracks.insert(track);
+        }
+        if let Some((cache, p)) = &self.cache {
+            for (before, after) in ranges.iter().zip(ranges.iter().skip(1)) {
+                let gone = self.sources.seq(before.end - 1) + 1..self.sources.seq(after.start);
+                cache.drop_pieces((p.run, p.chain), p.files, gone);
+            }
+        }
+        for track in tracks.iter() {
+            self.chunks_changed(*track);
+        }
+        true
+    }
+
+    /// Cut the timeline kept of series track `track` to its samples in `items` that no hole holds, and to the pieces `held` is
+    /// true of: made again from its stretches. One that refused a chunk is let go, made again by the next read.
+    fn trim_timeline(&mut self, track: TrackId, items: (u64, u64), held: impl Fn(usize) -> bool) {
+        let holes = self.holes(track);
+        let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
+        let Some(read) = timelines.remove(&track).filter(|read| read.refused.is_empty()) else {
+            return;
+        };
+        let mut read = Arc::unwrap_or_clone(read);
+        read.pieces.retain(|p| held(*p));
+        read.timeline = timeline_of(&read.timeline, items, &holes);
+        timelines.insert(track, Arc::new(read));
     }
 
     /// The first item of track `track`'s chunks held or paged.
@@ -1009,18 +1123,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             dirs.insert(*track, Arc::new(d));
         }
         let first_piece = self.pieces.first();
-        let firsts: BTreeMap<TrackId, u64> = lost.keys().filter_map(|t| Some((*t, self.first_held(*t)?))).collect();
-        let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
         for track in lost.keys() {
-            let Some(read) = timelines.remove(track) else { continue };
-            let held = firsts.get(track).copied();
-            let (Some(from), true) = (held, read.refused.is_empty()) else {
-                continue;
-            };
-            let mut read = Arc::unwrap_or_clone(read);
-            read.pieces.retain(|p| *p >= first_piece);
-            read.timeline = timeline_from(&read.timeline, from);
-            timelines.insert(*track, Arc::new(read));
+            match self.first_held(*track) {
+                Some(from) => self.trim_timeline(*track, (from, u64::MAX), |p| p >= first_piece),
+                None => {
+                    self.timelines.get_mut().expect("no panic holds the timelines").remove(track);
+                }
+            }
         }
     }
 
@@ -1265,16 +1374,18 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     }
 }
 
-/// `timeline` without its samples before `from`: the stretches past it pushed again, the first one cut at `from`.
-fn timeline_from(timeline: &ww_tape::SeriesTimeline, from: u64) -> ww_tape::SeriesTimeline {
+/// `timeline` with only its samples of `items` that no hole of `holes` holds: its stretches pushed again, cut there.
+fn timeline_of(timeline: &ww_tape::SeriesTimeline, items: (u64, u64), holes: &crate::keep_hole::Gone) -> ww_tape::SeriesTimeline {
     let mut out = ww_tape::SeriesTimeline::new(timeline.period());
-    for s in timeline.stretches().iter().filter(|s| s.end_item.get() > from) {
-        let mut at = s.first_item.get().max(from);
-        while at < s.end_item.get() {
-            let count = u32::try_from(s.end_item.get() - at).unwrap_or(u32::MAX);
-            out.push(ww_tape::ItemNum::new(at), count, s.grid)
-                .expect("a stretch of a timeline is pushed again as it was taken");
-            at += u64::from(count);
+    for s in timeline.stretches() {
+        let part = (s.first_item.get().max(items.0), s.end_item.get().min(items.1));
+        for (mut at, end) in holes.left_of(part) {
+            while at < end {
+                let count = u32::try_from(end - at).unwrap_or(u32::MAX);
+                out.push(ww_tape::ItemNum::new(at), count, s.grid)
+                    .expect("a stretch of a timeline is pushed again as it was taken");
+                at += u64::from(count);
+            }
         }
     }
     out

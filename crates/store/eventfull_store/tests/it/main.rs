@@ -49,6 +49,8 @@ mod join;
 mod joined;
 mod joined_pieces;
 mod keep_banks;
+mod keep_judges;
+mod keep_middle;
 mod keep_window;
 mod keeps;
 mod keyed;

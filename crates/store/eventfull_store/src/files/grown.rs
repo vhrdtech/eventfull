@@ -5,7 +5,7 @@ use ww_tape::Chunk;
 use ww_tape::Cut;
 #[cfg(any(unix, windows))]
 use ww_tape_fs::FsError;
-use ww_tape_fs::follow::{ChainFiles, ChainFollower, ChainWake, FollowError, Followed};
+use ww_tape_fs::follow::{ChainFiles, ChainFollower, ChainWake, Ended, FollowError, Followed};
 #[cfg(any(unix, windows))]
 use ww_tape_fs::mapped::{MapError, MapSource, MappedBytes, MappedChunk, MappedTape};
 
@@ -15,8 +15,12 @@ pub trait FollowChain: Send + Sync {
     /// [FollowError::Io] with [NotHere](super::NotHere) inside, and the blocks before them are handed out first.
     fn try_next(&mut self) -> Result<Option<Followed>, FollowError>;
 
-    /// Why the last read stopped short of the end ([ChainFollower::stopped]).
+    /// Why the last read stopped short of the end ([ChainFollower::stopped]). None also after a look that read as much as one
+    /// reads at once: ask after [Self::try_next] gave no block.
     fn stopped(&self) -> Option<Cut>;
+
+    /// Why nothing more comes, whatever is written ([ChainFollower::ended]).
+    fn ended(&self) -> Option<Ended>;
 
     /// Whether the chain is closed ([ChainFollower::is_closed]).
     fn is_closed(&self) -> bool;
@@ -37,6 +41,10 @@ where
 
     fn stopped(&self) -> Option<Cut> {
         Self::stopped(self)
+    }
+
+    fn ended(&self) -> Option<Ended> {
+        Self::ended(self)
     }
 
     fn is_closed(&self) -> bool {

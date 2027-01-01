@@ -40,6 +40,7 @@ use crate::describe::{Described, Logged, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::files::away::whole;
 use crate::files::{FileSystem, StoreFiles};
+use crate::keep_hole::Gone;
 use crate::kinds::is_chunk;
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader, LogStep, LoggedBlocks};
@@ -77,6 +78,7 @@ mod pyramid;
 mod refresh;
 mod relations;
 mod residency;
+mod rule_holes;
 mod sealed;
 mod segmented;
 mod segments;
@@ -426,6 +428,8 @@ pub struct ChainReader<P: PieceSources> {
     state_reads: Mutex<state_puts::StateReads>,
     /// The gaps of state tracks ([RunReader::set_gaps]); none for a track without
     state_gaps: BTreeMap<TrackId, StateGaps>,
+    /// What keep rules let go of in files ([RunReader::set_gaps]).
+    rule_holes: rule_holes::RuleHoles,
     /// Each track's chunk directory over its pages, made once per reader ([paged_dir])
     paged_dirs: Mutex<BTreeMap<TrackId, paged_dir::DirKept>>,
     /// Each events track's leaf nodes for its paged directory ([Self::event_nodes])
@@ -728,6 +732,7 @@ impl<P: PieceSources> ChainReader<P> {
             directories: Mutex::new(marks.lock("run.directories"), Default::default()),
             state_reads: Mutex::new(marks.lock("run.state_reads"), Default::default()),
             state_gaps: BTreeMap::new(),
+            rule_holes: rule_holes::RuleHoles::default(),
             paged_dirs: Mutex::new(marks.lock("run.paged_dirs"), Default::default()),
             event_nodes: Mutex::new(marks.lock("run.event_nodes"), Default::default()),
             grids: Mutex::new(marks.lock("run.grids"), Default::default()),
@@ -746,15 +751,16 @@ impl<P: PieceSources> ChainReader<P> {
             pruned: false,
         };
         // pass one, in source order: the pieces of every source, each source open only while it is read
-        let mut entries = Vec::new();
+        let mut entries = Numbered::starting_at(first);
         // the entries of every run lie in blocks over the whole file: each is read once, in file order
         let holds = mode == ReadMode::Prefix && owner == TrackOwner::Entries;
         let mut hold = None;
         let mut named = BTreeSet::new();
-        for i in r.sources.first()..r.sources.count() {
+        // one dropped in between is none that doesn't read: the pieces past it are the chain's all the same
+        for (at, i) in r.sources.held().into_iter().flatten().enumerate() {
             let file = if holds { r.sources.file(i) } else { None };
             let held = file.as_ref().map(crate::sources::PieceFile::hold);
-            let index = indexes.get(i - first).and_then(Option::as_ref).filter(|_| mode == ReadMode::Prefix);
+            let index = indexes.get(at).and_then(Option::as_ref).filter(|_| mode == ReadMode::Prefix);
             let whole = index.map(|index| whole_for(index, owner, || r.sources.file(i))).transpose()?.flatten();
             let index = whole.as_ref().or(index);
             let found = match index.and_then(|index| Some((index, index.taken_by(owner)?))) {
@@ -781,9 +787,9 @@ impl<P: PieceSources> ChainReader<P> {
                     (Arc::default(), 0, Vec::new())
                 }
             };
-            r.infos.push(infos);
-            r.lens.push(len);
-            entries.push(found);
+            r.infos.push_at(i, infos);
+            r.lens.push_at(i, len);
+            entries.push_at(i, found);
         }
         // a piece of another format is never read in part: its run's definitions are not where this build looks
         if let Some(version) = r.infos.iter().flat_map(|p| p.iter()).find_map(|p| p.version) {
@@ -824,10 +830,9 @@ impl<P: PieceSources> ChainReader<P> {
             // a lone tape is a whole recording: a chain of one piece, read by its index
             order.push(lone);
         }
-        r.pieces = Numbered::from_vec(r.infos.first(), order);
+        r.pieces = r.number(order);
         // the piece a refresh walks on needs its index read
-        let first = r.infos.first();
-        let found = |at: &PieceAt| entries.get(at.source - first).and_then(|e| e.get(at.piece));
+        let found = |at: &PieceAt| entries.get(at.source).and_then(|e| e.get(at.piece));
         let indexed = r.pieces.last().is_some_and(|(_, at)| found(at).is_some_and(Option::is_some));
         // pass two, in chain order: definitions and records, so the newest of each wins
         match mode {
@@ -867,6 +872,23 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(r)
     }
 
+    /// The pieces `order`, in chain order, each with its number: counted from the first source held, or its source's own where
+    /// sources in between were dropped, each of which was one piece.
+    fn number(&self, order: Vec<PieceAt>) -> Numbered<PieceAt> {
+        let by_source = self.has_holes();
+        let mut pieces = Numbered::starting_at(self.infos.first());
+        for at in order {
+            let number = if by_source { at.source } else { pieces.end() };
+            pieces.push_at(number, at);
+        }
+        pieces
+    }
+
+    /// Whether sources between those read were dropped.
+    fn has_holes(&self) -> bool {
+        self.infos.end() - self.infos.first() > self.infos.len()
+    }
+
     /// The pieces ww_tape finds in source `i`, its length, and in [ReadMode::Prefix] each piece's index entries, a
     /// closed piece's chunk tracks' lists as their pages when `paged`. The blocks of `file`, the source held, are read ahead.
     fn find(&mut self, i: usize, paged: bool, file: Option<&crate::sources::PieceFile>) -> Result<SourceFound, StoreError> {
@@ -888,7 +910,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chunk and record blocks each piece's index lists, see [index_piece]; read ahead from a piece file when `holds`.
     /// Blocks of live log records the index read already are taken as it read them. Where an item of theirs is in no
     /// chunk (a run not closed), its bytes are needed: the pieces are taken again, those blocks read.
-    fn index_by_entries(&mut self, mut entries: Vec<Vec<Option<PieceFound>>>, holds: bool) -> Result<(), StoreError> {
+    fn index_by_entries(&mut self, mut entries: Numbered<Vec<Option<PieceFound>>>, holds: bool) -> Result<(), StoreError> {
         let (described, damage) = (Arc::clone(&self.described), self.damage.clone());
         self.index_pieces(&entries, holds)?;
         if !self.log.lacks_items() {
@@ -905,13 +927,11 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// One pass of [Self::index_by_entries] over the pieces.
-    fn index_pieces(&mut self, entries: &[Vec<Option<PieceFound>>], holds: bool) -> Result<(), StoreError> {
+    fn index_pieces(&mut self, entries: &Numbered<Vec<Option<PieceFound>>>, holds: bool) -> Result<(), StoreError> {
         let mut added = refresh::Added::default();
-        let first = self.infos.first();
-        for i in self.pieces.first()..self.pieces.end() {
+        for (i, at) in self.pieces.clone().numbered() {
             self.mark_records(i);
-            let at = *self.pieces.get(i).expect("i is below the count");
-            let Some(found) = entries.get(at.source - first).and_then(|e| e.get(at.piece)).and_then(Option::as_ref) else {
+            let Some(found) = entries.get(at.source).and_then(|e| e.get(at.piece)).and_then(Option::as_ref) else {
                 // a piece whose index doesn't read: its state records are not known
                 self.puts.unknown = true;
                 continue;
@@ -1198,11 +1218,54 @@ impl<P: PieceSources> ChainReader<P> {
     /// Past the last item of track `track` that the chain's dropped pieces held, and that item's start: from the head
     /// of the first piece held, which names every track written before it; None when none was dropped.
     fn dropped_end(&self, track: TrackId) -> Option<(u64, i64)> {
-        let start = self
-            .first_starts()
-            .iter()
-            .find(|s| s.track_id.get() == track.0 && s.next_item > ww_tape::ItemNum::ZERO && self.described.reads(s.track_number.get()))?;
+        let start = self.starts_of(self.pieces.first(), track)?;
         Some((start.next_item.get(), start.from_tick))
+    }
+
+    /// The items of track `track` that a keep rule let go of with pieces between those held (CORE-277), in order: what
+    /// [Self::dropped] is for the oldest ones.
+    pub fn dropped_between(&self, track: TrackId) -> Vec<core::ops::Range<u64>> {
+        self.holes(track).ranges().map(|(first, end)| first..end).collect()
+    }
+
+    /// The items of [Self::dropped_between], for a chain in files as the project's entries say: from the end of the track's
+    /// chunks before each gap in the pieces to where the head of the piece after it goes on.
+    pub(crate) fn holes(&self, track: TrackId) -> Gone {
+        if !self.has_holes() {
+            return self.rule_holes.of(track);
+        }
+        let numbers = self.pieces.numbers();
+        let gaps = numbers.iter().zip(numbers.iter().skip(1)).filter(|(a, b)| **a + 1 < **b);
+        let (listed, paged) = (self.chunks.get(&track.0), self.paged.get(&track.0));
+        let end_by = |piece: usize| {
+            let listed = listed.and_then(|l| l.get(l.partition_point(|c| c.piece <= piece).checked_sub(1)?));
+            let paged = paged.and_then(|l| l.end_by(piece));
+            listed.map(ChunkRef::end_item).into_iter().chain(paged).max()
+        };
+        let front = self.dropped_end(track).map_or(0, |(end, _)| end);
+        gaps.filter_map(|(a, b)| Some((end_by(*a).unwrap_or(front), self.starts_of(*b, track)?.next_item.get())))
+            .collect()
+    }
+
+    /// [Self::holes], each with the start of its last item; where no head says it, the start of the chunk after it.
+    pub(crate) fn holes_with_ticks(&self, track: TrackId) -> Result<Vec<(core::ops::Range<u64>, i64)>, StoreError> {
+        let chunks = self.chunks(track)?;
+        let of = |(first, end): (u64, u64)| {
+            let next = chunks.get(chunks.partition_point(|c| c.first_item < end));
+            let said = next.and_then(|c| self.starts_of(c.piece, track)).filter(|s| s.next_item.get() == end);
+            let tick = said.map(|s| s.from_tick).or_else(|| next.map(|c| c.first_tick));
+            (first..end, tick.unwrap_or(i64::MAX))
+        };
+        Ok(self.holes(track).ranges().map(of).collect())
+    }
+
+    /// Where the items of track `track` go on from in the head of piece `piece`; None where it names none before.
+    fn starts_of(&self, piece: usize, track: TrackId) -> Option<&ww_tape::TrackStart> {
+        let (_, starts) = self.piece_info(piece)?.head_read()?.head.as_ref()?;
+        let is_it = |s: &&ww_tape::TrackStart| {
+            s.track_id.get() == track.0 && s.next_item > ww_tape::ItemNum::ZERO && self.described.reads(s.track_number.get())
+        };
+        starts.iter().find(is_it)
     }
 
     /// The items of track `track` that a run kept in memory dropped with its oldest pieces; None when none was. The
@@ -1257,6 +1320,11 @@ impl<P: PieceSources> ChainReader<P> {
     pub(crate) fn data_damage(&self) -> Vec<Damage> {
         let late = self.late_damage.held("no panic holds the pages' damage");
         self.damage.iter().chain(late.iter()).copied().collect()
+    }
+
+    /// Whether bytes that may have held data don't read, as far as a read met them.
+    pub(crate) fn has_lost_data(&self) -> bool {
+        !self.data_damage().is_empty() || self.stretches.iter().any(|s| !s.is_index_alone())
     }
 
     /// The bytes of indexes and closes that don't read, no data among them, as far as a read met them: what they listed
@@ -1421,9 +1489,9 @@ impl<P: PieceSources> ChainReader<P> {
         let last = self.chunks(track)?.last();
         // after the list, which finds the pages that don't read
         let pages: Vec<chunk_list::PageKey> = self.bad_pages.held("no panic holds the bad pages").iter().copied().collect();
-        let cut = self.pieces.end().checked_sub(1).and_then(|p| self.piece_info(p)).is_some_and(|p| p.cut.is_some());
+        let cut = self.pieces.last().and_then(|(p, _)| self.piece_info(p)).is_some_and(|p| p.cut.is_some());
         if pages.is_empty() && self.stretches.is_empty() && !cut {
-            return Ok(EndTold { named: None, is_lost: false });
+            return Ok(EndTold { named: None, is_lost: false, is_lost_after_chunk: false });
         }
         let tree: Vec<&ChunkRef> = if self.is_series(track) {
             Vec::new()
@@ -1434,11 +1502,16 @@ impl<P: PieceSources> ChainReader<P> {
         let pages = pages.into_iter().filter(|(id, ..)| *id == track.0).filter_map(of_page);
         let named = tree.iter().map(|c| c.end_item()).chain(self.named_end.get(&track.0).copied()).chain(pages).max();
         let place = |c: &ChunkRef| self.pieces.get(c.piece).map(|p| (p.source, c.offset));
-        let after = last.into_iter().chain(tree).filter_map(place).max();
-        let is_after = |s: &&LostStretch| after.is_none_or(|a| (s.at.source, s.at.offset) > a);
+        let chunk = last.and_then(place);
+        let block = tree.into_iter().filter_map(place).chain(chunk).max();
+        let lost_after = |after: Option<(usize, u64)>| {
+            let is_after = |s: &&LostStretch| after.is_none_or(|a| (s.at.source, s.at.offset) > a);
+            cut || self.stretches.iter().filter(is_after).any(|s| !s.is_index_alone())
+        };
         Ok(EndTold {
             named,
-            is_lost: cut || self.stretches.iter().filter(is_after).any(|s| !s.is_index_alone()),
+            is_lost: lost_after(block),
+            is_lost_after_chunk: lost_after(chunk),
         })
     }
 
@@ -1462,6 +1535,7 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some((end, last_tick)) = self.dropped_end(track) {
             d.set_dropped(end, last_tick);
         }
+        d.set_holes(self.holes(track));
         if self.pruned {
             for i in 0..d.len() {
                 d.record(i, crate::verdicts::Verdict::Pruned);
@@ -1473,8 +1547,7 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Mark where the records found before piece number `piece` end, as the piece is taken.
     fn mark_records(&mut self, piece: usize) {
-        debug_assert_eq!(self.record_marks.end(), piece, "pieces are taken in order, each once");
-        self.record_marks.push(self.records.iter().map(|(n, r)| (*n, r.len())).collect());
+        self.record_marks.push_at(piece, self.records.iter().map(|(n, r)| (*n, r.len())).collect());
     }
 
     /// Chunk `c` as the directory takes it.
@@ -1563,9 +1636,11 @@ impl<P: PieceSources> ChainReader<P> {
         let mut items = Vec::new();
         let mut faults = Vec::new();
         let mut next = 0u64;
+        let holes = self.holes(track);
         for c in self.chunks(track)? {
+            // what a keep rule let go of is known to be gone
             if c.first_item > next {
-                faults.push((next..c.first_item, None));
+                faults.extend(holes.left_of((next, c.first_item)).into_iter().map(|(a, b)| (a..b, None)));
             }
             let skip = next.saturating_sub(c.first_item);
             next = next.max(c.end_item());
@@ -2342,6 +2417,9 @@ pub(crate) struct EndTold {
     pub named: Option<u64>,
     /// Data was lost after the last of the track's blocks that read: items of it may have been there
     pub is_lost: bool,
+    /// Data was lost after the last of the track's chunks that read. A tree block behind it names no end for certain: one
+    /// written while the run went on stops short of the newest items
+    pub is_lost_after_chunk: bool,
 }
 
 /// Take `end` as the end of track `track`'s items in `ends` when it is further.
@@ -2375,6 +2453,8 @@ pub(crate) enum CopiesRead {
     First,
     /// Each: ww_tape's follower and its resumed writer take the last ones
     All,
+    /// The last alone, which the follower takes too
+    Last,
 }
 
 /// Where the blocks an open reads of piece `info` lie in its source, by the piece's index entries `entries`: those of
@@ -2387,10 +2467,23 @@ pub(crate) fn opened_blocks<'a>(
 ) -> Vec<Range<u64>> {
     let mut out: Vec<Range<u64>> = Vec::new();
     let mut said = BTreeMap::new();
+    let entries: Vec<&IndexEntry> = entries.into_iter().collect();
+    // where the last copy of each definition lies
+    let mut last = BTreeMap::new();
+    if matches!(copies, CopiesRead::Last) {
+        let states = entries.iter().filter_map(|e| Some((e.offset, e.state()?)));
+        last.extend(states.map(|(offset, s)| ((s.slot, s.hash), offset)));
+    }
     for e in entries {
         let is_state = e.track_id == ww_tape::index::STATE_TRACK_ID;
         let mut first = |s: ww_tape::StateEntry| {
-            s.slot.is_definition() && (said.insert(s.slot, s.hash) != Some(s.hash) || matches!(copies, CopiesRead::All))
+            let is_new = said.insert(s.slot, s.hash) != Some(s.hash);
+            let is_read = match copies {
+                CopiesRead::First => is_new,
+                CopiesRead::All => true,
+                CopiesRead::Last => last.get(&(s.slot, s.hash)) == Some(&e.offset),
+            };
+            s.slot.is_definition() && is_read
         };
         let read = matches!(e.kind, BlockKind::Records | BlockKind::KeyedPuts) && (!is_state || e.state().is_none_or(&mut first));
         let start = info.start.saturating_add(e.offset);
@@ -3518,7 +3611,8 @@ impl RunReader {
     /// entries of the project, not items of the run. A state read at a tick in one says so
     /// ([StateAt::unknown_since]). A store gives them to each run it opens and refreshes
     /// ([Store::read_run](crate::Store::read_run), [Store::refresh_held](crate::Store::refresh_held)); a reader made
-    /// from a path knows none until given them.
+    /// from a path knows none until given them. So are the stretches that keep rules let go of in files, which else read as lost
+    /// (CORE-277).
     pub fn set_gaps(&mut self, state: &eventfull_core::RunState) {
         let mut gaps: BTreeMap<TrackId, StateGaps> = BTreeMap::new();
         let described = &self.events.described;
@@ -3529,6 +3623,7 @@ impl RunReader {
             gaps.entry(*track).or_default().open = Some(*from);
         }
         self.events.state_gaps = gaps;
+        self.set_rule_holes(state);
     }
 
     /// Give each series and grid track of `open` its open frames, in the chain that holds the track

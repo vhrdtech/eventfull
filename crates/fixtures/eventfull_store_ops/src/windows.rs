@@ -1,11 +1,13 @@
 //! A keep rule at work on a track in pieces of its own of a memory project (CORE-277), as data: items in time and late ones,
-//! rules set and turned off, stretches kept and let go, undo and redo, a run closed and taken up again, bytes written out and a
+//! rules set and turned off, stretches kept and let go, judges that pass, hang and come back, undo and redo, a run closed and taken up again, bytes written out and a
 //! move to a file ([WindowOp]), checked by [check_windows].
 //!
 //! What it holds whatever the operations:
 //! - each item pushed is read as pushed, or an entry of what a rule let go of names it: never neither, never both;
 //! - no item goes that no rule covers, that a kept stretch holds, or that is among the newest of the window;
-//! - where nothing keeps the front, the bytes held stay under what [KeepRule] states;
+//! - no item goes that a judge has not passed, but for the reason that more waits than may, and a run stops only then;
+//! - what a stretch holds goes only for the reason the rule names, and not while all of it is less than it may hold;
+//! - the bytes held stay under what [KeepRule] states, past what was there before a rule;
 //! - from the move to a file on nothing goes, and the file closed and opened again reads the same.
 
 #![expect(clippy::indexing_slicing, reason = "an item's place in lists this check made itself")]
@@ -13,11 +15,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{
-    Actor, ActorId, CallOwned, FactRef, HoldKept, KeepRule, KeepWindow, KeptSpan, KeptStretchOwned, NamedByOwned, Refusal, RunId,
-    SetKeepRule, TrackId,
+    Actor, ActorId, CallOwned, FactRef, HoldKept, KeepRule, KeepWindow, NamedByOwned, OnHungJudge, OnKeptFull, Refusal, RunId, SetKeepRule,
+    TrackId,
 };
 use eventfull_store::{
-    CloseAs, EventsChain, EventsOptions, EventsWriter, HoleWhy, MemoryBound, Refused, Store, StoreError, StoreOptions, StoreWriter,
+    CloseAs, EventsChain, EventsOptions, EventsWriter, HeldPastRule, HoleWhy, Judge, KeepAsk, KeepHoleWhy, KeptBy, MemoryBound, Refused,
+    Store, StoreError, StoreOptions, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes as ByteCount;
@@ -44,14 +47,34 @@ pub enum WindowOp {
         count: u8,
         back: u8,
     },
-    /// Set a rule of a window of 1 to 3 MiB; 0 turns the rule off.
+    /// Set a rule of a window of 1 to 3 MiB, whose stretches hold as much as `kept` says and where as much as `wait` says
+    /// waits for a judge; 0 turns the rule off.
     Rule {
         mib: u8,
+        kept: KeptMax,
+        wait: WaitMax,
     },
     /// Keep the ticks of `count` items, `back` before the newest.
     Keep {
         back: u8,
         count: u8,
+    },
+    /// Judge `who` of [JUDGES] begins, or begins again after its handle was dropped.
+    Judge {
+        who: u8,
+    },
+    /// Judge `who` passes all up to the item `back` before the newest.
+    Pass {
+        who: u8,
+        back: u8,
+    },
+    /// The handle of judge `who` is dropped without a word.
+    Lose {
+        who: u8,
+    },
+    /// Judge `who` finishes.
+    Finish {
+        who: u8,
     },
     /// Let the newest stretch held go.
     LetGo,
@@ -65,6 +88,45 @@ pub enum WindowOp {
     Spill,
     Read,
 }
+
+/// What the stretches kept of a track may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptMax {
+    /// 0 to 3 MiB; past that more than a check pushes.
+    pub mib: u8,
+    /// What goes once it is full.
+    pub full: OnKeptFull,
+}
+
+impl KeptMax {
+    /// All that is kept stays.
+    pub const ALL: Self = Self { mib: u8::MAX, full: OnKeptFull::KeepFirst };
+
+    fn bytes(self) -> u64 {
+        if self.mib > 3 { 1 << 30 } else { u64::from(self.mib) * MIB + 1 }
+    }
+}
+
+/// What of a track may wait for its judges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitMax {
+    /// 0 to 3 MiB.
+    pub mib: u8,
+    /// What comes of it once it is full.
+    pub hung: OnHungJudge,
+}
+
+impl WaitMax {
+    /// Nothing waits.
+    pub const NONE: Self = Self { mib: 0, hung: OnHungJudge::DropAndTell };
+
+    fn bytes(self) -> u64 {
+        u64::from(self.mib % 4) * MIB + 1
+    }
+}
+
+/// Judges a check has at most.
+pub const JUDGES: u8 = 2;
 
 /// A store that differs from what the operations say.
 #[derive(Debug)]
@@ -86,6 +148,14 @@ pub enum WindowMismatch {
 pub struct WindowsSeen {
     pub dropped: u64,
     pub late_dropped: u64,
+    /// The most holes the track had at once
+    pub holes: usize,
+    /// Items that stretches held and that went at what those may hold
+    pub kept_dropped: u64,
+    /// Items that went before every judge had passed them
+    pub unjudged: u64,
+    /// How often the run stopped as a judge was behind
+    pub stopped: u64,
     pub moved: bool,
 }
 
@@ -94,12 +164,56 @@ pub struct WindowsSeen {
 struct Items {
     /// The start of each, by its number
     starts: Vec<i64>,
-    /// How many went, the oldest by number
-    gone: u64,
-    /// From which number a rule covers, while one is in force
-    covered: Option<u64>,
+    /// Of each, by its number, whether a rule was in force as it came
+    covered: Vec<bool>,
+    /// The numbers that went
+    gone: BTreeSet<u64>,
+    /// Those that went at what stretches may hold
+    gone_kept: BTreeSet<u64>,
+    /// How many went before every judge had passed them
+    gone_unjudged: u64,
     /// The items pushed that the last read lacked
     missing: BTreeSet<usize>,
+}
+
+/// A judge as the operations have it.
+#[derive(Debug, Default)]
+struct JudgeNow {
+    handle: Option<Judge>,
+    /// Up to where it passed, once it began, until it finishes
+    mark: Option<i64>,
+}
+
+impl JudgeNow {
+    /// Judge `who` of the track `at` begins, or takes its place again with the mark it had; in a file it has none.
+    fn begin(&mut self, store: &Store, at: (RunId, TrackId), who: u8, in_file: bool) -> Result<(), StoreError> {
+        if self.handle.is_some() {
+            return Ok(());
+        }
+        let handle = store.add_judge(at, &format!("judge {who}"))?;
+        let had = self.mark.filter(|m| *m > i64::MIN).map(Tick);
+        assert!(in_file || handle.mark() == had, "its mark is {:?}, it had {had:?}", handle.mark());
+        self.mark = Some(self.mark.unwrap_or(i64::MIN));
+        self.handle = Some(handle);
+        Ok(())
+    }
+
+    /// It passes all before tick `at`, while it has a handle.
+    fn pass(&mut self, at: i64) -> Result<(), StoreError> {
+        if let Some(handle) = &mut self.handle {
+            handle.passed(Tick(at))?;
+            self.mark = self.mark.max(Some(at));
+        }
+        Ok(())
+    }
+
+    /// It finishes, while it has a handle.
+    fn finish(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.finished();
+            self.mark = None;
+        }
+    }
 }
 
 struct Check {
@@ -113,6 +227,19 @@ struct Check {
     late_run: Option<RunId>,
     /// The stretches held at the last read
     held_before: BTreeMap<FactRef, TickSpan>,
+    /// How often a rule was set or turned off: a piece may hold items of before and after
+    rules: u64,
+    /// Whether a stretch was let go: it stays one more window
+    let_go: bool,
+    holes: usize,
+    judges: [JudgeNow; JUDGES as usize],
+    /// The most that any rule let wait for them
+    wait_max: u64,
+    /// Whether a rule said to stop the run for a judge
+    may_stop: bool,
+    /// The run refused an item for one
+    is_stopped: bool,
+    stopped: u64,
     moved: bool,
 }
 
@@ -130,18 +257,23 @@ pub fn check_windows(ops: &[WindowOp]) -> Result<WindowsSeen, WindowMismatch> {
     let mut c = Check::new(tempfile::tempdir().map_err(WindowMismatch::Scratch)?).map_err(|e| refused(None, e))?;
     for op in ops {
         c.apply(*op).map_err(|e| refused(Some(*op), e))?;
-        c.look().map_err(|why| differs(Some(*op), why))?;
+        c.look().and_then(|()| c.kept_fits(*op)).map_err(|why| differs(Some(*op), why))?;
         if matches!(op, WindowOp::Read | WindowOp::Keep { .. } | WindowOp::LetGo | WindowOp::Spill | WindowOp::Reopen) {
             c.read_own().map_err(|why| differs(Some(*op), why))?;
         }
     }
     c.read_own().map_err(|why| differs(None, why))?;
-    let seen = WindowsSeen { dropped: c.main.gone, late_dropped: c.late.gone, moved: c.moved };
-    if let Some((w, h)) = c.writer.take() {
-        drop(h);
-        let mut w = w;
-        w.close(CloseAs::Closed).map_err(|e| refused(None, e))?;
-        drop(w);
+    let seen = WindowsSeen {
+        dropped: c.main.gone.len() as u64,
+        late_dropped: c.late.gone.len() as u64,
+        holes: c.holes,
+        unjudged: c.main.gone_unjudged + c.late.gone_unjudged,
+        stopped: c.stopped,
+        kept_dropped: (c.main.gone_kept.len() + c.late.gone_kept.len()) as u64,
+        moved: c.moved,
+    };
+    if c.writer.is_some() {
+        c.close_run().map_err(|e| refused(None, e))?;
         c.look().map_err(|why| differs(None, why))?;
         c.read_own().map_err(|why| differs(None, why))?;
     }
@@ -171,16 +303,56 @@ impl Check {
             late: Items::default(),
             late_run: None,
             held_before: BTreeMap::new(),
+            rules: 0,
+            let_go: false,
+            holes: 0,
+            judges: Default::default(),
+            wait_max: 0,
+            may_stop: false,
+            is_stopped: false,
+            stopped: 0,
             moved: false,
         })
     }
 
+    /// Push an item; not once the run stopped for a judge.
     fn push(&mut self, is_late: bool, at: i64) -> Result<(), StoreError> {
+        let covered = self.rule().is_some();
         let items = if is_late { &mut self.late } else { &mut self.main };
         let n = items.starts.len();
         items.starts.push(at);
+        items.covered.push(covered);
         let (_, h) = self.writer.as_mut().expect("a run being written");
-        h.push(Tick(at), Tick(at), 0, &payload(is_late, n))
+        let pushed = h.push(Tick(at), Tick(at), 0, &payload(is_late, n));
+        if !matches!(pushed, Err(StoreError::Refused(Refused::StoppedForJudge { .. }))) || !self.may_stop {
+            return pushed;
+        }
+        items.starts.pop();
+        items.covered.pop();
+        self.stopped += u64::from(!self.is_stopped);
+        self.is_stopped = true;
+        Ok(())
+    }
+
+    /// Close the run; it ends aborted where it stopped for a judge.
+    fn close_run(&mut self) -> Result<(), StoreError> {
+        let (mut w, h) = self.writer.take().expect("a run being written");
+        drop(h);
+        w.close(CloseAs::Closed)?;
+        let aborted = self.store.run_state(self.run).is_some_and(|s| s.ended_aborted());
+        // the last chunk, sealed by the close, may stop it too
+        assert!(
+            aborted == self.is_stopped || (aborted && self.may_stop),
+            "aborted {aborted}, stopped {}",
+            self.is_stopped
+        );
+        self.is_stopped = false;
+        Ok(())
+    }
+
+    /// The rule in force.
+    fn rule(&self) -> Option<KeepRule> {
+        self.store.run_state(self.run)?.keep.rule(self.track).map(|r| r.rule)
     }
 
     /// The start of the item `back` before the newest.
@@ -205,9 +377,17 @@ impl Check {
                     }
                 }
             }
-            WindowOp::Rule { mib } => {
+            WindowOp::Rule { mib, kept, wait } => {
                 let window = KeepWindow { age: None, bytes: Some(ByteCount::new(u64::from(mib % 4) * MIB)) };
-                let rule = (mib % 4 > 0).then(|| KeepRule::new(window, ByteCount::new(1), ByteCount::new(1)));
+                let rule = || KeepRule {
+                    full: kept.full,
+                    hung: wait.hung,
+                    ..KeepRule::new(window, ByteCount::new(wait.bytes()), ByteCount::new(kept.bytes()))
+                };
+                let rule = (mib % 4 > 0).then(rule);
+                self.wait_max = self.wait_max.max(wait.bytes());
+                self.may_stop |= rule.is_some_and(|r| r.hung == OnHungJudge::StopRecording);
+                self.rules += 1;
                 self.store
                     .call_as(PERSON, CallOwned::SetKeepRule(SetKeepRule { run: self.run, track: self.track, rule }))?;
             }
@@ -215,29 +395,43 @@ impl Check {
                 if let Some(from) = self.start_back(back) {
                     let end = from + APART * i64::from(count % 32 + 1);
                     let span = TickSpan::new(Tick(from), Tick(end)).expect("in order");
-                    let kept = KeptStretchOwned {
-                        run: self.run,
-                        spans: vec![KeptSpan { track: self.track, span }],
-                        by: NamedByOwned::Hand,
-                        item: None,
-                        why: None,
-                        instead_of: None,
-                    };
-                    self.store.call_as(PERSON, CallOwned::KeptStretch(kept))?;
+                    let ask = KeepAsk { span, by: NamedByOwned::Hand, item: None, why: None };
+                    let kept = self.store.keep(Some(PERSON), (self.run, self.track), ask)?;
+                    let is_gone = |t: i64| kept.gone.iter().any(|h| h.span.contains(Tick(t)));
+                    let asked = self.main.starts.iter().filter(|t| span.contains(Tick(**t)));
+                    assert!(kept.entry.is_some() || asked.clone().all(|t| is_gone(*t)), "nothing of {span:?} is there: {kept:?}");
                 }
             }
+            WindowOp::Judge { who } => {
+                let who = who % JUDGES;
+                self.judges[usize::from(who)].begin(&self.store, (self.run, self.track), who, self.moved)?;
+            }
+            WindowOp::Pass { who, back } => {
+                if let Some(at) = self.start_back(back) {
+                    self.judges[usize::from(who % JUDGES)].pass(at)?;
+                }
+            }
+            WindowOp::Lose { who } => self.judges[usize::from(who % JUDGES)].handle = None,
+            WindowOp::Finish { who } => self.judges[usize::from(who % JUDGES)].finish(),
             WindowOp::LetGo => {
                 if let Some(of) = self.held().last().map(|(at, _)| *at) {
+                    self.let_go = true;
                     self.store.call_as(PERSON, CallOwned::HoldKept(HoldKept { of, held: false }))?;
                 }
             }
-            WindowOp::Undo => done(self.store.undo_as(PERSON).map(|_| ()))?,
-            WindowOp::Redo => done(self.store.redo_as(PERSON).map(|_| ()))?,
+            WindowOp::Undo | WindowOp::Redo => {
+                // of a rule, or of a stretch
+                self.rules += 1;
+                self.let_go = true;
+                let made = if op == WindowOp::Undo {
+                    self.store.undo_as(PERSON)
+                } else {
+                    self.store.redo_as(PERSON)
+                };
+                done(made.map(|_| ()))?;
+            }
             WindowOp::Reopen => {
-                let (mut w, h) = self.writer.take().expect("a run being written");
-                drop(h);
-                w.close(CloseAs::Closed)?;
-                drop(w);
+                self.close_run()?;
                 let w = self.store.reopen(self.run, options())?;
                 let h = w.track_number(self.track).and_then(|n| w.events(n)).expect("its track");
                 self.writer = Some((w, h));
@@ -281,48 +475,98 @@ impl Check {
             let has = |r: &RunId| *r != self.run && self.store.run_state(*r).is_some_and(|s| s.tracks.contains(&self.track));
             self.late_run = self.store.project().state().runs.keys().copied().find(has);
         }
-        let rule = self.store.run_state(self.run).and_then(|s| s.keep.rule(self.track).map(|r| r.rule));
+        let Some(rule) = self.rule() else {
+            return self.nothing_goes();
+        };
+        let window = rule.window.bytes.map_or(0, ByteCount::get);
+        let kept_max = rule.kept_max.get();
+        // what came before a rule stays, with the rest of the pieces it is in
+        let extra = self.rules * (MIB + MIB / 4) + if self.let_go { window } else { 0 };
         let (store, track, moved) = (&self.store, self.track, self.moved);
-        let mut bounded = rule.is_some() && store.held_past_rule().is_empty();
-        for (run, items) in [(Some(self.run), &mut self.main), (self.late_run, &mut self.late)] {
-            let Some(run) = run else {
-                // a rule covers late items from the first on, when they come after it
-                items.covered = rule.and(items.covered.or(Some(items.starts.len() as u64)));
-                continue;
-            };
-            let holes = store.dropped_by_rules(run, track);
-            let mut gone = 0;
-            for h in &holes {
-                if h.items.0 != gone {
-                    return Err(format!("numbers from {gone} on went and none names them: {holes:?}"));
+        // the judge furthest behind; none holds nothing
+        let mark = self.judges.iter().filter_map(|j| j.mark).min();
+        let wait_max = mark.map_or(0, |_| self.wait_max);
+        for (is_late, run, items) in [(false, Some(self.run), &mut self.main), (true, self.late_run, &mut self.late)] {
+            let Some(run) = run else { continue };
+            let holes = gone_of(store, (run, track))?;
+            self.holes = self.holes.max(holes.len());
+            let pushed = items.starts.len() as u64;
+            for (range, why) in holes {
+                let is_kept = matches!(why, KeepHoleWhy::KeptFull(_) | KeepHoleWhy::LetGo(_));
+                for n in range.filter(|n| !items.gone.contains(n)).collect::<Vec<_>>() {
+                    if n >= pushed {
+                        return Err(format!("item {n} went of {pushed}"));
+                    }
+                    if moved {
+                        return Err("items went from a file".into());
+                    }
+                    if !items.covered[at(n)] {
+                        return Err(format!("item {n} went, from before any rule"));
+                    }
+                    // definitions of the pieces held take a part of the window
+                    let newer = (pushed - n) * ITEM_BYTES;
+                    if newer < window / 2 {
+                        return Err(format!("item {n} went, {newer} bytes back in a window of {window}"));
+                    }
+                    // late items are numbered by their chunks: where one started is not known here
+                    let passed = mark.is_none_or(|m| is_late || m > items.starts[at(n)]);
+                    if why == KeepHoleWhy::PastWindow(rule.window) && !passed {
+                        return Err(format!("item {n} went, a judge being at {mark:?}"));
+                    }
+                    if matches!(why, KeepHoleWhy::Unjudged(_)) {
+                        let drops = rule.hung == OnHungJudge::DropAndTell && why == KeepHoleWhy::Unjudged(rule.wait_max);
+                        if mark.is_none() || !drops || pushed * ITEM_BYTES < u64::midpoint(window, rule.wait_max.get()) {
+                            return Err(format!("item {n} went for {why:?}, a judge being at {mark:?}, at {pushed} items"));
+                        }
+                        items.gone_unjudged += 1;
+                    }
+                    if is_kept {
+                        let expected = match rule.full {
+                            OnKeptFull::KeepFirst => KeepHoleWhy::KeptFull(rule.kept_max),
+                            _ => KeepHoleWhy::LetGo(rule.kept_max),
+                        };
+                        if why != expected || pushed * ITEM_BYTES < kept_max / 2 {
+                            return Err(format!("item {n} went for {why:?} of {kept_max} bytes at {pushed} items"));
+                        }
+                        items.gone_kept.insert(n);
+                    }
+                    items.gone.insert(n);
                 }
-                gone = h.items.1;
             }
-            if gone > items.gone {
-                if gone > items.starts.len() as u64 {
-                    return Err(format!("{gone} went of {}", items.starts.len()));
-                }
-                if moved {
-                    return Err("items went from a file".into());
-                }
-                if items.covered.is_none_or(|from| from > items.gone) {
-                    return Err(format!("items {}..{gone} went, covered from {:?}", items.gone, items.covered));
-                }
-                let left = (items.starts.len() as u64 - gone) * ITEM_BYTES;
-                let window = rule.and_then(|r| r.window.bytes).map_or(0, ByteCount::get);
-                // definitions of the pieces held take a part of the window
-                if left < window / 2 {
-                    return Err(format!("{left} bytes left of a window of {window}"));
-                }
-            }
-            items.gone = gone;
-            items.covered = rule.and(items.covered.or(Some(items.starts.len() as u64)));
-            bounded &= items.covered.is_some_and(|c| c <= items.gone);
-            let window = rule.and_then(|r| r.window.bytes).map_or(0, ByteCount::get);
-            let left = (items.starts.len() as u64 - items.gone) * ITEM_BYTES;
+            let uncovered = (0..pushed).filter(|n| !items.covered[at(*n)] && !items.gone.contains(n)).count() as u64;
+            let left = (pushed - items.gone.len() as u64) * ITEM_BYTES;
             // a batch is one piece at these windows; an open chunk is less than a piece
-            if bounded && !moved && left > window + 4 * (MIB + MIB / 4) {
-                return Err(format!("{left} bytes held of a window of {window}"));
+            let bound = window + 4 * (MIB + MIB / 4) + extra + uncovered * ITEM_BYTES + kept_max + wait_max;
+            if !moved && left > bound {
+                return Err(format!("{left} bytes held of a window of {window} and {kept_max} kept, {bound} at most"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Once `op` pushed items into a run, its stretches hold no more than the rule says: a new rule or stretch waits for a chunk.
+    fn kept_fits(&self, op: WindowOp) -> Result<(), String> {
+        let pushed = match op {
+            WindowOp::Push { .. } => Some(self.run),
+            WindowOp::Late { .. } => self.late_run,
+            _ => None,
+        };
+        // pieces to go wait for a batch: a quarter of the window, or one piece
+        let batch = MIB + MIB / 4;
+        let over = |h: &HeldPastRule| Some(h.run) == pushed && matches!(h.by, KeptBy::Stretch(_)) && h.bytes > h.kept_max + batch;
+        match self.store.held_past_rule().into_iter().find(over) {
+            Some(held) => Err(format!("stretches hold more than they may, and a batch: {held:?}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Without a rule in force nothing goes.
+    fn nothing_goes(&self) -> Result<(), String> {
+        for (run, items) in [(Some(self.run), &self.main), (self.late_run, &self.late)] {
+            let Some(run) = run else { continue };
+            let gone: u64 = gone_of(&self.store, (run, self.track))?.into_iter().map(|(r, _)| r.end - r.start).sum();
+            if gone != items.gone.len() as u64 {
+                return Err(format!("{gone} items went, {} while a rule was in force", items.gone.len()));
             }
         }
         Ok(())
@@ -332,11 +576,13 @@ impl Check {
     fn read_own(&mut self) -> Result<(), String> {
         let missing = self.read(&self.store, true)?;
         let held: BTreeMap<FactRef, TickSpan> = self.held().into_iter().collect();
-        for (items, missing) in [&mut self.main, &mut self.late].into_iter().zip(missing) {
+        for (is_late, (items, missing)) in [false, true].into_iter().zip([&mut self.main, &mut self.late].into_iter().zip(missing)) {
             for n in missing.difference(&items.missing) {
                 let t = items.starts[*n];
                 let by = self.held_before.iter().find(|(at, s)| held.contains_key(at) && s.start().0 <= t && t < s.end().0);
-                if let Some((by, _)) = by {
+                // late items are numbered by their chunks: which of them a hole names is not known here
+                let at_most = items.gone_kept.contains(&(*n as u64)) || (is_late && !items.gone_kept.is_empty());
+                if let Some((by, _)) = by.filter(|_| !at_most) {
                     return Err(format!("the item at {t} went, held by {by:?}"));
                 }
             }
@@ -369,13 +615,13 @@ impl Check {
             }
         }
         // late items are numbered by their chunks, in another order than they came
-        let went = [&self.main, &self.late].map(|items| at(items.gone));
-        if all && (left[0] != (0..went[0]).collect() || left[1].len() != went[1]) {
+        let went: BTreeSet<usize> = self.main.gone.iter().map(|n| at(*n)).collect();
+        if all && (left[0] != went || left[1].len() != self.late.gone.len()) {
             let first: Vec<_> = left.iter().map(|l| (l.first(), l.last(), l.len())).collect();
-            return Err(format!("{went:?} went, not read: {first:?}"));
+            return Err(format!("{} and {} went, not read: {first:?}", went.len(), self.late.gone.len()));
         }
         let told = got.holes.iter().filter(|h| matches!(h.why, HoleWhy::Dropped(_))).count();
-        if self.main.gone > 0 && told == 0 {
+        if !self.main.gone.is_empty() && told == 0 {
             return Err(format!("no hole told: {:?}", got.holes));
         }
         if all && got.holes.iter().any(|h| !matches!(h.why, HoleWhy::Dropped(_))) {
@@ -383,6 +629,15 @@ impl Check {
         }
         Ok(left)
     }
+}
+
+/// The numbers that rules let go of, with the reason, each range behind the one before.
+fn gone_of(store: &Store, (run, track): (RunId, TrackId)) -> Result<Vec<(std::ops::Range<u64>, KeepHoleWhy)>, String> {
+    let holes = store.dropped_by_rules(run, track);
+    if holes.iter().zip(holes.iter().skip(1)).any(|(a, b)| a.items.1 > b.items.0) {
+        return Err(format!("an item is named twice: {holes:?}"));
+    }
+    Ok(holes.into_iter().map(|h| (h.items.0..h.items.1, h.why)).collect())
 }
 
 /// Chunks of the size a writer gives them.

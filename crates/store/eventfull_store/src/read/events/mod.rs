@@ -37,6 +37,7 @@ use ww_tape::times::{Ends, EventTimes};
 use ww_tape_summary::{EVENT_BASE_SHIFT, EventNode};
 
 use crate::error::{Refused, StoreError};
+use crate::keep_hole::Gone;
 use crate::live::OpenChunk;
 use crate::read::check::{Copy, Fetched, Keep, read_checked};
 use crate::read::chunk::{BlockSums, FINE_SHIFT, GroupSum, PayloadRun};
@@ -202,6 +203,29 @@ pub struct EventCount {
     /// The ordinals a run kept in memory dropped with its oldest pieces, when the range reaches before the first item
     /// held: their items start before it, how many in the range is unknown. Not in [Self::lost_at_ends].
     pub dropped: Option<Range<u64>>,
+    /// The ordinals a keep rule let go of behind the first item held (CORE-277), stretch by stretch in order: those at the
+    /// range's ends may start in it or outside it. In none of the lost ones.
+    pub dropped_between: Vec<Range<u64>>,
+}
+
+impl EventCount {
+    /// Take the ordinals `gap`, which no chunk holds and some item starting in the range may have had: those in `holes` were
+    /// let go of, the others are lost. `inside` where they lie between two items held of the range.
+    fn take_gap(&mut self, holes: &Gone, gap: Range<u64>, inside: bool) {
+        let gap = (gap.start, gap.end);
+        self.dropped_between.extend(holes.part_of(gap).map(|(first, end)| first..end));
+        for (first, end) in holes.left_of(gap) {
+            if !inside {
+                self.lost_at_ends.push(first..end);
+                continue;
+            }
+            self.lost += end - first;
+            self.lost_stretches += 1;
+            if self.lost_spans.len() < LOST_SPANS_MAX {
+                self.lost_spans.push(first..end);
+            }
+        }
+    }
 }
 
 /// Most stretches [EventCount::lost_spans] lists, and most places [EventCount::tail_damage] does.
@@ -680,6 +704,11 @@ impl<'a> EventReads<'a> {
         })
     }
 
+    /// The items that a keep rule let go of with pieces between those held, in order (CORE-277).
+    pub fn dropped_between(&self) -> Vec<Range<u64>> {
+        self.dir.holes().ranges().map(|(first, end)| first..end).collect()
+    }
+
     /// The ordinal of the first item the reads hold; None when there is none.
     pub fn first_ordinal(&self) -> Option<u64> {
         let sealed = self.dir.items().map(|r| r.start);
@@ -1072,7 +1101,7 @@ impl<'a> EventReads<'a> {
                 (None, None) => self.lost_tail.clone().map(|t| (lo, t, None)),
             })
         };
-        let dropped = self.dir.dropped();
+        let (dropped, holes) = (self.dir.dropped(), self.dir.holes());
         let edge = |i: usize, count: &mut EventCount| -> Result<(), StoreError> {
             if i < n && !self.dir.gap_before(i)? {
                 return Ok(());
@@ -1084,20 +1113,9 @@ impl<'a> EventReads<'a> {
             if span.start < dropped {
                 count.dropped = Some(span.start..dropped.min(span.end));
                 span.start = dropped.min(span.end);
-                if span.is_empty() {
-                    return Ok(());
-                }
             }
-            match (lo, hi) {
-                (Some(l), Some(h)) if l >= t0 && before(h) => {
-                    count.lost += span.end - span.start;
-                    count.lost_stretches += 1;
-                    if count.lost_spans.len() < LOST_SPANS_MAX {
-                        count.lost_spans.push(span);
-                    }
-                }
-                _ => count.lost_at_ends.push(span),
-            }
+            let inside = matches!((lo, hi), (Some(l), Some(h)) if l >= t0 && before(h));
+            count.take_gap(holes, span, inside);
             Ok(())
         };
         edge(first, count)?;
@@ -1112,7 +1130,7 @@ impl<'a> EventReads<'a> {
         } else {
             Vec::new()
         };
-        if !inner.is_empty() {
+        if holes.is_empty() && !inner.is_empty() {
             let (a, b) = (self.dir.entry(first)?.expect("first < n"), self.dir.entry(last - 1)?.expect("last <= n"));
             let held = self.dir.held_before(last)? - self.dir.held_before(first)?;
             count.lost += b.end_item() - a.first_item - held;
@@ -1122,6 +1140,13 @@ impl<'a> EventReads<'a> {
                     continue;
                 };
                 count.lost_spans.push(p.end_item()..e.first_item);
+            }
+        } else {
+            for i in inner {
+                let (Some(p), Some(e)) = (self.dir.entry(i - 1)?, self.dir.entry(i)?) else {
+                    continue;
+                };
+                count.take_gap(holes, p.end_item()..e.first_item, true);
             }
         }
         if last != first {

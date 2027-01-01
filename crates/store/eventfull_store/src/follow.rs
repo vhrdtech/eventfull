@@ -180,7 +180,7 @@ fn stopped_at(files: &dyn StoreFiles, chain: &ChainWalk, home: &PieceHome, piece
 enum StreamRead {
     /// The file was read on; whether a chunk was taken or the damage changed
     On(bool),
-    /// Another file is at its path, or blocks of it were lost to the walk: it is to be followed anew
+    /// Another file is at its path: it is to be followed anew
     Replaced,
 }
 
@@ -308,15 +308,17 @@ impl StreamFollow {
         }
         let mut changed = self.take_seed((run, number), tracks, verdicts, passed);
         loop {
-            let f = match self.chain.next() {
+            let (through, path, identity) = (&*self.through, &self.path, self.identity);
+            let f = match self.chain.next(|| is_replaced(through, path, identity)) {
                 Ok(Step::Block(f)) => f,
                 Ok(Step::End) => break,
                 Ok(Step::Passed) => {
                     *passed += 1;
                     continue;
                 }
-                Ok(Step::Stuck { is_new }) => {
-                    *passed += u64::from(is_new);
+                Ok(Step::Removed) => continue,
+                Ok(Step::Stuck) => {
+                    *passed += 1;
                     break;
                 }
                 // removed by a prune or a compact, which the project file tells next: what was read of it stays
@@ -326,10 +328,6 @@ impl StreamFollow {
                 Ok(Step::Replaced) => return Ok(StreamRead::Replaced),
                 Err(e) => return Err(e),
             };
-            // the walk opened its files before this look: the block is of the file followed
-            if self.is_replaced().inspect_err(|_| self.chain.lose())? {
-                return Ok(StreamRead::Replaced);
-            }
             let b = f.block.block();
             self.end = f.offset + b.bytes().len() as u64;
             match b.kind {
@@ -807,6 +805,12 @@ fn identity(files: &dyn StoreFiles, path: &Path) -> Result<Option<FileId>, Store
     Ok(files.stat(path).map_err(crate::error::io("looking at the project file", path))?.id)
 }
 
+/// Whether another file than the one of identity `was`, or none, is at the project's path `path` of `files`; never where files
+/// have no identity.
+fn is_project_replaced(files: &dyn StoreFiles, path: &Path, was: Option<FileId>) -> Result<bool, StoreError> {
+    Ok(was.is_some() && identity(files, path)? != was)
+}
+
 impl ProjectFollower {
     /// A follower of the project file at `path`, through the files `project` is read through and into it, its chunks' verdicts kept in `verdicts`; a wait
     /// looks again at least every `poll`. The project file's index is read now, unless the process holds it; no
@@ -931,7 +935,7 @@ impl ProjectFollower {
 
     /// Whether another file is at the project's path than the one the follow began with; never where files have no identity.
     fn is_replaced(&self) -> Result<bool, StoreError> {
-        Ok(self.identity.is_some() && identity(&**self.project.through(), &self.path)? != self.identity)
+        is_project_replaced(&**self.project.through(), &self.path, self.identity)
     }
 
     /// Follow the file at the project's path now from its start, the project's model emptied.
@@ -979,18 +983,15 @@ impl ProjectFollower {
             if self.anew {
                 return Ok(false);
             }
-            match self.chain.next()? {
-                // the walk opened its files before this look: the block is of the file followed
-                Step::Block(f) => {
-                    if self.is_replaced().inspect_err(|_| self.chain.lose())? {
-                        return Ok(false);
-                    }
-                    self.take(&f, out);
-                }
+            let (through, path, was) = (self.project.through(), &self.path, self.identity);
+            match self.chain.next(|| is_project_replaced(&**through, path, was))? {
+                Step::Block(f) => self.take(&f, out),
                 Step::End => break,
                 Step::Passed => self.passed += 1,
-                Step::Stuck { is_new } => {
-                    self.passed += u64::from(is_new);
+                // the pieces trimmed, or entries lost with them: the state is that of the slots
+                Step::Removed => self.look = true,
+                Step::Stuck => {
+                    self.passed += 1;
                     break;
                 }
                 Step::Replaced => return Ok(false),
@@ -1163,8 +1164,8 @@ impl ProjectFollower {
     /// those of the runs not closed there.
     fn take_seed(&mut self, seed: &mut Seed, at: u64, out: &mut Refreshed) -> Result<(), StoreError> {
         if !seed.shared_taken {
-            // the older pieces' blocks of definitions are left out of such an index, which holds them
-            for item in seed.index.is_tail().then(|| seed.index.older_definitions()).into_iter().flatten() {
+            // the blocks of definitions are left out of such an index, which holds them
+            for item in seed.index.is_tail().then(|| seed.index.held_definitions()).into_iter().flatten() {
                 self.definition(&item, false, out);
             }
             let shared = seed.index.shared_before(at);

@@ -1941,6 +1941,7 @@ dependencies = [
  "eventfull_picture",
  "eventfull_player",
  "eventfull_program_testkit",
+ "eventfull_query",
  "eventfull_reader_api",
  "eventfull_reader_module",
  "eventfull_remote_store",
@@ -4295,7 +4296,7 @@ dependencies = [
 [[package]]
 name = "example_capture"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "libm",
  "shrink_wrap",
@@ -4308,7 +4309,7 @@ dependencies = [
 [[package]]
 name = "example_drive"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -4323,7 +4324,7 @@ dependencies = [
 [[package]]
 name = "example_rf"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -9625,7 +9626,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "blake3",
  "exact_units",
@@ -9642,7 +9643,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "anyhow",
  "clap",
@@ -9656,7 +9657,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench_report"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "anyhow",
  "serde",
@@ -9666,7 +9667,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_codecs"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -9675,7 +9676,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_fs"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -9689,7 +9690,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_mux"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -9701,7 +9702,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_remote"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "blake3",
  "exact_units",
@@ -9712,7 +9713,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_summary"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#59cb8f9e37ebacea62dfecbc23cd8842fbe8271e"
+source = "git+https://github.com/vhrdtech/ww_tape#81f8a5a1b19ff5284875519272d2d4c3f4cebc56"
 dependencies = [
  "exact_units",
  "ww_tape",

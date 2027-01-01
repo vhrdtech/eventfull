@@ -87,7 +87,7 @@ impl Reading {
         head.track_number = to.number();
         let leaves = match shape {
             Some(shape) => series_leaves(&chunk, to, shape)?,
-            None => match to.runs() {
+            None => match to.runs_from(c.first_item) {
                 Some(runs) => Some(event_leaves(&chunk, runs).ok_or_else(damaged)??),
                 None => None,
             },

@@ -41,6 +41,7 @@ use super::directory::{Entry, Failed, Tally};
 use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held};
 use crate::error::StoreError;
+use crate::keep_hole::Gone;
 use crate::kinds::is_chunk;
 use crate::sources::PieceSources;
 use crate::sync::Mutex;
@@ -270,6 +271,8 @@ pub(crate) struct PagedDir {
     /// Every chunk's payload is gone ([ChainReader::is_pruned]): each verdict is pruned
     pruned: bool,
     dropped: u64,
+    /// Items dropped with pieces in between ([ChunkDir::holes])
+    holes: Gone,
     /// The [stamp](Held::stamp) of the chunks held whole the directory was made of
     held_stamp: u64,
     /// The track's pages found bad when the directory was made ([ChainReader::bad_pages]): a group of a page found bad
@@ -306,6 +309,7 @@ impl PagedDir {
             largest: 0,
             pruned,
             dropped,
+            holes: Gone::default(),
             held_stamp: 0,
             bad_pages: 0,
             failed: None,
@@ -369,6 +373,11 @@ impl PagedDir {
     /// Items of every chunk listed.
     pub(crate) fn held(&self) -> u64 {
         self.total
+    }
+
+    /// Items dropped with pieces between those held.
+    pub(crate) fn gone_between(&self) -> &Gone {
+        &self.holes
     }
 
     /// Past the last item a run kept in memory dropped with its oldest pieces; 0 when none was.
@@ -1041,6 +1050,8 @@ pub(crate) trait ChunkDir {
     fn len(&self) -> usize;
     /// Past the last item a run kept in memory dropped with its oldest pieces; 0 when none was
     fn dropped(&self) -> u64;
+    /// The items a keep rule let go of with pieces behind the first one held (CORE-277): known to be gone, never lost
+    fn holes(&self) -> &Gone;
     /// The largest chunk's block bytes; 0 for none
     fn largest(&self) -> u64;
     fn entry(&self, i: usize) -> Option<Entry>;
@@ -1060,6 +1071,9 @@ impl ChunkDir for super::directory::Directory {
     }
     fn dropped(&self) -> u64 {
         Self::dropped(self)
+    }
+    fn holes(&self) -> &Gone {
+        Self::holes(self)
     }
     fn largest(&self) -> u64 {
         Self::largest(self)
@@ -1099,6 +1113,9 @@ impl ChunkDir for PagedView<'_> {
     }
     fn dropped(&self) -> u64 {
         self.dir.dropped
+    }
+    fn holes(&self) -> &Gone {
+        &self.dir.holes
     }
     fn largest(&self) -> u64 {
         self.dir.largest
@@ -1239,6 +1256,7 @@ impl<P: PieceSources> ChainReader<P> {
         if !self.is_series(track) {
             d.keep_groups();
         }
+        d.holes = self.holes(track);
         d.held_stamp = held_stamp;
         d.bad_pages = bad_pages;
         let d = Arc::new(d);

@@ -82,6 +82,7 @@
 //!   one hour and on six hours of 60 fps: median, p99 and maximum (`PAYLOAD=` bytes a packet).
 //! - `remote-look [SCRATCH]`: a project of 1 GiB read from another PC: bytes, requests and round trips of its opening, the whole
 //!   length in the timeline, zooms, packets played and a copy (`MIB=`, `LATENCY_MS=`).
+//!   `RUNS=` gives a project of many runs over `LANES=` lanes: its opening, the first lane and all lanes.
 //! - `block-feed [SCRATCH] [PROGRAM]`: a block feed into a module over its pipes, calls beside it, a live item's delay,
 //!   recording with a stuck reader; PROGRAM is `module_feed`, by default the one beside this binary.
 //! - `reader-tracks [SCRATCH [CASE]]`: an hour of sound brought in by a reader, in the app and confined, by small and large reads,

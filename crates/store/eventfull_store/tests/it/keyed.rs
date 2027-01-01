@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 
 use eventfull_store::{
     ChainReader, CloseAs, EventsWriter, KeyAt, KeyValue, KeyedRefused, MemoryBound, ProjectFile, ProjectOptions, ReadMode, Refused,
-    RunOptions, StoreError,
+    RunOptions, RunWriter, StoreError,
 };
 use eventfull_time::Tick;
-use ww_tape::SyncPolicy;
+use ww_tape::{InputError, SyncPolicy, WriteError};
+use ww_tape_mux::MuxError;
 
 use crate::common::{self, InProject, W, keyed_id, keyed_track};
 use crate::memory::{chain, memory_run};
@@ -145,7 +146,56 @@ fn a_put_past_the_carry_is_refused_typed_and_a_deletion_makes_room() {
     let got = r.keys_at(keyed_id(), Tick(i64::MAX), b"").expect("read").expect("a keyed track");
     let want: Vec<Vec<u8>> = (1..=n).map(|k| k.to_le_bytes().to_vec()).collect();
     assert_eq!(got.keys.into_keys().collect::<Vec<_>>(), want, "the refused put wrote nothing");
-    w.close(CloseAs::Closed).expect("close");
+    for k in 1..=4u32 {
+        keyed(&mut w).delete_key(Tick(n.into()), &k.to_le_bytes()).expect("delete");
+    }
+    w.close(CloseAs::Closed).expect("the deletions made room for the entry of the close");
+}
+
+/// Keys that fill what a cut carries leave no room for the entry of the run's close: the close says so, not taken for done
+/// while the entry is in no piece. The run stays whole, and closes at a later open once keys are deleted.
+#[test]
+fn a_close_refused_for_the_keys_is_made_once_there_is_room() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = common::project_path(root.path());
+    let mut o = ProjectOptions::deterministic();
+    o.index.state_entries_max = exact_units::Count::new(24);
+    let project = ProjectFile::create(&path, o.clone()).expect("project");
+    let mut w = W::begin_in(&project, &common::run_record(73), RunOptions::deterministic()).expect("run");
+    let run = w.id();
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    w.add_events_track(&keyed_track()).expect("keyed track");
+    let full = (0..1000u32).find(|n| keyed(&mut w).put_key(Tick((*n).into()), &n.to_le_bytes(), b"v").is_err());
+    let n = full.expect("the keys fill the carry");
+    let refused = w.close(CloseAs::Closed).map(|_| ()).expect_err("no room for the entry");
+    assert!(
+        matches!(
+            refused,
+            StoreError::Mux(MuxError::Refused(WriteError::Input(InputError::CarriedEntries { max: 24, .. })))
+        ),
+        "{refused:?}"
+    );
+    drop(project);
+
+    let all: Vec<Vec<u8>> = (0..n).map(|k| k.to_le_bytes().to_vec()).collect();
+    let live = |path: &std::path::Path| {
+        let r = common::read_run(path, run);
+        keys(&r, i64::MAX).into_keys().collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(live(root.path()), all.iter().cloned().collect(), "every key put is there");
+
+    let project = ProjectFile::open(&path, o).expect("opens to write");
+    let w = W::new(RunWriter::reopen_in(&project, run, RunOptions::deterministic()).expect("reopen"));
+    let mut e = w.events(w.track_number(keyed_id()).expect("the keyed track")).expect("its handle");
+    for k in &all[..8] {
+        e.delete_key(Tick(n.into()), k).expect("delete");
+    }
+    drop(e);
+    w.close(CloseAs::Closed).expect("the deletions made room");
+    project.close().expect("close");
+    assert_eq!(live(root.path()), all[8..].iter().cloned().collect(), "the keys not deleted");
+    let state = ProjectFile::read_state(&path).expect("state");
+    assert!(state.runs[&run].is_closed(), "the run is closed");
 }
 
 /// The keys' first pieces dropped by the memory bound: a reader of the pieces left finds every live key, carried by

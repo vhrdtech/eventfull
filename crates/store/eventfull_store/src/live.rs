@@ -26,6 +26,8 @@ use crate::bank::{LiveBank, OpenBank};
 use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::files::StoreFiles;
+use crate::gone_pieces::GonePieces;
+use crate::keep_hole::Gone;
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
 use crate::marks::Marks;
@@ -169,10 +171,10 @@ impl PieceHome {
         }
     }
 
-    /// The first piece held of a chain that one track has to itself here: always the first for a stream file, which keeps all.
-    pub(crate) fn first_piece(&self) -> Arc<AtomicU64> {
+    /// The pieces gone of a chain that one track has to itself here: none of a stream file, which keeps all.
+    pub(crate) fn gone(&self) -> Arc<GonePieces> {
         match self {
-            Self::Memory(home) => Arc::clone(&home.first_piece),
+            Self::Memory(home) => Arc::clone(&home.gone),
             Self::File(_) | Self::Folder(_) => Arc::default(),
         }
     }
@@ -202,8 +204,8 @@ impl Ord for FolderPieces {
 #[derive(Debug, Clone)]
 pub struct MemoryHome {
     pub(crate) tapes: MemTapes,
-    /// The first piece the project holds: caches let go of its run's chunks before it
-    pub(crate) first_piece: Arc<AtomicU64>,
+    /// The pieces the project dropped: caches let go of their chunks
+    pub(crate) gone: Arc<GonePieces>,
 }
 
 impl PartialEq for MemoryHome {
@@ -350,6 +352,8 @@ pub struct ChunkList {
     dir: Arc<Directory>,
     /// Past the last item of every chunk ever sealed, held or dropped: a drop never lowers it
     end_item: u64,
+    /// The items dropped with pieces between those held, in order and apart, each stretch with the start of its last one
+    between: Vec<(Range<u64>, i64)>,
 }
 
 impl ChunkList {
@@ -363,6 +367,7 @@ impl ChunkList {
             by_start: Arc::default(),
             dir: Arc::new(Directory::new(verdicts)),
             end_item: 0,
+            between: Vec::new(),
         }
     }
 
@@ -383,6 +388,12 @@ impl ChunkList {
     }
 
     pub(crate) fn push(&mut self, c: ChunkLoc, written: Option<&[LeafNode]>) {
+        Arc::make_mut(&mut self.dir).push(c.entry(), written);
+        self.list(c);
+    }
+
+    /// Append chunk `c`, which the directory has.
+    fn list(&mut self, c: ChunkLoc) {
         if self.last.is_some_and(|l| c.first_tick < l) {
             self.disordered = true;
         }
@@ -390,7 +401,6 @@ impl ChunkList {
         self.last = Some(self.last.map_or(c.last_tick, |l| l.max(c.last_tick)));
         self.by_start = Arc::default();
         self.end_item = self.end_item.max(c.end_item());
-        Arc::make_mut(&mut self.dir).push(c.entry(), written);
         let (before, before_end) = self.segments.last().and_then(|s| s.last()).map_or((i64::MIN, i64::MIN), |l| (l.reach, l.end));
         let end = before_end.max(c.latest_end).max(c.last_tick.saturating_add(1));
         let l = Listed { reach: before.max(c.latest_end).max(c.last_tick), end, loc: c };
@@ -530,9 +540,16 @@ impl ChunkList {
         let s = self.segments.partition_point(|seg| seg.last().is_some_and(gone));
         let at = self.segments.get(s).map_or(0, |seg| seg.partition_point(gone));
         let n = self.segments.get(..s).unwrap_or_default().iter().map(|seg| seg.len()).sum::<usize>() + at;
-        let Some((end, last_tick)) = n.checked_sub(1).and_then(|i| self.get(i)).map(|c| (c.end_item(), c.last_tick)) else {
+        let Some((mut end, mut last_tick)) = n.checked_sub(1).and_then(|i| self.get(i)).map(|c| (c.end_item(), c.last_tick)) else {
             return;
         };
+        // what was dropped right behind them is at the front now
+        let passed = self.between.partition_point(|(items, _)| items.start <= end);
+        if let Some((items, tick)) = self.between.drain(..passed).next_back()
+            && items.end > end
+        {
+            (end, last_tick) = (items.end, tick);
+        }
         self.segments.drain(..s);
         if at > 0
             && let Some(first) = self.segments.first_mut()
@@ -540,9 +557,11 @@ impl ChunkList {
             *first = Arc::new(first.get(at..).unwrap_or_default().to_vec());
         }
         self.segments.retain(|seg| !seg.is_empty());
+        let holes = self.holes();
         let dir = Arc::make_mut(&mut self.dir);
         dir.drop_pushed(n);
         dir.set_dropped(end, last_tick);
+        dir.set_holes(holes);
         self.by_start = Arc::default();
         self.first = if self.disordered {
             self.iter().map(|c| c.first_tick).min()
@@ -552,6 +571,55 @@ impl ChunkList {
         if self.segments.is_empty() {
             self.last = None;
         }
+    }
+
+    /// Drop the chunks in the pieces `gone` is true of, which lie between others held: the list is made again without them,
+    /// O(chunks). Their verdicts go too.
+    pub(crate) fn drop_between(&mut self, gone: impl Fn(u64) -> bool) {
+        let keep: Vec<bool> = self.iter().map(|c| !gone(c.piece.seq)).collect();
+        if keep.iter().all(|k| *k) {
+            return;
+        }
+        let dir = self.dir.without(|i| keep.get(i).copied().unwrap_or(true));
+        let old = std::mem::replace(self, Self::new(Arc::clone(dir.verdicts())));
+        let mut between = old.between.clone();
+        for c in old.iter() {
+            if gone(c.piece.seq) {
+                between.push((c.first_item..c.end_item(), c.last_tick));
+                dir.verdicts().drop_between(c.first_item..c.first_item.saturating_add(1));
+            } else {
+                self.list(c.clone());
+            }
+        }
+        between.sort_by_key(|(items, _)| (items.start, items.end));
+        for (items, tick) in between.into_iter().filter(|(items, _)| !items.is_empty()) {
+            match self.between.last_mut() {
+                Some((last, last_tick)) if last.end == items.start => (last.end, *last_tick) = (items.end, tick),
+                _ => self.between.push((items, tick)),
+            }
+        }
+        self.dir = Arc::new(dir);
+        let holes = self.holes();
+        Arc::make_mut(&mut self.dir).set_holes(holes);
+        self.end_item = old.end_item;
+    }
+
+    /// The list is of a track taken up again: what was dropped before its first chunk, up to an item and its start, and `between`
+    /// those held.
+    pub(crate) fn taken_up(&mut self, front: Option<(u64, i64)>, between: Vec<(Range<u64>, i64)>) {
+        self.between = between;
+        let holes = self.holes();
+        let dir = Arc::make_mut(&mut self.dir);
+        if let Some((end, last_tick)) = front {
+            dir.set_dropped(end, last_tick);
+            self.end_item = self.end_item.max(end);
+        }
+        dir.set_holes(holes);
+    }
+
+    /// The items dropped with pieces between those held.
+    pub(crate) fn holes(&self) -> Gone {
+        self.between.iter().map(|(items, _)| (items.start, items.end)).collect()
     }
 
     /// The chunks lie elsewhere now, each where `placed` says by its first item: the same items in the same chunks.
@@ -566,6 +634,9 @@ impl ChunkList {
             Arc::make_mut(&mut self.dir).set_dropped(old.dropped_end(), last_tick);
         }
         self.end_item = old.end_item;
+        self.between = old.between;
+        let holes = self.holes();
+        Arc::make_mut(&mut self.dir).set_holes(holes);
     }
 
     /// Items in the sealed chunks, held or dropped: the ordinal of the first item after them.
@@ -1075,9 +1146,8 @@ pub struct LiveTrack {
     notify: Arc<Notify>,
     /// Tasks waiting for its counts
     pub(crate) waits: TrackWaits,
-    /// The first piece held of the chain it is in: chunks in pieces before it were dropped ([LiveRun::drop_pieces_before],
-    /// [LiveRun::drop_own_pieces])
-    first_piece: Arc<AtomicU64>,
+    /// The pieces dropped of the chain it is in ([LiveRun::drop_pieces_before], [LiveRun::drop_own_pieces])
+    gone: Arc<GonePieces>,
     /// Its run's live log, written up to this sequence number
     log_written: Arc<AtomicU64>,
     /// Its run's pieces are in memory, the only copy
@@ -1097,8 +1167,8 @@ pub(crate) struct TrackRules {
     /// Its open items may go to the live log when it is slow: false for a track of a stream file of its own, whose
     /// items are in the files once sealed only
     pub logs: bool,
-    /// The first piece held of its own chain; None for a track in its run's
-    pub first_piece: Option<Arc<AtomicU64>>,
+    /// The pieces dropped of its own chain; None for a track in its run's
+    pub gone: Option<Arc<GonePieces>>,
 }
 
 impl TrackRules {
@@ -1323,6 +1393,20 @@ impl LiveTrack {
         self.notify.raise();
     }
 
+    /// Drop the sealed chunks in the pieces gone of the chain it has to itself, those between others too
+    /// ([LiveRun::drop_own_pieces]).
+    fn drop_gone(&self) {
+        let mut s = self.lock();
+        s.sealed.drop_before(self.gone.first());
+        if self.gone.changes() > 0 {
+            let between = self.gone.between();
+            s.sealed.drop_between(|seq| between.iter().any(|r| r.contains(&seq)));
+        }
+        s.version += 1;
+        drop(s);
+        self.notify.raise();
+    }
+
     /// An entry said something of the track no item of it shows, a gap: subscribers look again.
     pub(crate) fn entry_said(&self) {
         self.notify.raise();
@@ -1367,9 +1451,8 @@ impl LiveTrack {
         s.drained += n as u64;
         s.copies = [None, None];
         // a drop between the write of these chunks and now took their piece: they are not held
-        let first = self.first_piece.load(Ordering::Acquire);
         for (c, nodes, sums) in chunks {
-            if c.piece.seq < first {
+            if self.gone.has(c.piece.seq) {
                 s.sealed.pass_dropped(&c);
                 continue;
             }
@@ -1607,6 +1690,11 @@ impl TrackSnapshot {
         })
     }
 
+    /// The items a keep rule let go of with pieces between those held, in order (CORE-277).
+    pub fn dropped_between(&self) -> Vec<Range<u64>> {
+        self.sealed.between.iter().map(|(items, _)| items.clone()).collect()
+    }
+
     /// Items whose ordinals are final: the sealed ones and the open ones past which the track's writer holds W later
     /// items (every open item when W is 0). An item never goes in before one of them.
     ///
@@ -1770,6 +1858,25 @@ pub struct RunSnapshot {
     pub kept_back: bool,
 }
 
+/// Why a run takes no more data (CORE-277): a judge was behind by all that the rule of track `track` allows, and the rule says to
+/// stop then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stopped {
+    pub track: TrackId,
+    /// The names of those behind
+    pub judges: Vec<String>,
+    /// Bytes the rule lets wait for them
+    pub wait_max: u64,
+}
+
+impl Stopped {
+    /// The reason of the run's [Abort](eventfull_core::Abort).
+    pub(crate) fn reason(&self) -> String {
+        let (track, max, judges) = (self.track.0, self.wait_max, self.judges.join(", "));
+        format!("stopped by the keep rule of track {track:x}: more than {max} bytes waited for {judges}")
+    }
+}
+
 /// A run being written, as its readers in the writer's process see it.
 #[derive(Debug)]
 pub struct LiveRun {
@@ -1785,12 +1892,14 @@ pub struct LiveRun {
     banks: Mutex<BTreeMap<TrackId, Arc<LiveBank>>>,
     backfill: Mutex<Option<Arc<Self>>>,
     notify: Arc<Notify>,
+    /// Set once, when a keep rule stops the run: it takes no more data, until it is taken up again
+    stopped: std::sync::OnceLock<Stopped>,
     /// The run's live log is written up to this sequence number of its records
     log_written: Arc<AtomicU64>,
     /// The live log was written since its tracks' durable waits were last looked at
     durable_due: AtomicBool,
-    /// The first piece of its chain held: 0 but in a run kept in memory, whose bound drops its oldest pieces
-    first_piece: Arc<AtomicU64>,
+    /// The pieces dropped of its chain: none but in a run kept in memory, whose bound drops its oldest ones
+    gone: Arc<GonePieces>,
     /// Its pieces are in memory, the only copy: a memory project's run, with no file
     memory: bool,
     /// When it is on the timeline
@@ -1922,12 +2031,13 @@ impl LiveRun {
             notify: Arc::default(),
             log_written: Arc::default(),
             durable_due: AtomicBool::new(false),
-            first_piece: Arc::default(),
+            gone: Arc::default(),
             writer: OnceLock::new(),
             described: Mutex::new(marks.lock("live.described"), Default::default()),
             covered: Mutex::new(marks.lock("live.covered"), Default::default()),
             writer_moves: AtomicU64::new(0),
             left: AtomicBool::new(false),
+            stopped: std::sync::OnceLock::new(),
         })
     }
 
@@ -2045,26 +2155,27 @@ impl LiveRun {
         Ok(Arc::clone(&d.1))
     }
 
-    /// The first piece held, shared: a run kept in memory moves it at each drop.
-    pub(crate) fn first_piece(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.first_piece)
+    /// The pieces dropped, shared: a run kept in memory adds to them at each drop.
+    pub(crate) fn gone(&self) -> Arc<GonePieces> {
+        Arc::clone(&self.gone)
     }
 
     /// The pieces before `seq` were dropped: every track's list of sealed chunks drops theirs, so a snapshot taken
     /// from now on names none of them. A read through a snapshot taken before, of a chunk no cache holds, answers
     /// [StoreError::NoLongerHeld].
     pub(crate) fn drop_pieces_before(&self, seq: u64) {
-        self.first_piece.fetch_max(seq, Ordering::AcqRel);
+        self.gone.drop_before(seq);
         // a track in a chain of its own numbers its pieces otherwise
-        for t in self.tracks().iter().filter(|t| Arc::ptr_eq(&t.first_piece, &self.first_piece)) {
+        for t in self.tracks().iter().filter(|t| Arc::ptr_eq(&t.gone, &self.gone)) {
             t.drop_pieces_before(seq);
         }
     }
 
-    /// The pieces before `seq` of the chain that track `id` has to itself were dropped, as [Self::drop_pieces_before] says.
-    pub(crate) fn drop_own_pieces(&self, id: TrackId, seq: u64) {
+    /// The pieces that [MemoryHome::gone] names of the chain that track `id` has to itself were dropped, as
+    /// [Self::drop_pieces_before] says, those between others too.
+    pub(crate) fn drop_own_pieces(&self, id: TrackId) {
         match self.track(id) {
-            Some(t) => t.drop_pieces_before(seq),
+            Some(t) => t.drop_gone(),
             None => self.series_changed(id),
         }
     }
@@ -2117,6 +2228,16 @@ impl LiveRun {
         self.left.load(Ordering::Acquire)
     }
 
+    /// A keep rule stops the run, if none did before: each later call that takes data is refused.
+    pub(crate) fn stop(&self, why: Stopped) {
+        self.stopped.get_or_init(|| why);
+    }
+
+    /// Why it takes no more data; None while it does.
+    pub(crate) fn stopped(&self) -> Option<&Stopped> {
+        self.stopped.get()
+    }
+
     /// End the item waits on this run's tracks and its backfill runs', now and to come: `how` from each track's
     /// counts.
     pub(crate) fn end_waits(&self, how: impl Fn(ItemCounts) -> WaitsEnded + core::marker::Copy) {
@@ -2151,7 +2272,7 @@ impl LiveRun {
         rules: TrackRules,
         sealed: ChunkList,
     ) -> Arc<LiveTrack> {
-        let first_piece = rules.first_piece.clone().unwrap_or_else(|| Arc::clone(&self.first_piece));
+        let gone = rules.gone.clone().unwrap_or_else(|| Arc::clone(&self.gone));
         let t = Arc::new(LiveTrack {
             stored: StoredValues::of(&def),
             def,
@@ -2160,7 +2281,7 @@ impl LiveRun {
             kind,
             rules,
             log_written: Arc::clone(&self.log_written),
-            first_piece,
+            gone,
             memory: self.memory,
             waits: TrackWaits::new(self.verdicts.marks()),
             state: Mutex::new(self.verdicts.marks().lock("live.track"), TrackState::new(sealed)),
@@ -2390,6 +2511,8 @@ struct CacheInner {
     hits: u64,
     kept: Kept<ChunkKey, ParsedChunk, Holder>,
     times: Kept<ChunkKey, ChunkTimes, Holder>,
+    /// By run and chain, the drops between others ([GonePieces::changes]) whose chunks were let go of
+    between_seen: BTreeMap<(RunId, u64), u64>,
 }
 
 /// The run and the track a chunk kept is of: what a [ChunkCache] counts its bytes by.
@@ -2401,13 +2524,14 @@ impl CacheInner {
             hits: 0,
             kept: Kept::new(budget_bytes),
             times: Kept::new(times_budget_bytes),
+            between_seen: BTreeMap::new(),
         }
     }
 
-    /// Let go of the chunks of the pieces before seq `first` of chain `chain` of run `run`, files `generation`: those
+    /// Let go of the chunks of the pieces `seqs` of chain `chain` of run `run`, files `generation`: those
     /// its run in memory dropped. O(log + those dropped); true when a chunk went, its times apart or not.
-    fn drop_before(&mut self, (run, chain): (RunId, u64), generation: u64, first: u64) -> bool {
-        let range = (run, chain, generation, 0, 0)..(run, chain, generation, first, 0);
+    fn drop_pieces(&mut self, (run, chain): (RunId, u64), generation: u64, seqs: &Range<u64>) -> bool {
+        let range = (run, chain, generation, seqs.start, 0)..(run, chain, generation, seqs.end, 0);
         self.times.remove_range(range.clone());
         self.kept.remove_range(range)
     }
@@ -2603,23 +2727,33 @@ impl ChunkCache {
     /// Let go of the chunks and relation bounds of the pieces chunk `c`'s run in memory dropped.
     fn drop_dropped(&self, c: &ChunkLoc) {
         let PieceHome::Memory(home) = &c.piece.home else { return };
-        let (run, chain, first) = (c.piece.run, c.piece.chain, home.first_piece.load(Ordering::Acquire));
-        self.drop_before((run, chain), 0, first);
+        let (chain, changes) = ((c.piece.run, c.piece.chain), home.gone.changes());
+        self.drop_before(chain, 0, home.gone.first());
+        if changes > 0 && self.lock().between_seen.insert(chain, changes) != Some(changes) {
+            for seqs in home.gone.between() {
+                self.drop_pieces(chain, 0, seqs);
+            }
+        }
     }
 
     /// Let go of the chunks and relation bounds of the pieces before seq `first` of chain `chain` of run `run`, files
     /// `files` (the third part of a [ChunkKey]): those its run in memory dropped. Only the cache's copies go; the run's own data is
     /// never touched.
-    pub(crate) fn drop_before(&self, (run, chain): (RunId, u64), generation: u64, first: u64) {
+    pub(crate) fn drop_before(&self, chain: (RunId, u64), generation: u64, first: u64) {
+        self.drop_pieces(chain, generation, 0..first);
+    }
+
+    /// [Self::drop_before] for the pieces `seqs`.
+    pub(crate) fn drop_pieces(&self, (run, chain): (RunId, u64), generation: u64, seqs: Range<u64>) {
         let mut inner = self.lock();
-        if inner.drop_before((run, chain), generation, first) {
+        if inner.drop_pieces((run, chain), generation, &seqs) {
             self.changed(inner);
         } else {
             drop(inner);
         }
         self.relation_bounds
             .held("no panic holds the bounds kept")
-            .remove_range(((run, chain, generation, 0, 0), 0)..((run, chain, generation, first, 0), 0));
+            .remove_range(((run, chain, generation, seqs.start, 0), 0)..((run, chain, generation, seqs.end, 0), 0));
     }
 
     /// Let go of every chunk and relation bound of run `run`: what a follower does when the file it read them from
@@ -2628,6 +2762,7 @@ impl ChunkCache {
         // no chunk starts at the last byte a piece could have: the end is past every chunk of the run
         let (from, to) = ((run, 0, 0, 0, 0), (run, u64::MAX, u64::MAX, u64::MAX, u64::MAX));
         let mut inner = self.lock();
+        inner.between_seen.retain(|(r, _), _| *r != run);
         inner.times.remove_range(from..to);
         if inner.kept.remove_range(from..to) {
             self.changed(inner);
@@ -2812,13 +2947,7 @@ mod tests {
             EventsDef::INSTANTS,
             TrackId(1),
             None,
-            TrackRules {
-                window: 0,
-                ordered: false,
-                puts: false,
-                logs: true,
-                first_piece: None,
-            },
+            TrackRules { window: 0, ordered: false, puts: false, logs: true, gone: None },
         );
         (run, t)
     }
@@ -2941,13 +3070,7 @@ mod tests {
             EventsDef::INSTANTS,
             TrackId(1),
             None,
-            TrackRules {
-                window: 0,
-                ordered: false,
-                puts: false,
-                logs: true,
-                first_piece: None,
-            },
+            TrackRules { window: 0, ordered: false, puts: false, logs: true, gone: None },
         );
         let log = Mutex::new(Marks::On.lock("log"), LogWriter::default());
         let at = |ms| LogAt {
@@ -2982,13 +3105,7 @@ mod tests {
             EventsDef::INSTANTS,
             TrackId(1),
             None,
-            TrackRules {
-                window: 0,
-                ordered: true,
-                puts: false,
-                logs: true,
-                first_piece: None,
-            },
+            TrackRules { window: 0, ordered: true, puts: false, logs: true, gone: None },
         );
         let log = Mutex::new(Marks::On.lock("log"), LogWriter::default());
         let at = |ms| LogAt {

@@ -890,6 +890,7 @@ eventfull_benchmarks = { layer = "apps", unsafe = true, desc = "Benchmarks of ev
     "eventfull_picture",
     "eventfull_player",
     "eventfull_program_testkit",
+    "eventfull_query",
     "eventfull_reader_api",
     "eventfull_reader_module",
     "eventfull_sample_decoders",

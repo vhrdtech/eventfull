@@ -212,7 +212,7 @@ impl InForce {
         for block in in_blocks(units(held)) {
             relay.send(definitions_block(&block)?).map_err(StoreError::Mux)?;
         }
-        mux.flush().map_err(StoreError::Mux)
+        relay.flush().map_err(StoreError::Mux)
     }
 
     /// Whether an events track of the runs `closed` lies scattered in the project file at `path`, which nothing writes.
@@ -239,7 +239,7 @@ impl InForce {
         for block in &self.blocks {
             relay.send(definitions_block(block)?).map_err(StoreError::Mux)?;
         }
-        mux.flush().map_err(StoreError::Mux)
+        relay.flush().map_err(StoreError::Mux)
     }
 }
 

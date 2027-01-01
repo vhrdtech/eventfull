@@ -18,7 +18,7 @@ use ww_tape::{Element, ElementDesc};
 
 use crate::common::{self, W};
 
-const MIB: u64 = 1 << 20;
+pub(crate) const MIB: u64 = 1 << 20;
 
 pub(crate) fn window(age: Option<u64>, bytes: Option<u64>) -> KeepRule {
     let window = KeepWindow { age: age.map(Nanos::new), bytes: bytes.map(Bytes::new) };
@@ -29,16 +29,16 @@ fn rx() -> ww_tape::TrackDefOwned {
     common::track(1, 1, "rx", "a", EventsDef { ends: Ends::Spans, flags: false })
 }
 
-fn rx_id() -> TrackId {
+pub(crate) fn rx_id() -> TrackId {
     eventfull_store::describe::track_def_id(&rx())
 }
 
-fn memory() -> Store {
+pub(crate) fn memory() -> Store {
     Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory")
 }
 
 /// A run of `store` with the events track [rx] in pieces of its own.
-fn begin(store: &Store) -> W<eventfull_store::StoreWriter> {
+pub(crate) fn begin(store: &Store) -> W<eventfull_store::StoreWriter> {
     begin_in(store, EventsChain::Pieces)
 }
 
@@ -51,12 +51,12 @@ fn begin_in(store: &Store, chain: EventsChain) -> W<eventfull_store::StoreWriter
     w
 }
 
-fn set(store: &Store, run: RunId, track: TrackId, rule: Option<KeepRule>) {
+pub(crate) fn set(store: &Store, run: RunId, track: TrackId, rule: Option<KeepRule>) {
     store.call(CallOwned::SetKeepRule(SetKeepRule { run, track, rule })).expect("a rule");
 }
 
 /// Push items `from..to`, item `n` at tick `10 n` with 1 KiB of payload that starts with `n`.
-fn push(w: &mut W<eventfull_store::StoreWriter>, from: u64, to: u64) {
+pub(crate) fn push(w: &mut W<eventfull_store::StoreWriter>, from: u64, to: u64) {
     let mut payload = [7u8; 1024];
     for n in from..to {
         payload[..8].copy_from_slice(&n.to_le_bytes());
@@ -66,7 +66,7 @@ fn push(w: &mut W<eventfull_store::StoreWriter>, from: u64, to: u64) {
 }
 
 /// The numbers of the items the timeline gives, each the one its payload names, and its holes.
-fn read(store: &Store) -> (Vec<u64>, Vec<HoleWhy>) {
+pub(crate) fn read(store: &Store) -> (Vec<u64>, Vec<HoleWhy>) {
     let track = store.timeline().expect("timeline").track(rx_id()).expect("track");
     let got = track.items(None).expect("items");
     let number = |p: &[u8]| u64::from_le_bytes(p[..8].try_into().expect("eight"));
@@ -157,8 +157,7 @@ fn kept_over(store: &Store, bytes: u64) -> Option<KeptBy> {
     held.first().filter(|h| h.track == rx_id() && h.bytes > bytes).map(|h| h.by)
 }
 
-/// A rule covers nothing recorded before it, sealed or not. That stays at the front and so keeps what comes after it, which the
-/// store tells; nothing is lost.
+/// A rule covers nothing recorded before it, sealed or not: that stays, which the store tells, while what comes after it goes.
 #[test]
 fn a_rule_covers_only_what_comes_after_it() {
     let store = memory();
@@ -168,18 +167,20 @@ fn a_rule_covers_only_what_comes_after_it() {
     let rule = window(None, Some(2 * MIB));
     let set = store.set_keep_rule(None, (run, rx_id()), rule).expect("a rule");
     assert_eq!(set.kept_by, Some(KeptBy::NoRule), "the call says it at once");
-    assert_eq!(kept_over(&store, 0), None, "nothing past the rule yet");
+    assert_eq!(kept_over(&store, 2 * MIB), None, "about 3 MiB from before the rule, 2 of them its window");
     push(&mut w, 3001, 15_000);
-    assert_eq!(read(&store), ((0..15_000).collect(), vec![]));
     let next = store.run_state(run).expect("run").keep.rule(rx_id()).expect("a rule").next.expect("its first item");
     assert!((3001..3100).contains(&next), "from the first chunk after it: {next}");
-    assert_eq!(kept_over(&store, 8 * MIB), Some(KeptBy::NoRule));
+    let h = one_hole_then_all(&store, run, next, 15_000);
+    assert!(h.items.1 > 10_000, "past the window it goes: {h:?}");
+    assert_eq!(kept_over(&store, 3 * MIB), Some(KeptBy::NoRule));
+    assert_eq!(kept_over(&store, 4 * MIB), None, "no more than was there before it");
     w.close(CloseAs::Closed).expect("close");
     assert_eq!(store.held_past_rule(), [], "a closed run keeps what it has");
 }
 
-/// The call that sets a rule on a track with one item, in no chunk yet, says that the rule lets go of nothing. A rule in place of
-/// another takes effect.
+/// The call that sets a rule on a track with one item, in no chunk yet, says that it stays. A rule in place of
+/// another covers the whole track.
 #[test]
 fn a_rule_says_at_once_whether_it_takes_effect() {
     let store = memory();
@@ -261,11 +262,17 @@ fn undo_and_redo_of_a_rule_reach_its_writer() {
     assert_eq!(one_hole_then_all(&store, run, 0, 16_000), first, "undone, nothing goes");
     store.redo().expect("redo");
     push(&mut w, 16_000, 32_000);
-    let again = one_hole_then_all(&store, run, 0, 32_000);
     let next = store.run_state(run).expect("run").keep.rule(rx_id()).expect("a rule").next.expect("its first item");
     assert!((16_000..17_024).contains(&next), "it covers what comes after the redo: {next}");
-    assert!(again.items.1 <= 8100, "nothing of the time without a rule went: {again:?}");
-    assert_eq!(kept_over(&store, 8 * MIB), Some(KeptBy::NoRule));
+    let (items, holes) = read(&store);
+    let [HoleWhy::Dropped(before), HoleWhy::Dropped(after)] = holes[..] else {
+        panic!("two holes: {holes:?}")
+    };
+    assert!(before.items.1 <= 8100, "nothing of the time without a rule went: {before:?}");
+    assert!(after.items.0 == next && after.items.1 > 30_000, "what came after the redo went: {after:?}");
+    let expect: Vec<u64> = (before.items.1..next).chain(after.items.1..32_000).collect();
+    assert_eq!(items, expect, "every item outside the holes, once");
+    assert_eq!(kept_over(&store, 7 * MIB), Some(KeptBy::NoRule));
 }
 
 /// A series keeps the newest samples of its window; its merge has the hole, then the samples.
@@ -599,6 +606,64 @@ fn late_run(store: &Store, run: RunId) -> RunId {
     store.project().state().runs.keys().copied().find(has).expect("a run of late items")
 }
 
+/// Items open as a rule is set stay, also when the run is closed before the next push and a change before that one still waited
+/// for its first chunk.
+#[test]
+fn items_open_at_a_rule_stay_through_a_close() {
+    // the lengths let a chunk end at different places of the stretch without a rule
+    for len in (100..=900).step_by(100) {
+        let store = memory();
+        let mut w = begin(&store);
+        let run = w.id();
+        let rule = window(None, Some(MIB));
+        set(&store, run, rx_id(), Some(rule));
+        push(&mut w, 0, 3000);
+        set(&store, run, rx_id(), None);
+        let end = 3000 + len;
+        push(&mut w, 3000, end);
+        set(&store, run, rx_id(), Some(rule));
+        w.close(CloseAs::Closed).expect("close");
+        let mut w = W::new(store.reopen(run, RunOptions::deterministic()).expect("taken up again"));
+        let again = w.events(w.track_number(rx_id()).expect("a number")).expect("its track");
+        w.events.insert(1, again);
+        push(&mut w, end, 12_000);
+        let (items, holes) = read(&store);
+        assert!(holes.len() > 1, "gone before and behind them: {holes:?}");
+        assert!((3000..end).all(|n| items.contains(&n)), "{len} recorded while no rule was in force: {holes:?}");
+    }
+}
+
+/// Late items recorded before a rule, or while none was in force, stay: no change of the rule takes them along.
+#[test]
+fn late_items_from_before_a_rule_stay() {
+    for turned_off in [false, true] {
+        let store = memory();
+        let mut w = begin(&store);
+        let run = w.id();
+        push(&mut w, 0, 2000);
+        let rule = window(None, Some(MIB));
+        if turned_off {
+            set(&store, run, rx_id(), Some(rule));
+            push_late(&mut w, 0, 3);
+            set(&store, run, rx_id(), None);
+        }
+        for n in 1..=20 {
+            push_late(&mut w, n, i64::try_from(10 * n).expect("small") + 3);
+        }
+        set(&store, run, rx_id(), Some(rule));
+        for n in 21..5000 {
+            push_late(&mut w, n, 10_003);
+        }
+        assert!(!store.dropped_by_rules(late_run(&store, run), rx_id()).is_empty(), "the rule lets late items go");
+        let track = store.timeline().expect("timeline").track(rx_id()).expect("track");
+        let items = track.items(None).expect("items").items;
+        let held: BTreeSet<i64> = items.iter().map(|i| i.start).collect();
+        for n in 1..=20 {
+            assert!(held.contains(&(10 * n + 3)), "late item {n} was there before the rule: {turned_off}");
+        }
+    }
+}
+
 /// Late items go by the same rule, from pieces of their own in any order of tick: some entry names each number that went, and a
 /// reader that asks for the ticks of one gets its hole.
 #[test]
@@ -763,7 +828,7 @@ fn a_reader_inside_the_part_that_goes_reads_items_or_the_hole() {
     });
 }
 
-/// What a kept stretch holds stays, with what came after it, and the store says how much that is; once let go it goes.
+/// What a kept stretch holds stays and the store says how much that is, while what comes after it goes; once let go it goes too.
 #[test]
 fn a_kept_stretch_stays_and_is_told() {
     let store = memory();
@@ -784,12 +849,17 @@ fn a_kept_stretch_stays_and_is_told() {
         panic!("a fact")
     };
     push(&mut w, 100, 9000);
-    assert_eq!(read(&store), ((0..9000).collect(), vec![]));
+    let (_, holes) = read(&store);
+    let [HoleWhy::Dropped(h)] = holes[..] else {
+        panic!("one hole: {holes:?}")
+    };
+    assert_eq!(one_hole_then_all(&store, run, h.items.0, 9000), h);
+    assert!((20..2100).contains(&h.items.0) && h.items.1 > 6000, "all but its piece and the window: {h:?}");
     let [held] = store.held_past_rule()[..] else {
         panic!("told: {:?}", store.held_past_rule())
     };
-    assert_eq!((held.track, held.by, held.kept_max), (rx_id(), KeptBy::Stretch(kept), 64 * MIB));
-    assert!((4 * MIB..9 * MIB).contains(&held.bytes), "what lies past the window: {held:?}");
+    assert_eq!((held.track, held.by, held.kept_max), (rx_id(), KeptBy::Stretch(Some(kept)), 64 * MIB));
+    assert!((MIB / 2..3 * MIB).contains(&held.bytes), "what the stretch holds: {held:?}");
     store.call(CallOwned::HoldKept(HoldKept { of: kept, held: false })).expect("let go");
     push(&mut w, 9000, 12_000);
     let h = one_hole_then_all(&store, run, 0, 12_000);
@@ -798,8 +868,15 @@ fn a_kept_stretch_stays_and_is_told() {
 }
 
 /// An entry written, its bytes still in the file, as a kill between the two leaves it: they are never read again, at any open.
+/// The store's own entries end where a chunk does, as at 1024; one that ends within a chunk hides its items from the timeline.
 #[test]
 fn bytes_left_after_their_entry_are_never_read() {
+    for end in [1000, 1024] {
+        bytes_left(end);
+    }
+}
+
+fn bytes_left(end: u64) {
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("p.wwt");
     let store = memory();
@@ -815,9 +892,9 @@ fn bytes_left_after_their_entry_are_never_read() {
         .expect("from the first");
     push(&mut w, 0, 3000);
     let spans = vec![DroppedSpan {
-        span: TickSpan::new(Tick(0), Tick(10_000)).expect("a span"),
+        span: TickSpan::new(Tick(0), Tick(i64::try_from(10 * end).expect("small"))).expect("a span"),
         first: 0,
-        end: 1000,
+        end,
         bytes: Bytes::new(MIB),
     }];
     let gone = DroppedOwned {
@@ -835,9 +912,21 @@ fn bytes_left_after_their_entry_are_never_read() {
     for _ in 0..2 {
         let again = Store::open(&left, StoreOptions::deterministic()).expect("open");
         let (items, holes) = read(&again);
-        assert_eq!(items.first(), Some(&1000), "nothing before the hole's end");
+        assert_eq!(items.first(), Some(&end), "nothing before the hole's end");
         let HoleWhy::Dropped(h) = holes[0] else { panic!("{holes:?}") };
-        assert_eq!((h.items, h.why), ((0, 1000), KeepHoleWhy::PastWindow(rule.window)));
+        assert_eq!((h.items, h.why), ((0, end), KeepHoleWhy::PastWindow(rule.window)));
+        // a track's own chain too
+        let opened = again.read_run(run).expect("the run");
+        let chain = opened.chain_of(rx_id());
+        let all = TickSpan::new(Tick(0), Tick(i64::MAX)).expect("a span");
+        let count = chain.event_reads(rx_id()).expect("reads").count(all).expect("a count");
+        let (held, gone) = if end == 1024 {
+            (1024, std::iter::once(0..1024).collect())
+        } else {
+            (2048, vec![])
+        };
+        assert_eq!((count.items, count.lost, count.lost_at_ends, count.dropped_between), (held, 0, vec![], gone));
+        drop(opened);
         again.close().expect("closed");
     }
 }

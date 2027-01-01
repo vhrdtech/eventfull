@@ -208,15 +208,17 @@ impl Walk {
         }
         let chain = self.chain.as_mut().expect("opened above");
         loop {
-            match chain.next()? {
+            // one look at the path after the last block covers them all ([Self::measure])
+            match chain.next(|| Ok(false))? {
                 Step::Block(f) => {
                     let end = f.offset + f.block.bytes().len() as u64;
                     let at = self.ends.entry(f.piece).or_default();
                     *at = (*at).max(end);
                 }
                 // a block whose definitions don't hold is handed out still; the next block's end covers it
-                Step::Passed => {}
-                Step::End | Step::Stuck { .. } => break,
+                // so is the first block after a piece removed
+                Step::Passed | Step::Removed => {}
+                Step::End | Step::Stuck => break,
                 Step::Replaced => return Ok(false),
             }
         }

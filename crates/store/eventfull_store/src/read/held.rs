@@ -334,14 +334,17 @@ impl<T: Clone> Held<T> {
     }
 }
 
-/// A list numbered from its first item on, whose first items can be dropped.
+/// A list of numbered items, whose first items can be dropped, and any in between.
 ///
-/// Each item keeps its number, so what names an item by number never changes when those before it go. For a chain's
-/// sources and pieces, a few dozen.
+/// Each item keeps its number, so what names an item by number never changes when others go. For a chain's sources and
+/// pieces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Numbered<T> {
-    first: usize,
+    /// The number of each item, in order
+    numbers: Vec<usize>,
     items: Vec<T>,
+    /// The number the next item pushed gets
+    end: usize,
 }
 
 impl<T> Default for Numbered<T> {
@@ -370,17 +373,17 @@ impl<'a, T> IntoIterator for &'a Numbered<T> {
 impl<T> Numbered<T> {
     /// An empty list whose first item will be number `first`.
     pub(crate) const fn starting_at(first: usize) -> Self {
-        Self { first, items: Vec::new() }
+        Self { numbers: Vec::new(), items: Vec::new(), end: first }
     }
 
     /// The number of the first item held: those before it were dropped.
     pub fn first(&self) -> usize {
-        self.first
+        self.numbers.first().copied().unwrap_or(self.end)
     }
 
     /// The number the next item pushed gets.
     pub fn end(&self) -> usize {
-        self.first + self.items.len()
+        self.end
     }
 
     /// How many items are held.
@@ -393,18 +396,29 @@ impl<T> Numbered<T> {
         self.items.is_empty()
     }
 
+    /// Where item number `i` is among those held; None when it was dropped or is past the last.
+    pub fn place(&self, i: usize) -> Option<usize> {
+        // where none in between went, and behind the last that did
+        let from_first = i.checked_sub(self.first())?;
+        if self.numbers.get(from_first) == Some(&i) {
+            return Some(from_first);
+        }
+        self.numbers.binary_search(&i).ok()
+    }
+
     /// Item number `i`; None when it was dropped or is past the last.
     pub fn get(&self, i: usize) -> Option<&T> {
-        self.items.get(i.checked_sub(self.first)?)
+        self.items.get(self.place(i)?)
     }
 
     pub(crate) fn get_mut(&mut self, i: usize) -> Option<&mut T> {
-        self.items.get_mut(i.checked_sub(self.first)?)
+        let place = self.place(i)?;
+        self.items.get_mut(place)
     }
 
     /// The last item and its number.
     pub fn last(&self) -> Option<(usize, &T)> {
-        Some((self.end().checked_sub(1)?, self.items.last()?))
+        Some((*self.numbers.last()?, self.items.last()?))
     }
 
     /// The items held, in order.
@@ -419,37 +433,65 @@ impl<T> Numbered<T> {
 
     /// The items held with their numbers, in order.
     pub fn numbered(&self) -> impl DoubleEndedIterator<Item = (usize, &T)> + ExactSizeIterator {
-        let first = self.first;
-        self.items.iter().enumerate().map(move |(i, t)| (first + i, t))
+        self.numbers.iter().copied().zip(&self.items)
     }
 
-    /// The items held, as a slice: the first is number [Self::first].
+    /// The numbers of the items held, in order.
+    pub fn numbers(&self) -> &[usize] {
+        &self.numbers
+    }
+
+    /// The items held, as a slice: that at place `p` has the number at place `p` of [Self::numbers].
     pub fn as_slice(&self) -> &[T] {
         &self.items
     }
 
     pub(crate) fn push(&mut self, t: T) {
+        self.push_at(self.end, t);
+    }
+
+    /// Push `t` as item number `i`, at least [Self::end]: no item has the numbers between.
+    pub(crate) fn push_at(&mut self, i: usize, t: T) {
+        debug_assert!(i >= self.end, "numbers only grow");
+        self.numbers.push(i);
         self.items.push(t);
+        self.end = i + 1;
     }
 
     /// Drop the items numbered `end` and after.
     pub(crate) fn truncate(&mut self, end: usize) {
-        self.items.truncate(end.saturating_sub(self.first));
+        self.end = self.end.min(end.max(self.first()));
+        let n = self.numbers.partition_point(|i| *i < end);
+        self.numbers.truncate(n);
+        self.items.truncate(n);
     }
 
     /// Drop the items numbered below `first`; a list that held none of them starts at `first` empty.
     pub(crate) fn drop_before(&mut self, first: usize) {
-        if first <= self.first {
-            return;
+        let n = self.numbers.partition_point(|i| *i < first);
+        self.numbers.drain(..n);
+        self.items.drain(..n);
+        if self.items.is_empty() {
+            self.end = self.end.max(first);
         }
-        let n = first - self.first;
-        self.items.drain(..n.min(self.items.len()));
-        self.first = first;
     }
 
-    /// The list of `items`, the first numbered `first`.
-    pub(crate) fn from_vec(first: usize, items: Vec<T>) -> Self {
-        Self { first, items }
+    /// Keep only the items whose number `keep` is true of.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
+        let mut numbers = self.numbers.iter();
+        self.items.retain(|_| numbers.next().is_some_and(|i| keep(*i)));
+        self.numbers.retain(|i| keep(*i));
+    }
+}
+
+impl<T> FromIterator<(usize, T)> for Numbered<T> {
+    /// The list of these items, their numbers in order.
+    fn from_iter<I: IntoIterator<Item = (usize, T)>>(items: I) -> Self {
+        let mut list = Self::starting_at(0);
+        for (i, t) in items {
+            list.push_at(i, t);
+        }
+        list
     }
 }
 
@@ -567,5 +609,21 @@ mod tests {
         assert_eq!(n.numbered().collect::<Vec<_>>(), [(9, &20)]);
         n.truncate(9);
         assert_eq!(n.end(), 9);
+    }
+    /// Items keep their numbers when some in between are dropped, and the numbers of those gone are never given again.
+    #[test]
+    fn a_numbered_list_keeps_numbers_across_holes() {
+        let mut n: Numbered<u32> = (3..).zip([10, 11, 12, 13, 14]).collect();
+        n.retain(|i| i != 4 && i != 7);
+        assert_eq!((n.first(), n.end(), n.len()), (3, 8, 3));
+        assert_eq!(n.numbered().collect::<Vec<_>>(), [(3, &10), (5, &12), (6, &13)]);
+        assert_eq!([3, 4, 5, 6, 7, 8].map(|i| n.get(i).copied()), [Some(10), None, Some(12), Some(13), None, None]);
+        assert_eq!(n.last(), Some((6, &13)));
+        n.push(20);
+        assert_eq!((n.get(8), n.place(8)), (Some(&20), Some(3)));
+        n.drop_before(4);
+        assert_eq!((n.first(), n.place(5)), (5, Some(0)));
+        n.truncate(6);
+        assert_eq!((n.end(), n.numbers()), (6, &[5][..]));
     }
 }

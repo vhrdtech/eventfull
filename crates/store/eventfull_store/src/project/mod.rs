@@ -48,6 +48,7 @@ use crate::sink::{MemTapes, RunTapes};
 use crate::sources::{OpenFiles, PieceFiles, PieceSources, open_files_over};
 use crate::sync::{Mutex, RwLock};
 use crate::write::WallClock;
+pub(crate) use attachments::project_values;
 pub use gather::{GatherOptions, Gathered, ProjectClosed};
 pub use memory::{
     MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, MemoryKept, WhenFull,
@@ -370,6 +371,9 @@ pub(crate) struct ProjectInner {
     resolver: Option<Arc<dyn Resolve>>,
     /// The newest piece as an open to write found it, see [ModelRead::newest]
     newest: Option<(u64, Option<Tick>)>,
+    /// The tracks that bytes lost in the file may have held items of, as the open found them, and the numbers of all: the mux
+    /// waits for the number of the next item of each. None where it knows every one
+    unproven: Option<(ww_tape::Numbers, BTreeSet<TrackNum>)>,
     /// A resolution that failed while following the file, given to the open that read it first
     resolve_failed: Mutex<Failed>,
     /// The bound this memory project shares with others, asked after each chunk placed (CORE-188)
@@ -1044,7 +1048,7 @@ impl ProjectInner {
             Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?, options.marks), PieceTapes::Each),
             _ => (RunTapes::file(path, options.marks), PieceTapes::One),
         };
-        let (mux, resumed) =
+        let (mut mux, mut resumed) =
             TapeMux::resume(tapes.held(held.clone()), id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
         // a file the resume cut is read anew, the bytes held let go
         let held = held.take();
@@ -1058,11 +1062,22 @@ impl ProjectInner {
         }
         let mut read = whole(read_entries(path, base, resolver.as_deref(), ReadFor::Writing, &open)?)?;
         drop(held);
-        if resumed.lost_close.is_some()
+        if (resumed.lost_close.is_some() || !resumed.lost_ends.is_empty())
             && let Some(known) = read.as_mut().and_then(|r| r.known.as_mut())
         {
-            // a reader finds the slots before a lost close by a scan, the mux doesn't: a cut would carry none of them
+            // a reader finds the slots before a lost end by a scan, the mux doesn't: a cut would carry none of them
             known.behind = true;
+        }
+        let is_behind = read.as_ref().and_then(|r| r.known.as_ref()).is_some_and(|k| k.behind);
+        if is_behind && matches!(each, PieceTapes::Each) && torn_piece::may_lack_slots(&resumed) {
+            // the slots a cut put first are torn, and damage in the piece before keeps the mux from putting them again: it
+            // refuses every write. A close ends the piece without them, and the next write puts all
+            mux.close().map_err(StoreError::Mux)?;
+            let tapes = RunTapes::folder(path, last_label(path)?, options.marks);
+            (mux, resumed) = TapeMux::resume(tapes, id.to_tape(), 0, options.chain(each), options.mux).map_err(StoreError::Mux)?;
+        }
+        if let Some(read) = &mut read {
+            lost_places::pass_over(read, &resumed, &*open.get(&newest_piece_file(path)?)?)?;
         }
         let Some(read) = read else {
             // torn before its first entry was whole: the project was never made, its create is made now
@@ -1081,7 +1096,26 @@ impl ProjectInner {
             }))?;
             return Ok(project);
         };
-        Self::opened(home_at(&FileSystem::shared(), path, options.marks), id, options, mux, read, (base, resolver))
+        let mut project = Self::opened(home_at(&FileSystem::shared(), path, options.marks), id, options, mux, read, (base, resolver))?;
+        let is_piece_hurt = (resumed.lost_close.is_some() || !resumed.lost_ends.is_empty()) && matches!(each, PieceTapes::Each);
+        if !resumed.items_unproven.is_empty() {
+            project.unproven = Some((resumed.numbers, resumed.items_unproven.into_iter().collect()));
+        }
+        if is_piece_hurt {
+            // the piece's next close names the bytes lost with an end, those of an end lost before among them, and no reader of it
+            // may take its slots for whole then: the next piece holds them all, on the disk before anything else is done
+            project.cut(|_| Ok(()))?;
+            project.mux()?.sync().map_err(StoreError::Mux)?;
+        }
+        Ok(project)
+    }
+
+    /// Whether bytes lost in the project file, as its open found it, may have held items of track `track` of run `run`.
+    fn is_unproven(&self, run: RunId, track: eventfull_core::TrackId) -> bool {
+        self.unproven.as_ref().is_some_and(|(numbers, unproven)| {
+            let number = numbers.track(ww_tape::TrackId::new(track.0), run.to_tape().0);
+            number.is_some_and(|n| unproven.contains(&n))
+        })
     }
 
     /// The project at `home` written on by `mux` from what an open to write `read` of it, on `base` when given, the
@@ -1181,6 +1215,7 @@ impl ProjectInner {
             held_items: Mutex::new(marks.lock("project.held_items"), Default::default()),
             resolver,
             newest: None,
+            unproven: None,
             resolve_failed: Mutex::new(marks.lock("project.resolve_failed"), Default::default()),
             shared_bound: RwLock::new(marks.lock("project.shared_bound"), None),
             puts: attachments::OpenPuts::new(marks),
@@ -1376,6 +1411,7 @@ impl ProjectInner {
             ),
             held_items: Mutex::new(marks.lock("project.held_items"), Default::default()),
             newest: None,
+            unproven: None,
             resolver: None,
             resolve_failed: Mutex::new(marks.lock("project.resolve_failed"), Default::default()),
             shared_bound: RwLock::new(marks.lock("project.shared_bound"), None),
@@ -1954,8 +1990,10 @@ impl ProjectInner {
                 }
             }
         };
-        mux.records().send(entry_block(tracks.clock, track, entry)?).map_err(StoreError::Mux)?;
-        mux.flush().map_err(StoreError::Mux)
+        // flushed by the handle that sent it: the mux's own flush doesn't tell of a block refused
+        let records = mux.records();
+        records.send(entry_block(tracks.clock, track, entry)?).map_err(StoreError::Mux)?;
+        records.flush().map_err(StoreError::Mux)
     }
 
     /// Refused while a memory project kept whole holds its bound ([Refused::MemoryFull]), or one that drops keeps more for a
@@ -2436,6 +2474,9 @@ fn read_chain(
         }
     }
     read.missed(state::applied_at_end(r)?);
+    if !r.has_lost_data() {
+        read.passed_over_alone(|place| state::is_passed_over(r, place))?;
+    }
     let mut lost = EntriesLost {
         damage: r.data_damage(),
         indexes: r.index_damage(),
@@ -2484,6 +2525,8 @@ struct Replayed {
     model: ProjectModel,
     /// The places no entry read states, those of entries that don't decode among them.
     missing: Vec<core::ops::Range<u64>>,
+    /// The places of the entries that start an open after places missing.
+    opens: BTreeSet<u64>,
     refused: Vec<(Tick, LostEntry)>,
     failed: Failed,
 }
@@ -2496,6 +2539,18 @@ impl Replayed {
         if let Some(next) = next.filter(|n| *n > at) {
             self.missing.push(at..next);
         }
+    }
+
+    /// Take as not missing the places that an open passed over, for what bytes that didn't read then may have held
+    /// ([lost_places]): every byte reads now, so that the entries found are all there were. `is_passed_over` says whether the
+    /// slots before an open's first entry, at the place given, count fewer entries than it does.
+    fn passed_over_alone(&mut self, is_passed_over: impl Fn(u64) -> Result<bool, StoreError>) -> Result<(), StoreError> {
+        for place in std::mem::take(&mut self.opens) {
+            if is_passed_over(place)? {
+                self.missing.retain(|m| m.end != place);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2510,6 +2565,7 @@ fn replay(
     let mut read = Replayed {
         model,
         missing: Vec::new(),
+        opens: BTreeSet::new(),
         refused: Vec::new(),
         failed: Failed::new(),
     };
@@ -2539,6 +2595,9 @@ fn replay(
                 if let Err(why) = read.model.check_place(p) {
                     read.refused.push((Tick(*wall), LostEntry::Refused(why)));
                     continue;
+                }
+                if p > read.model.next_place() && matches!(entry.call, CallOwned::Opened(_)) {
+                    read.opens.insert(p);
                 }
                 read.missed(Some(p));
                 read.model.pass_to(p);
@@ -2946,8 +3005,10 @@ mod gather;
 mod held;
 mod history;
 pub mod hook;
+pub(crate) mod judges;
 pub(crate) mod keep_apply;
 pub(crate) mod keep_window;
+mod lost_places;
 mod next_item;
 mod together;
 mod torn_piece;
