@@ -15,7 +15,10 @@ const NOTES_MAX: usize = 512;
 /// items off says how far it came by number ([Position](eventfull_feed_api::Position)); this gives the tick for it. A note that
 /// is missing makes the tick an earlier one, never a later one.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Notes(Arc<Mutex<BTreeMap<TrackNum, VecDeque<(ItemNum, Tick)>>>>);
+pub(crate) struct Notes(Arc<Mutex<ByTrack>>);
+
+/// The notes of each track, in order of their numbers.
+type ByTrack = BTreeMap<TrackNum, VecDeque<(ItemNum, Tick)>>;
 
 impl Notes {
     /// Every item of `track` that starts before `until` has a number below `next`.
@@ -56,7 +59,7 @@ impl Notes {
     }
 
     /// A list of notes is whole after each change, also where a panic held it.
-    fn held(&self) -> MutexGuard<'_, BTreeMap<TrackNum, VecDeque<(ItemNum, Tick)>>> {
+    fn held(&self) -> MutexGuard<'_, ByTrack> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

@@ -194,7 +194,7 @@ fn a_rule_without_a_bound_is_refused_by_name() {
         ),
     ];
     for (rule, why) in cases {
-        assert_eq!(refusal(&m, &set(rule)), why, "{rule:?}");
+        assert_eq!(refusal(&m, &set(rule.clone())), why, "{rule:?}");
     }
     let nothing_kept = KeepRule { kept_max: Bytes::new(0), window: of(None, Some(5)), ..rule(1) };
     apply(&mut m.clone(), &set(nothing_kept));
@@ -307,7 +307,7 @@ fn a_rule_changed_while_a_run_is_written_covers_what_comes_after() {
     let over = |m: &ProjectModel, n| state(m).rules_over(T, n).iter().map(|r| r.by).collect::<Vec<_>>();
     assert_eq!(over(&m, 49), [first, second], "both must let it go");
     assert_eq!(over(&m, 50), [second]);
-    assert_eq!(state(&m).rule(T).map(|r| r.rule), Some(rule(1)));
+    assert_eq!(state(&m).rule(T).map(|r| r.rule.clone()), Some(rule(1)));
     apply(&mut m, &dropped(first, vec![gone(0, 50)], past(rule(10))));
     let why = dropped(first, vec![gone(50, 60)], past(rule(10)));
     assert_eq!(refusal(&m, &why), KeepRefusal::NotCovered { first: 50 });
@@ -323,7 +323,7 @@ fn a_rule_changed_while_a_run_is_written_covers_what_comes_after() {
 fn a_rule_is_undone_and_redone() {
     let mut m = begun();
     let first = apply(&mut m, &set(rule(1)));
-    let at = |m: &ProjectModel| state(m).rule(T).map(|r| r.rule);
+    let at = |m: &ProjectModel| state(m).rule(T).map(|r| r.rule.clone());
     let again = apply(&mut m, &set(rule(1)));
     assert_eq!(next_of(&m).len(), 1, "the same rule is no change");
     assert!(m.apply(Tick(0), ACTOR, &undo(again)).is_err(), "nothing to undo");
