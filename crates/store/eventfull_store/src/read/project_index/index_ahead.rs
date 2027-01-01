@@ -3,7 +3,8 @@
 //!
 //! The entries of chunks and summaries are most of an index of many tracks, and lie between those parts. They are left
 //! unread until a lane asks. Another PC is asked for the same part of every piece at once, so that the way there and back
-//! counts once for all of them. The indexes of one piece are chained, each naming the one before: a way for each link.
+//! counts once for all of them. Of the older pieces' definitions that is asked only once the newest piece is known not to hold
+//! them all. The indexes of one piece are chained, each naming the one before: a way for each link.
 //!
 //! Nothing here fails: a part that doesn't read or parse is left to the read that asks for it, which says why.
 
@@ -22,16 +23,29 @@ const HEAD_AHEAD_LEN: u64 = 48 << 10;
 /// Most index blocks of a piece whose heads are read ahead: a piece of more is read as it is asked for.
 const LINKS_MAX: usize = 64;
 
-/// Read ahead what an opening needs of the indexes of every piece of `t`, whose file is `src`, held ([PieceFile::hold]).
-/// Nothing of a file of this PC: a way to it costs nothing, and the windows its reads take hold the same bytes.
+/// Read ahead what an opening needs of the indexes of every piece of `t`, whose file is `src`, held ([PieceFile::hold]):
+/// their heads and rows, and the entries of the newest piece. Nothing of a file of this PC: a way to it costs nothing, and
+/// the windows its reads take hold the same bytes.
 pub(super) fn read(src: &Arc<PieceFile>, t: &TapeReader<&PieceFile>) {
     if src.is_here() {
         return;
     }
     heads(src, t.pieces());
+    entries_of(src, t, t.pieces().len().saturating_sub(1)..t.pieces().len());
+}
+
+/// [read] of the entries of the definitions of every piece before the newest, where that one doesn't hold them all.
+pub(super) fn older_definitions(src: &Arc<PieceFile>, t: &TapeReader<&PieceFile>) {
+    if !src.is_here() {
+        entries_of(src, t, 0..t.pieces().len().saturating_sub(1));
+    }
+}
+
+/// Read ahead the entries an opening reads of the pieces `pieces` of `t`.
+fn entries_of(src: &Arc<PieceFile>, t: &TapeReader<&PieceFile>, pieces: Range<usize>) {
     let newest = t.pieces().len().saturating_sub(1);
     let mut entries: Vec<Range<u64>> = Vec::new();
-    for (n, info) in t.pieces().iter().enumerate() {
+    for (n, info) in t.pieces().iter().enumerate().filter(|(n, _)| pieces.contains(n)) {
         let Ok(pages) = t.piece_pages(n) else { continue };
         let spans = pages.iter().filter(|p| is_read(p, n == newest)).filter_map(IndexPage::span);
         for (at, len) in spans {

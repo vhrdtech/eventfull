@@ -49,8 +49,8 @@ struct Marks {
     marks: Vec<LiveLogMark>,
 }
 
-/// The marks of every closed run whose log holds nothing the chunks lack.
-pub(super) struct ToldLogs(Vec<Marks>);
+/// The marks of every closed run whose log holds nothing the chunks lack, and the index of the whole file they were read by.
+pub(super) struct ToldLogs(Vec<Marks>, Arc<ProjectIndex>);
 
 impl ToldLogs {
     /// Of the closed runs of `model` in its project file at `path`, all written so far placed, opened through `open`; `tail`
@@ -65,7 +65,7 @@ impl ToldLogs {
         };
         let index = index.whole(&file)?;
         let Some(ends) = index.log_ends() else {
-            return Ok(Self(Vec::new()));
+            return Ok(Self(Vec::new(), index));
         };
         let own = |(run, r): &(&RunId, &RunState)| r.is_closed() && !r.removed && !model.is_foreign(**run);
         let before = Before::of(&index, tail);
@@ -73,7 +73,13 @@ impl ToldLogs {
         let marks = runs
             .map(|(run, r)| marks_of((&files, &index), &ends, (*run, r), &before))
             .filter_map(Result::transpose);
-        marks.collect::<Result<_, _>>().map(Self)
+        let marks = marks.collect::<Result<_, _>>()?;
+        Ok(Self(marks, index))
+    }
+
+    /// The index of the whole file as it was read for them.
+    pub(super) fn index(&self) -> &ProjectIndex {
+        &self.1
     }
 
     /// Bytes they take in the file, at most.

@@ -15,16 +15,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use eventfull_core::{CallOwned, RunId};
-use ww_tape::{BlockId, BlockKind, BlockWriter, ClockNum, DefinitionKind, Definitions, SessionTag, Slot, TapeReader};
+use ww_tape::{BlockId, BlockKind, BlockWriter, ByteSource, ClockNum, DefinitionKind, Definitions, PieceId, SessionTag, Slot, TapeReader};
 use ww_tape_mux::{RelayMode, TapeMux};
 
+use super::one_describe;
 use super::together;
 use super::told_logs::ToldLogs;
 use super::{Home, ModelRead, Outlasts, ProjectFile, ProjectInner, ProjectOptions, ReadFor, Written};
+use crate::describe::{gathered_in, gathered_record};
 use crate::error::{Refused, StoreError};
 use crate::files::FileSystem;
 use crate::read::project_index::ProjectIndex;
-use crate::read::read_err;
+use crate::read::{read_err, source_err};
 use crate::sink::RunTapes;
 use crate::sources::OpenFiles;
 
@@ -33,6 +35,8 @@ const BLOCK_BYTES: usize = 64 << 10;
 /// Bytes of a block beside its definitions' items, and beside each item, at most.
 const BLOCK_HEAD_BYTES: usize = 256;
 const ITEM_HEAD_BYTES: usize = 16;
+/// Bytes that tell how long the block they start is.
+const BLOCK_LEN_MIN: u64 = 64;
 /// Bytes a gather adds to the file per byte of state and definitions, at most: the piece's index lists each of them.
 const WRITTEN_PER_BYTE: u64 = 2;
 
@@ -165,12 +169,15 @@ struct InForce {
     held: BTreeMap<Slot, Vec<u8>>,
     piece_bytes: u64,
     file_bytes: u64,
+    /// Whether none was put after they were read
+    is_newest: bool,
 }
 
 impl InForce {
     /// Of the project file at `path`: each piece holds those a cut carried and those written in it, so the newest of all
-    /// pieces is in force. None where some don't read, or don't stand by themselves.
-    fn read(path: &Path, open: &OpenFiles) -> Result<Option<Self>, StoreError> {
+    /// pieces is in force. Each run of `closed` has one describe item ([one_describe]), and what a gather said of its piece is
+    /// left out. None where some don't read, or don't stand by themselves.
+    fn read(path: &Path, open: &OpenFiles, closed: &BTreeSet<RunId>) -> Result<Option<Self>, StoreError> {
         let file = open.get(path)?;
         let _hold = file.hold();
         let t = TapeReader::open(&*file).map_err(read_err)?;
@@ -183,6 +190,8 @@ impl InForce {
             }
             in_force.extend(at.items.into_iter().map(|(slot, s)| (slot, s.item)));
         }
+        in_force.retain(|_, item: &mut Vec<u8>| gathered_in(item).is_none());
+        one_describe::join(&mut in_force, closed)?;
         let blocks = in_blocks(units(in_force.clone()));
         // taken as the writer takes them, before anything is written
         let mut held = Definitions::new();
@@ -192,7 +201,13 @@ impl InForce {
             file_bytes: t.len(),
             blocks,
             held: in_force,
+            is_newest: true,
         }))
+    }
+
+    /// These, after more were put that could not be read.
+    fn outdated(self) -> Self {
+        Self { is_newest: false, ..self }
     }
 
     fn bytes(&self) -> u64 {
@@ -241,6 +256,25 @@ impl InForce {
         }
         relay.flush().map_err(StoreError::Mux)
     }
+}
+
+/// The id of piece `seq`, which the project file at `path` ends with and of which `written` bytes are in it; None where another
+/// one starts there. Its head alone is read.
+fn newest_id((path, open): (&Path, &OpenFiles), seq: u64, written: u64) -> Result<Option<PieceId>, StoreError> {
+    let file = open.get(path)?;
+    let Some(start) = file.size().map_err(source_err)?.checked_sub(written) else {
+        return Ok(None);
+    };
+    let mut head = vec![0; usize::try_from(written.min(BLOCK_LEN_MIN)).unwrap_or(0)];
+    file.read_at(start, &mut head).map_err(source_err)?;
+    let Some(len) = ww_tape::block_len(&head).ok().filter(|len| *len as u64 <= written) else {
+        return Ok(None);
+    };
+    head.resize(len, 0);
+    file.read_at(start, &mut head).map_err(source_err)?;
+    let block = ww_tape::Block::read(&head).ok();
+    let ident = block.and_then(|b| ww_tape::piece::PieceHeadBlock::read(&b).ok().map(|h| h.head().ident));
+    Ok(ident.filter(|i| i.seq == seq).map(|i| i.id))
 }
 
 /// The definitions `held` in units that are written whole, each after those it names: bundles and schemas, clocks with
@@ -332,6 +366,25 @@ fn definitions_block(items: &[Vec<u8>]) -> Result<Vec<u8>, StoreError> {
 }
 
 impl ProjectInner {
+    /// Put what an opening needs in the piece `mux` has just begun, the newest of the project file at `path`. Last, that the piece
+    /// holds every definition of those before it, where it does: an opening then leaves these unread, and a piece cut short
+    /// before that says nothing.
+    fn put_gathered(&self, mux: &TapeMux<RunTapes>, path: &Path, (in_force, logs): (&InForce, &ToldLogs)) -> Result<(), StoreError> {
+        mux.flush().map_err(StoreError::Mux)?;
+        let begun = mux.watch().get();
+        let id = newest_id((path, &self.open_files()), begun.piece, begun.piece_bytes)?;
+        in_force.put(mux)?;
+        logs.put(mux)?;
+        let holds_all = || in_force.is_newest && logs.index().is_all_in(in_force.held.values().map(Vec::as_slice));
+        let Some(id) = id.filter(|_| mux.watch().get().piece == begun.piece && holds_all()) else {
+            return Ok(());
+        };
+        let said = definitions_block(&[gathered_record(id)?])?;
+        let relay = mux.relay(RelayMode::Relay);
+        relay.send(said).map_err(StoreError::Mux)?;
+        relay.flush().map_err(StoreError::Mux)
+    }
+
     /// Gather what an opening needs in a new piece where that saves enough, under the model's lock. Nothing is written
     /// otherwise. `began` is set once all written before is safe and the gather starts to write. One that is `asked`
     /// for also runs where all it gains is the ends of runs that state none ([super::ends]), and states them all.
@@ -356,7 +409,9 @@ impl ProjectInner {
         }
         // spirit-level: allow(lock-held-across) a definition put between the flush and the cut would be missing from the piece gathered
         mux.flush().map_err(StoreError::Mux)?;
-        let Some(mut in_force) = InForce::read(path, &self.open_files())? else {
+        let closed = w.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !w.model.is_foreign(**run));
+        let closed: BTreeSet<RunId> = closed.map(|(run, _)| *run).collect();
+        let Some(mut in_force) = InForce::read(path, &self.open_files(), &closed)? else {
             return Ok(Gathered::NothingToDo);
         };
         if !has_room(&self.options, in_force.count()) {
@@ -376,9 +431,6 @@ impl ProjectInner {
         let logs = ToldLogs::read(path, &self.open_files(), &w.model, w.tail)?;
         due = due && bounds.is_due(passed, held.saturating_add(logs.bytes()));
         // the runs an older build closed, which state no end of their tracks: read once each
-        let closed = w.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !w.model.is_foreign(**run));
-        let closed = closed.map(|(run, _)| *run).collect();
-        let closed: BTreeSet<RunId> = closed;
         // a gather that is due defines the tracks only their stream files define, so their ends count too
         let undefined = (!due).then_some(&w.only_in_streams);
         let mut lacking = super::ends::lacking(in_force.blocks.iter().flatten(), &closed, undefined);
@@ -425,7 +477,7 @@ impl ProjectInner {
             w.ends_looked.extend(looked);
             if stated > 0 {
                 mux.flush().map_err(StoreError::Mux)?;
-                in_force = InForce::read(path, &self.open_files())?.unwrap_or(in_force);
+                in_force = InForce::read(path, &self.open_files(), &closed)?.unwrap_or_else(|| in_force.outdated());
             }
         }
         if !told.is_empty() {
@@ -434,7 +486,7 @@ impl ProjectInner {
                 w.only_in_streams.remove(&run);
             }
             mux.flush().map_err(StoreError::Mux)?;
-            in_force = InForce::read(path, &self.open_files())?.unwrap_or(in_force);
+            in_force = InForce::read(path, &self.open_files(), &closed)?.unwrap_or_else(|| in_force.outdated());
         }
         let tracks = events_tracks(in_force.blocks.iter().flatten(), &scattered_of);
         let mut place = w.model.next_place() + u64::from(!w.opened);
@@ -452,17 +504,13 @@ impl ProjectInner {
             if written > 0 {
                 return Ok(());
             }
-            in_force.put(mux)?;
-            logs.put(mux)
+            self.put_gathered(mux, path, (&in_force, &logs))
         })?;
         w.together_looked.extend(reached);
         if written > 0 {
             // every opening reads the newest piece's index: the chunks written again stay out of it
             place = w.model.next_place();
-            self.cut_locked(&mux, &mut w, |mux| {
-                in_force.put(mux)?;
-                logs.put(mux)
-            })?;
+            self.cut_locked(&mux, &mut w, |mux| self.put_gathered(mux, path, (&in_force, &logs)))?;
         }
         w.tail = Tail::From { piece: mux.watch().get().piece, place };
         Ok(Gathered::Done)
@@ -547,7 +595,7 @@ impl ProjectFile {
             // only for the runs that state no end of their tracks (CORE-251) or whose tracks lie scattered (CORE-252)
             let closed = read.model.state.runs.iter().filter(|(run, r)| r.is_closed() && !read.model.is_foreign(**run));
             let closed: BTreeSet<RunId> = closed.map(|(run, _)| *run).collect();
-            let Some(in_force) = InForce::read(path, &open)? else {
+            let Some(in_force) = InForce::read(path, &open, &closed)? else {
                 return Ok(Gathered::NothingToDo);
             };
             let lacking = !super::ends::lacking(in_force.blocks.iter().flatten(), &closed, None).is_empty();

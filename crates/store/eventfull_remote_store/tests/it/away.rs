@@ -310,3 +310,33 @@ fn an_opening_leaves_the_lists_of_chunks_unread() {
         "an opening fetched {older} bytes of each older piece, {bytes} in all: {given:?}"
     );
 }
+
+/// The bytes an opening fetches of the pieces before the newest, of a gathered project of [PIECES] of them with `runs` runs each.
+fn fetched_of_older(runs: u64) -> u64 {
+    let (w, ()) = World::new(|folder| {
+        let options = StoreOptions { project: gathering(), ..StoreOptions::deterministic() };
+        let store = Store::open(&folder.join(PROJECT), options).expect("open to write");
+        for piece in 0..PIECES {
+            for run in 0..runs {
+                many_chunks(&store, piece * runs + run, 1);
+            }
+            store.project().cut().expect("cut");
+        }
+        store.close().expect("close the project");
+    });
+    let bytes = std::fs::read(w.folder.join(PROJECT)).expect("the project file");
+    let newest = ww_tape::TapeReader::open(&bytes[..]).expect("a tape").pieces().last().expect("a piece").start;
+    let store = w.remote();
+    assert_eq!(store.project().state().runs.len() as u64, PIECES * runs);
+    let given = w.home.given();
+    given.iter().map(|(_, r)| r.end.min(newest).saturating_sub(r.start)).sum()
+}
+
+/// The piece a gather made says that it holds every definition: an opening leaves the older pieces' entries of them unread, of
+/// however many runs. What grows is the pieces' heads, which name every track.
+#[test]
+fn an_opening_leaves_the_older_definitions_unlisted() {
+    let (few, many) = (fetched_of_older(1), fetched_of_older(60));
+    println!("{few} bytes with a run a piece, {many} with 60");
+    assert!(many < few + PIECES * 192 * 1024, "{few} bytes with a run a piece, {many} with 60");
+}

@@ -133,6 +133,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `StoreTrack` has `known_to`, `SourceError` has `Levels`; literals and exhaustive matches add them (FEED-11).
 - Takes ww_tape 81f8a5a1, which goes on past a lost older end and names tracks with unproven numbers (CORE-273).
 - Opening a gathered project of many runs over a link fetches a third less, in half the round trips (CORE-248).
+- A gather writes one describe item for each closed run, and says when its piece holds every definition (CORE-248).
+- Opening a project of many runs gathered by this build fetches half the bytes over a link (CORE-248).
+- `eventfull_core` is at wire `w4.26`: `DefinitionsGathered`, which older builds pass over (CORE-248).
 - **Breaking:** `IconLaneInput::map` and `SeriesLaneError::OneWay` are new; `IconLane::layout_states` and `layout_events` return `EventLaneError` (TL-391).
 - **Breaking:** event and packet lanes, icons and `TrackValues` of `eventfull_view` read `JoinedReads`; `JoinedReads::alone` wraps a run (TL-388).
 - **Breaking:** `Timeline::selected` and `set_selected` name the item by an `ItemRef`, its run with it (TL-388).

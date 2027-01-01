@@ -305,6 +305,19 @@ pub struct Declared<'i> {
     pub definitions: RefVec<'i, RefVec<'i, u8>>,
 }
 
+/// That a piece of a project file holds every definition of the pieces before it: a typed describe item, put last by a
+/// store that gathered what an opening needs in that piece. A reader of a file that ends with the piece takes them there, and
+/// leaves the definitions of the pieces before unread.
+///
+/// It is a hint: a reader that doesn't know it reads every piece and finds the same. It counts in the piece it names alone, so
+/// a copy of it in another file or piece says nothing. What the pieces before say again, in items the piece holds as one (a
+/// run's [RunDescribe]s), or in definitions replaced since, is not held as it was.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct DefinitionsGathered {
+    /// The piece's id, ww_tape's `PieceId`: made from all that the chain holds before the piece.
+    pub piece: [u8; 16],
+}
+
 /// Which chain of a run: the shared one, in the project file or the run's own file (event and span tracks, slow
 /// series), or the stream chain of a high-rate series track, in a stream file of its own.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash), ww_repr = u4)]

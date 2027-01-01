@@ -1636,12 +1636,21 @@ checked against the code on 3 Dec 2026.
   - An attachment's part that is away is not called damaged, and the same `BlobReader` gives it once it came.
   - Measured by the bench `remote-look`: bytes, requests and round trips of each step of a look at 1 GiB, eight tracks.
   - With `RUNS=` the bench looks at a gathered project of many runs over `LANES=` lanes. 1,070 runs, 130 lanes and 4 pieces, 1.27 GB:
-    the opening fetches 17.6 MB in 27 round trips (25.4 MB in 66 before the reads named in CORE-248), the first lane 1.1 MB, all
-    lanes 0.2 MB. Of the opening 9.3 MB are indexes, 8.2 MB of them the entries of definitions, and 5.7 MB definitions. Each run
-    holds its record 6 times, once in each of its describe items.
+    the opening fetches 8.8 MB in 26 round trips, the first lane 3.3 to 3.7 MB, all lanes 0.5 MB. Gathered by a build before the word
+    that a piece holds all (CORE-248) it is 17.6 MB in 27, then 1.1 MB and 0.2 MB; before that 25.4 MB in 66.
+  - Of the 8.8 MB, 3.7 are indexes, 2.5 definitions, 0.6 state, and 1.8 the heads and ends of the pieces. Most of the indexes, 2.6 MB,
+    are the newest piece's entries of definitions: 120 bytes for each of the three times a definition is written there.
+  - Open: fewer need an index that lists a definition once with the places of its copies, an addition to the format.
 - ✅ **CORE-248 open-from-a-few-blocks**
   - A project in one file opens from its newest piece where that carries the whole state with every run closed: the
     entries, live logs and definitions of the pieces before are not read. Of those, an opening reads the index alone.
+  - A gather says in the piece it makes that this holds every definition of the pieces before (`DefinitionsGathered`, core wire `w4.26`),
+    where it does. An opening then leaves the older pieces' entries of definitions unread too. The word names its piece by id, so it
+    counts nowhere else: with a piece after it, as in a copy, an opening reads the older entries as before. A compact drops it.
+  - An older build passes over that word and reads the file as before. Where a definition of the newest piece doesn't read, the
+    word is not taken: the older pieces give what is lost.
+  - A gather puts one describe item for each closed run, the union of its items; those stay in the older pieces. They are kept
+    apart where their records or clocks differ, a newer build wrote one, or the union is over 64 KiB (`project/one_describe.rs`).
   - Over a link it asks for the parts of the indexes it needs, of every piece at once: not where chunks and the older pieces'
     state slots lie (`read/project_index/index_ahead.rs`). Of the two copies of a definition it reads the last alone, and the
     other where that one is damaged. The slots come from the newest piece where it carries them all (`keys_at_in_order`).
@@ -1668,7 +1677,7 @@ checked against the code on 3 Dec 2026.
   - A run's close defines the tracks of its stream files in the project file too, and a gather those of older runs: an
     opening knows their clocks and opens no stream file. These definitions have an owner of their own, not the run. A close
     writes them only in a file whose wire line knows owned clocks, so it shuts no older build out of a file by them.
-  - No saved type is new: a build of this wire line without this feature reads a gathered file as slowly as before, and
+  - A build of this wire line without this feature reads a gathered file as slowly as before, and
     takes a closed run of it up again. It passes over the definitions of stream tracks in the project file.
   - A 1.08 GB project of 1,001 closed runs, 10 stream files: an opening touches 90 blocks of 256 KiB, 23 MB, in one file.
     Before it was 3,034 blocks, 795 MB, in 11 files. Every run opened: 264 blocks, 69 MB. The gather writes 14 MB in 2.5 s.
@@ -1677,7 +1686,7 @@ checked against the code on 3 Dec 2026.
     Eight imported sounds with 96 kB of type bundles: 214 kB of definitions there, 111 kB with one copy.
   - Open: a project with a run open is read whole.
   - Where: `eventfull_store/src/project/gather.rs`, `project/history.rs`, `project/stream_tracks.rs`,
-    `project/told_logs.rs`, `read/project_index/tail.rs`, `follow.rs`;
+    `project/one_describe.rs`, `project/told_logs.rs`, `read/project_index/tail.rs`, `follow.rs`;
     `eventfull_core/src/carry.rs` (`take_history`).
   - Tested: `eventfull_store/tests/it/gather.rs`, `gather_logs.rs`.
 - ✅ **CORE-249 long-log-in-a-closed-piece**
