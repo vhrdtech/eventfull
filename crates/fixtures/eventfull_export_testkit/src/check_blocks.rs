@@ -9,12 +9,14 @@ use eventfull_export_module::api::{ExportErrorOwned, Parts, SENTENCE_MAX, Scalar
 use eventfull_export_module::feed::SampleValues;
 use wire_weaver::CallContext;
 use ww_tape::Magnitude;
+use ww_tape::bank::LevelsDefOwned;
 
 use crate::cases::{NAME, STORED};
 use crate::check::{api, order, reason, refused, request, shown};
 use crate::clip::values;
 use crate::on;
 use crate::stored::{StoredTrack, Take};
+use crate::stored_bank::{BankEnd, BankOp, BankTake, bank_name, bank_scope, bank_signal};
 use crate::table::fact;
 
 /// Points of a small export at which it is stopped.
@@ -27,6 +29,10 @@ const STOPS_MAX: usize = 200;
 /// - So are ones that are scaled, a part of the channels, a part of the time, a gap at the end and a length nobody knows.
 /// - A file does not depend on how the recording is cut into blocks.
 /// - An export stopped at any point is gone, and the module writes the next one as before.
+///
+/// A format that takes [signals of a bank](ShapeKind::SignalBlocks) is checked with a bank of every level, buses, scopes
+/// and a gap, with one whose names would end a line of a text file, and with one that holds no change: each is written or
+/// refused with a reason, does not depend on the cut, and is gone when stopped.
 ///
 /// Settings are the defaults. [check_module](crate::check_module) checks the formats that take columns.
 ///
@@ -42,6 +48,10 @@ pub fn check_blocks(module: &dyn BlockModule) {
         let mut checked = 0;
         for info in formats.iter().filter(|info| info.takes.iter().any(takes(ShapeKind::SampleBlocks))) {
             Checked { module, cx: &cx, order: order(&shape, info) }.all().await;
+            checked += 1;
+        }
+        for info in formats.iter().filter(|info| info.takes.iter().any(takes(ShapeKind::SignalBlocks))) {
+            Checked { module, cx: &cx, order: order(&shape, info) }.banks().await;
             checked += 1;
         }
         assert!(checked > 0, "no format takes recorded blocks");
@@ -111,6 +121,36 @@ impl Checked<'_> {
         );
     }
 
+    async fn banks(&self) {
+        let plain = bank();
+        let mut hostile = plain.clone();
+        for scope in &mut hostile.def.scopes {
+            NAME.clone_into(&mut scope.name);
+            NAME.clone_into(&mut scope.kind);
+        }
+        for name in &mut hostile.def.names {
+            NAME.clone_into(&mut name.name);
+        }
+        for signal in &mut hostile.def.signals {
+            NAME.clone_into(&mut signal.type_name);
+        }
+        let empty = BankTake { runs: vec![(Vec::new(), 100)], ..plain.clone() };
+        for (case, take) in [
+            ("a plain bank", &plain),
+            ("names at their bounds", &hostile),
+            ("an empty bank", &empty),
+        ] {
+            let whole = self.write(case, take.record()).await;
+            let cut = BankTake { is_cut_often: true, ..take.clone() };
+            let cut = self.write(case, cut.record()).await;
+            assert!(whole == cut, "{}, {case}: a chunk for each change gives another answer", self.order.format);
+        }
+        let written = self.write("a plain bank", plain.record()).await;
+        let written = written.unwrap_or_else(|e| panic!("{}: a plain bank is refused: {e:?}", self.order.format));
+        self.stopped(&plain.record(), &written).await;
+        self.gone(&plain.record()).await;
+    }
+
     async fn same_however_cut(&self, case: &str, take: &Take, change: impl Fn(&mut StoredTrack)) -> Answer {
         let of = |chunk| {
             let mut track = Take { chunk, ..take.clone() }.in_memory();
@@ -123,10 +163,11 @@ impl Checked<'_> {
         whole
     }
 
-    async fn write(&self, case: &str, track: StoredTrack) -> Answer {
+    async fn write<S: BlockSource + Clone + 'static>(&self, case: &str, track: S) -> Answer {
         let name = format!("{}, {case}", self.order.format);
+        let described = track.track().clone();
         let mut sources: [Box<dyn BlockSource>; 1] = [Box::new(track.clone())];
-        let request = || request(&self.order, [&track.track]);
+        let request = || request(&self.order, [&described]);
         let exporter = self.exporter();
         let answered = api(self.module.calls().check(self.cx, request()).await, &name);
         let shown = refused(exporter.check(&self.order, &sources).await, &name);
@@ -156,7 +197,7 @@ impl Checked<'_> {
     }
 
     /// Stops an export at each of its steps, and then writes it to its end.
-    async fn stopped(&self, track: &StoredTrack, written: &[Vec<u8>]) {
+    async fn stopped<S: BlockSource + Clone + 'static>(&self, track: &S, written: &[Vec<u8>]) {
         for stop_at in 0..STOPS_MAX {
             let asked = Cell::new(0);
             let pace = |_| {
@@ -181,9 +222,9 @@ impl Checked<'_> {
     }
 
     /// A call for bytes out of its turn ends the export, and what ended is not there any more.
-    async fn gone(&self, track: &StoredTrack) {
+    async fn gone<S: BlockSource>(&self, track: &S) {
         let (name, calls) = (&self.order.format, self.module.calls());
-        let job = api(calls.begin(self.cx, request(&self.order, [&track.track])).await, name).expect("a request the format takes");
+        let job = api(calls.begin(self.cx, request(&self.order, [track.track()])).await, name).expect("a request the format takes");
         let answered = api(calls.give(self.cx, job, 7).await, name);
         assert!(
             matches!(answered, Err(ExportErrorOwned::BadBlock { .. })),
@@ -192,6 +233,47 @@ impl Checked<'_> {
         let answered = api(calls.give(self.cx, job, 0).await, name);
         assert!(answered == Err(ExportErrorOwned::NoJob), "{name}: the export is still there: {answered:?}");
         calls.cancel(self.cx, job).await.unwrap_or_else(|e| panic!("{name}: cancel: {e}"));
+    }
+}
+
+/// Four signals in two scopes, every level, a gap of one signal, and two runs.
+fn bank() -> BankTake {
+    use BankOp::{Lose, Set};
+    let def = LevelsDefOwned {
+        signals: vec![
+            bank_signal(1, "wire"),
+            bank_signal(1, "reg"),
+            bank_signal(8, "std_logic_vector"),
+            bank_signal(70, ""),
+        ],
+        scopes: vec![bank_scope(0, "top", "module"), bank_scope(1, "core", "")],
+        names: vec![
+            bank_name(0, 1, "clk", None),
+            bank_name(0, 2, "clk", None),
+            bank_name(1, 2, "ready", None),
+            bank_name(2, 2, "data", Some((7, 0))),
+        ],
+        value_names: Vec::new(),
+        early: 0,
+    };
+    let first = vec![
+        Set(0, 10, "0"),
+        Set(1, 10, "z"),
+        Set(2, 10, "0000xxzz"),
+        Set(0, 20, "1"),
+        Set(1, 20, "x"),
+        Set(2, 30, "LHWU-01z"),
+        Set(0, 30, "0"),
+        Lose(1, 40),
+        Set(0, 50, "1"),
+        Set(1, 60, "1"),
+    ];
+    let second = vec![Set(0, 200, "0"), Set(1, 200, "1"), Set(2, 210, "11111111")];
+    BankTake {
+        def,
+        runs: vec![(first, 100), (second, 300)],
+        ends: BankEnd::Closed,
+        is_cut_often: false,
     }
 }
 

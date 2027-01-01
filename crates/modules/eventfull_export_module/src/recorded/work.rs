@@ -3,7 +3,8 @@
 use core::task::{Context, Poll, Waker};
 use std::collections::BTreeMap;
 
-use eventfull_export_api::{GIVE_BYTES, GIVES_MAX, LossOwned, NextOwned, RequestOwned, StepOwned};
+use eventfull_export_api::{GIVE_BYTES, GIVES_MAX, LossOwned, NextOwned, RequestOwned, ShapeOwned, StepOwned};
+use eventfull_feed_api::WANTED_MAX;
 
 use super::{BlockFormat, BlockJob, BlockWriting, Desk, Items};
 use crate::module::showable;
@@ -20,11 +21,14 @@ pub(crate) struct BlockWork {
     next: u32,
     /// The calls that came before their turn.
     early: BTreeMap<u32, Waker>,
+    /// The signals picked of the bank of each input, where an attach can name them; empty for an export without banks.
+    wanted: Vec<Option<Vec<u32>>>,
 }
 
 impl BlockWork {
     pub(crate) fn new(format: &dyn BlockFormat, request: RequestOwned, files: usize) -> Self {
         let (files, desk) = (Files::new(files, GIVE_BYTES), Desk::default());
+        let wanted = wanted_of(&request);
         let writing = format.write(BlockJob::new(request, files.clone(), desk.clone()));
         Self {
             writing,
@@ -33,7 +37,13 @@ impl BlockWork {
             done: None,
             next: 0,
             early: BTreeMap::new(),
+            wanted,
         }
+    }
+
+    /// The signals that input `input` takes of its bank; none where it takes all.
+    pub(crate) fn wanted(&self, input: u32) -> Option<Vec<u32>> {
+        self.wanted.get(usize::try_from(input).ok()?)?.clone()
     }
 
     /// Takes in the reader of input `input`.
@@ -84,6 +94,22 @@ impl BlockWork {
             waker.wake();
         }
     }
+}
+
+/// The signals picked for each input of `request`, in the order of the inputs.
+fn wanted_of(request: &RequestOwned) -> Vec<Option<Vec<u32>>> {
+    let mut wanted = Vec::new();
+    for track in &request.tracks {
+        match &track.shape {
+            ShapeOwned::SampleBlocks { recorded, .. } => wanted.extend(recorded.inputs.iter().map(|_| None)),
+            ShapeOwned::SignalBlocks { picked, inputs, .. } => {
+                let named = (!picked.is_empty() && picked.len() <= WANTED_MAX).then(|| picked.clone());
+                wanted.extend(inputs.iter().map(|_| named.clone()));
+            }
+            _ => {}
+        }
+    }
+    wanted
 }
 
 /// The calls that still wait learn that the export is gone.

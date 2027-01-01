@@ -47,11 +47,12 @@ impl ShapeOwned {
             Self::Levels { .. } => Some(ShapeKind::Levels),
             Self::Grid { .. } => Some(ShapeKind::Grid),
             Self::SampleBlocks { .. } => Some(ShapeKind::SampleBlocks),
+            Self::SignalBlocks { .. } => Some(ShapeKind::SignalBlocks),
             Self::Unknown(_) => None,
         }
     }
 
-    /// How many columns, channels, buses or signals it has. A grid has one part, its cells.
+    /// How many columns, channels, buses or signals it has: of a bank those that are written. A grid has one part, its cells.
     pub fn parts(&self) -> usize {
         match self {
             Self::Table { columns, .. } => columns.len(),
@@ -59,6 +60,13 @@ impl ShapeOwned {
             Self::CanFrames { buses, .. } => buses.len(),
             Self::Levels { signals, .. } => signals.len(),
             Self::Grid { .. } => 1,
+            Self::SignalBlocks { signals, picked, .. } => {
+                if picked.is_empty() {
+                    usize::try_from(*signals).unwrap_or(usize::MAX)
+                } else {
+                    picked.len()
+                }
+            }
             Self::Unknown(_) => 0,
         }
     }
@@ -70,7 +78,8 @@ impl ShapeOwned {
             Self::Samples { frames, .. } | Self::CanFrames { frames, .. } | Self::SampleBlocks { frames, .. } => *frames,
             Self::Levels { changes, .. } => *changes,
             Self::Grid { steps, .. } => *steps,
-            Self::Unknown(_) => None,
+            // a bank goes by time: how many changes it has in the span is not known beforehand
+            Self::SignalBlocks { .. } | Self::Unknown(_) => None,
         }
     }
 }

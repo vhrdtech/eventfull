@@ -116,6 +116,7 @@ pub use heads::{
     ViewResize,
 };
 use hovered::HoverAsk;
+pub use hovered::PointedItems;
 pub use jump::JUMP_REACH_PX;
 use lane_card::LanePointed;
 pub use lane_id::LaneId;
@@ -366,6 +367,8 @@ pub struct Timeline {
     readout: String,
     /// The selected item: its packet row grows its card.
     selected: Option<(LaneTrack, ItemRef)>,
+    /// The request's hover is what the pointer is on, not a pin's.
+    pointer_on_items: bool,
     /// What a plain drag on the lanes does (IX-2).
     lane_drag: LaneDrag,
     /// The shape tools, the selection menu's host entries and a play of the selection (TL-207).
@@ -515,6 +518,7 @@ impl Timeline {
             links: lineage::Links::default(),
             readout: String::new(),
             selected: None,
+            pointer_on_items: false,
             lane_drag: LaneDrag::default(),
             shapes: shape::Shapes::default(),
             bar: bar::HostBar::default(),
@@ -947,6 +951,22 @@ impl Timeline {
     pub fn hovered(&self) -> Option<(LaneTrack, core::ops::Range<u64>, &[ItemTimes])> {
         let h = &self.shown.hovered;
         h.ask.as_ref().map(|a| (a.track, a.ordinals.clone(), h.items.as_slice()))
+    }
+
+    /// The items under the pointer in an event or packet lane, named for good; None where it is on none.
+    ///
+    /// Of a group, those that were read: the ones nearest the pointer, as its card lists them. While
+    /// [PointedItems::is_reading], a later frame may name more or others, and asks for its own repaint.
+    pub fn items_under_pointer(&self) -> Option<PointedItems> {
+        let ask = self.request.hover.as_ref().filter(|_| self.pointer_on_items)?;
+        let h = &self.shown.hovered;
+        let track = ask.track.track;
+        let read = h.read_for(Some(ask)).map_or(&[][..], |_| h.names.as_slice());
+        Some(PointedItems {
+            lane: ask.track,
+            items: read.iter().flatten().map(|&(run, ordinal)| ItemRef { run, track, ordinal }).collect(),
+            is_reading: h.is_reading(ask),
+        })
     }
 
     /// The decoded lines of the items under the pointer as last read (TL-90).
@@ -2250,6 +2270,7 @@ impl Timeline {
     ) {
         let under = pointer.and_then(|p| self.under(a, p));
         let empty = pointer.filter(|_| under.is_none()).and_then(|p| self.empty_ask(a, (view, axis), p));
+        self.pointer_on_items = under.is_some();
         let hover = under.or_else(|| self.pin_ask(view));
         let pointed = pointer.and_then(|p| self.pointed(a, (view, axis), p));
         let turned = self.turns_asked(a, view, pointer);
@@ -2817,7 +2838,7 @@ fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(ItemRef, 
     let h = &shown.hovered;
     let ask = h.read_for(request.hover.as_ref())?;
     let times = h.items.iter().find(|i| i.ordinal == h.near).or(h.items.first())?;
-    let (run, ordinal) = h.item?;
+    let (run, ordinal) = h.item()?;
     Some((ItemRef { run, track: ask.track.track, ordinal }, times))
 }
 

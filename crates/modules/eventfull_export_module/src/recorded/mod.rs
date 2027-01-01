@@ -24,10 +24,11 @@ pub(crate) use work::BlockWork;
 /// The bytes of files that may wait for the host before the samples stop coming.
 const ROOM: usize = 1 << 20;
 
-/// A file format that takes its samples as recorded blocks: one whose files hold about as many bytes as the recording.
+/// A file format that takes its data as recorded blocks: one whose files hold about as many bytes as the recording.
 ///
-/// It lists [`ShapeKind::SampleBlocks`](eventfull_export_api::ShapeKind::SampleBlocks) in its [info](Self::info) and takes no
-/// track of another shape. Any other format is a [Format](crate::Format).
+/// It lists [`ShapeKind::SampleBlocks`](eventfull_export_api::ShapeKind::SampleBlocks) or
+/// [`ShapeKind::SignalBlocks`](eventfull_export_api::ShapeKind::SignalBlocks) in its [info](Self::info) and takes no track
+/// of another shape. Signals of a bank are read with [`BlockJob::next_input`], samples with [`BlockJob::samples`]. Any other format is a [Format](crate::Format).
 pub trait BlockFormat: Send + Sync + 'static {
     /// What it is and which tracks it takes. The same answer each time.
     fn info(&self) -> FormatInfoOwned;
@@ -115,9 +116,12 @@ impl BlockJob {
     pub(crate) fn new(request: RequestOwned, files: Files, desk: Desk) -> Self {
         let mut inputs = VecDeque::new();
         for (n, track) in (0_u16..).zip(&request.tracks) {
-            if let ShapeOwned::SampleBlocks { recorded, .. } = &track.shape {
-                inputs.extend(recorded.inputs.iter().map(|input| (n, *input)));
-            }
+            let of = match &track.shape {
+                ShapeOwned::SampleBlocks { recorded, .. } => &recorded.inputs,
+                ShapeOwned::SignalBlocks { inputs, .. } => inputs,
+                _ => continue,
+            };
+            inputs.extend(of.iter().map(|input| (n, *input)));
         }
         Self { request: Arc::new(request), files, desk, inputs, reading: None }
     }
@@ -130,6 +134,14 @@ impl BlockJob {
     /// File `n` of the verdict, to write from its start. Writing to a file the verdict did not name is an error.
     pub fn file(&self, n: u16) -> OutFile {
         self.files.file(n)
+    }
+
+    /// Waits while many bytes of the files wait for the host. A format that writes much for one piece of input calls it
+    /// between the parts it writes, as at most [WAITING_MAX](crate::WAITING_MAX) bytes may wait.
+    pub async fn room(&mut self) {
+        let files = &self.files;
+        // the host's next call takes some of them and polls again
+        poll_fn(|_| if files.waiting() > ROOM { Poll::Pending } else { Poll::Ready(()) }).await;
     }
 
     /// The next samples, ready to write; none after the last track. Tracks come in the order of the request.

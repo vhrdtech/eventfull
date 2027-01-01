@@ -2,7 +2,7 @@
 
 use core::fmt::Write as _;
 
-use eventfull_core::{ClockOrigin, OnOwned, Place, ThreadState, Tick, TickSpan, TrackId};
+use eventfull_core::{ClockOrigin, ItemRef, OnOwned, Place, ThreadState, Tick, TickSpan, TrackId};
 use eventfull_store::{AnchorState, Catalogue, GoneWhy, Post, Resolution, Store, StoreError, Tracks};
 use eventfull_view::Texts;
 use eventfull_view::comments::ShownThread;
@@ -88,8 +88,10 @@ impl Page<'_> {
         } else {
             self.line(format_args!("- Anchors:"));
         }
+        // the items the thread's anchors name: one a stretch and an anchor of its own both name is listed once
+        let named: Vec<(ItemRef, u64)> = shown.thread.resolved.iter().filter_map(|r| r.items).collect();
         for ((anchor, resolved), on_view) in thread.anchors.iter().zip(&shown.thread.resolved).zip(&shown.on_view) {
-            self.anchor(&anchor.on, anchor.place, resolved, *on_view)?;
+            self.anchor(&anchor.on, anchor.place, resolved, *on_view, &named)?;
         }
         for post in thread.posts() {
             self.post(post);
@@ -97,7 +99,14 @@ impl Page<'_> {
         Ok(())
     }
 
-    fn anchor(&mut self, on: &OnOwned, place: Place, resolved: &Resolution, on_view: Option<TickSpan>) -> Result<(), StoreError> {
+    fn anchor(
+        &mut self,
+        on: &OnOwned,
+        place: Place,
+        resolved: &Resolution,
+        on_view: Option<TickSpan>,
+        named: &[(ItemRef, u64)],
+    ) -> Result<(), StoreError> {
         let what = match on {
             OnOwned::Time => "time".to_owned(),
             OnOwned::Track(track) => format!("track `{}`", self.track(*track)),
@@ -124,39 +133,58 @@ impl Page<'_> {
         };
         self.line(format_args!("  - {what}{when}{state}"));
         if let Some((first, count)) = resolved.items {
-            self.items(first, count)?;
+            self.items(first, count, named)?;
         }
         Ok(())
     }
 
-    /// A line per item from `first`, as the track's decoder labels it. The anchor names items of one run by their numbers,
-    /// a late one as an item of its backfill run, so that run is read alone.
-    fn items(&mut self, first: eventfull_core::ItemRef, count: u64) -> Result<(), StoreError> {
+    /// A line per item from `first`, as the track's decoder labels it, late items that lie among them with them and
+    /// marked. The anchor names items of one run by their numbers, a late one as an item of its backfill run, which reads
+    /// as a run without late items of its own. A late item that another anchor of `named` names is left to that one.
+    fn items(&mut self, first: ItemRef, count: u64, named: &[(ItemRef, u64)]) -> Result<(), StoreError> {
         let described = self.store.described(first.run)?;
         let Some(def) = described.track_by_id(first.track) else {
             return Ok(());
         };
-        let run = self.store.read_run(first.run)?;
-        let decoder = self.decoders.for_run_def(def, RunAt::new(first.run, &run));
-        let reads = run.chain_of(first.track).event_reads(first.track)?;
+        let joined = self.store.read_joined(first.run)?;
+        let decoder = self.decoders.for_run_def(def, RunAt::new(first.run, joined.run()));
+        let reads = joined.events(first.track)?;
+        let end = reads.own().end_ordinal();
+        if count == 0 || first.ordinal >= end {
+            return Ok(());
+        }
+        let last = first.ordinal.saturating_add(count - 1).min(end - 1);
+        let places = reads.own_place(first.ordinal)?..reads.own_place(last)?.saturating_add(1);
+        // the late items between the named ones, past those the anchor counts
+        let late = (places.end.saturating_sub(places.start)).saturating_sub(last - first.ordinal + 1);
         let mut texts = Texts::default();
-        let end = first.ordinal.saturating_add(count.min(ITEMS_DESCRIBED_MAX));
-        for ordinal in first.ordinal..end {
-            let Some(times) = reads.times(ordinal)? else {
-                break;
+        for place in places.start..places.end.min(places.start.saturating_add(ITEMS_DESCRIBED_MAX)) {
+            let Some(times) = reads.times(place)? else {
+                continue;
             };
+            let late_item = reads.item(place)?.filter(|(run, _)| *run != first.run);
+            let is_named_apart = late_item.is_some_and(|(run, ordinal)| {
+                named.iter().any(|(from, n)| {
+                    from.run == run && from.track == first.track && ordinal.checked_sub(from.ordinal).is_some_and(|k| k < *n)
+                })
+            });
+            if is_named_apart {
+                continue;
+            }
             texts.clear();
             let start = texts.list_start();
-            if reads.with_payload(ordinal, |p| decoder.labels(p, times.flags, &mut texts))?.is_none() {
-                break;
+            if reads.with_payload(place, |p| decoder.labels(p, times.flags, &mut texts))?.is_none() {
+                continue;
             }
             if let Some(label) = texts.list(texts.list_since(start)).next() {
                 let label = code(label);
-                self.line(format_args!("    - `{label}`"));
+                let mark = if late_item.is_some() { " (late)" } else { "" };
+                self.line(format_args!("    - `{label}`{mark}"));
             }
         }
-        if count > ITEMS_DESCRIBED_MAX {
-            self.line(format_args!("    - and {} more", count - ITEMS_DESCRIBED_MAX));
+        let total = count.saturating_add(late);
+        if total > ITEMS_DESCRIBED_MAX {
+            self.line(format_args!("    - and {} more", total - ITEMS_DESCRIBED_MAX));
         }
         Ok(())
     }

@@ -21,6 +21,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Judges' marks outlast a restart; `Store::let_judge_go` lets go of a saved judge by its name (CORE-277).
 - `NoJudge::TooManyOutputs`, `NoKeepRule::NothingOnDisk` and `Refused::TwoPlaces`; an exhaustive match adds them (CORE-277).
 - `Store::keep_now` tells piece files whose delete failed, as `Undeleted` (CORE-277).
+- `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
+- `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
+- **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
+- VCD export of banks of digital signals: format `vcd-signals` with scopes, buses, `x`, `z` (CORE-232).
+- Export modules take banks as recorded blocks; exhaustive matches add `ShapeKind::SignalBlocks` and `Shape::SignalBlocks` arms (CORE-232).
 - A feed carries banks of digital signals, live and after a restart, with every signal's level at the start (FEED-11).
 - `Attached::wanted` lets a module ask for some signals of a bank only (FEED-11).
 - A pipeline takes banks of digital signals with `takes_signals`, each signal as `SignalRead`, and gives banks with `gives_signals` (FEED-11).
@@ -48,6 +53,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunReader::bank` and `RunSignals::bank` read a bank, live or closed, its signals as `SignalRead` (CORE-284).
 - `ColumnsFill` in `eventfull_signal` builds columns from a source's own overview; `FactBuf::new` and `ChangesBuf::clear` are public (CORE-284).
 - A series of bits read as a signal answers columns and neighbouring changes from its bit summaries (CORE-276).
+- `BankSignals::early` and `BankSignals::first_tick` say where a bank begins, live and closed (CORE-284).
 - `BankSignals::def`: a bank's names, scopes and widths; its signals say how early a change may lie (CORE-284).
 - `ColumnsFill::pass_end` and `take`, `columns_by_changes`, `next_change_by_changes`, `prev_change_by_changes` in `eventfull_signal` (CORE-276).
 - `eventfull_signal_view`: digital signals laid out as lanes without egui: levels, buses with values, strips of many signals (TL-394).
@@ -125,6 +131,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- VCD export takes up to 1024 signals instead of 64 (CORE-232).
 - Breaking: `ViewInfo` gains `path` and `own_group`, `ViewCx` gains `clock`, `own`, `cursor` and `signals`; literals set them (TL-394).
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
 - **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).
@@ -197,6 +204,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A new stream file is synced before its run names it: a power failure no longer stops a reopen (CORE-277).
+- Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A late item at the left edge of a view keeps its own number (CORE-278).
 - An eframe app built with `eventfull_headless`'s harnesses gets the render state again (TL-75).

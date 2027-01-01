@@ -1,27 +1,35 @@
-//! The value change dump as a format of [eventfull_export_module] (CORE-232).
+//! The value change dump as formats of [eventfull_export_module] (CORE-232): [Vcd] for tracks of levels, [VcdSignals]
+//! for banks of digital signals, with their scopes, buses, `x` and `z`.
 //!
 //! The file is the four-state dump of IEEE 1800-2017 section 21.7.2. A level is `0` or `1`; a level that is not
 //! recorded is `x`, never the last level carried on. A track of levels has no empty values. Every signal is a
 //! `$var wire 1`, `$dumpvars` holds the levels at the first time of the file, and the last time of the file is the
-//! end of the span. No two signals of a file have one name.
+//! end of the span. No two signals of a file have one name. An identifier code is one printable character for each of
+//! the first 94 signals and more of them from there on.
 //!
 //! Time 0 of the file is tick 0 of the track's clock, or the first tick when that is negative, which a comment then
 //! says. The timescale is the coarsest of 1, 10 or 100 of s to fs that holds every tick exactly; where there is
 //! none, one at least a thousand times finer than a tick, with times rounded to it.
 
-use std::fmt::Write as _;
+mod banks;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Write as _};
 use std::io::Write as _;
 
 use eventfull_export_module::api::{
-    BlockOwned, Clock, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Level, Place, Preview, RequestOwned, ShapeKind, ShapeOwned,
-    Takes, TrackOwned, VerdictOwned,
+    BlockOwned, COLUMNS_MAX, Clock, DataOwned, FactOwned, FilePlanOwned, FormatInfoOwned, Level, Place, Preview, RequestOwned, ShapeKind,
+    ShapeOwned, Takes, TrackOwned, VerdictOwned,
 };
 use eventfull_export_module::settings::{DecimalSign, Group as _, OriginSettings, TimeForm, ValueSettings};
 use eventfull_export_module::text::Wording;
 use eventfull_export_module::{Cell, End, Files, Format, OutFile, Result, Writer, bad_block, failed, losses, unfit};
 
-/// The signals of one dump.
-pub const LEVEL_SIGNALS_MAX: usize = 64;
+/// The signals of one dump: as many as a track of levels has.
+pub const LEVEL_SIGNALS_MAX: usize = COLUMNS_MAX;
+
+/// The printable characters of an identifier code, `!` to `~`.
+const CODE_CHARS: usize = 94;
 
 /// The scope of a track that has no source.
 const SCOPE_UNNAMED: &str = "levels";
@@ -31,6 +39,8 @@ const FS_PER_SECOND: u128 = 1_000_000_000_000_000;
 
 /// The largest power of ten of a timescale in femtoseconds: 100 s.
 const SCALE_EXPONENT_MAX: u32 = 17;
+
+pub use banks::VcdSignals;
 
 /// Value change dumps.
 #[derive(Debug, Clone, Copy, Default)]
@@ -98,10 +108,6 @@ fn track_of(request: &RequestOwned) -> Result<(&TrackOwned, &[String], i64)> {
     let ShapeOwned::Levels { signals, end, .. } = &track.shape else {
         return Err(unfit(Place::Track(0), "A dump holds levels of signals only: export this as CSV."));
     };
-    if signals.len() > LEVEL_SIGNALS_MAX {
-        let reason = format!("A dump holds at most {LEVEL_SIGNALS_MAX} signals here: export fewer, or a CSV table.");
-        return Err(unfit(Place::Track(0), reason));
-    }
     Ok((track, signals, *end))
 }
 
@@ -129,14 +135,25 @@ fn scope(source: &str) -> String {
     }
 }
 
-/// The references of `signals`, at most [LEVEL_SIGNALS_MAX]: each a [word] that no signal before it has.
+/// The references of `signals`: each a [word] that no signal before it has.
 fn references(signals: &[String]) -> Vec<String> {
     let mut all: Vec<String> = Vec::with_capacity(signals.len());
+    let mut taken = BTreeSet::new();
+    // the number to try next for a word that came more than once, so equal names are not searched from 2 again
+    let mut next: BTreeMap<String, usize> = BTreeMap::new();
     for name in signals {
         let plain = word(name);
-        let numbered = (2..=LEVEL_SIGNALS_MAX).map(|n| format!("{plain}_{n}"));
-        let free = core::iter::once(plain.clone()).chain(numbered).find(|new| !all.contains(new));
-        all.push(free.unwrap_or(plain));
+        let mut new = plain.clone();
+        if taken.contains(&new) {
+            let mut n = next.get(&plain).copied().unwrap_or(2);
+            while taken.contains(&new) {
+                new = format!("{plain}_{n}");
+                n += 1;
+            }
+            next.insert(plain, n);
+        }
+        taken.insert(new.clone());
+        all.push(new);
     }
     all
 }
@@ -150,9 +167,23 @@ fn body(text: &str) -> String {
     body
 }
 
-/// The character that stands for signal `at`, below [LEVEL_SIGNALS_MAX].
-fn code(at: usize) -> char {
-    u8::try_from(at).map_or('~', |at| char::from(b'!'.saturating_add(at).min(b'~')))
+/// The identifier code of a signal, by its place in the shape: its digits in base 94, the lowest first, where each place
+/// after the first counts from 1.
+#[derive(Debug, Clone, Copy)]
+struct Code(usize);
+
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut rest = self.0;
+        loop {
+            // below CODE_CHARS, so it fits a byte and stays printable
+            f.write_char(char::from(b'!' + (rest % CODE_CHARS) as u8))?;
+            if rest < CODE_CHARS {
+                return Ok(());
+            }
+            rest = rest / CODE_CHARS - 1;
+        }
+    }
 }
 
 /// The character of a level.
@@ -223,7 +254,7 @@ fn header(out: &mut String, request: &RequestOwned, scale: Timescale, facts: boo
     command(out, "timescale", &scale.label());
     command(out, "scope", &format!("module {source}"));
     for (at, written) in references.iter().enumerate() {
-        command(out, "var", &format!("wire 1 {} {written}", code(at)));
+        command(out, "var", &format!("wire 1 {} {written}", Code(at)));
     }
     out.push_str("$upscope $end\n$enddefinitions $end\n");
     Ok(())
@@ -319,9 +350,7 @@ impl Dump {
         let last = self.scale.time(first, origin)?;
         let _written = writeln!(self.text, "#{last}\n$dumpvars");
         for (at, level) in self.levels.iter().enumerate() {
-            self.text.push(value(*level));
-            self.text.push(code(at));
-            self.text.push('\n');
+            let _written = writeln!(self.text, "{}{}", value(*level), Code(at));
         }
         self.text.push_str("$end\n");
         let opened = Opened { origin, last };
@@ -352,9 +381,7 @@ impl Dump {
             return Ok(());
         }
         self.advance(tick)?;
-        self.text.push(value(level));
-        self.text.push(code(at));
-        self.text.push('\n');
+        let _written = writeln!(self.text, "{}{}", value(level), Code(at));
         Ok(())
     }
 

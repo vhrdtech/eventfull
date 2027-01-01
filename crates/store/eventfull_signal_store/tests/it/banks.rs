@@ -58,6 +58,32 @@ fn memory() -> Place {
 }
 
 #[test]
+fn a_bank_says_where_it_begins() {
+    let def = |clock| {
+        let mut def = bank_def(clock, &[WIRE]);
+        if let TrackKindOwned::Levels(levels) = &mut def.kind {
+            levels.early = 3;
+        }
+        def
+    };
+    let place = (memory(), RunOptions::deterministic());
+    let mut w = Banked::begin_as(place, ClockKey(1), def, 100, BankOptions::default());
+    let bank = |w: &Banked| {
+        let run = RunSignals::open(&w.store, w.run).expect("the run");
+        run.bank(&w.store, w.track).expect("a bank")
+    };
+    assert_eq!((bank(&w).early(), bank(&w).first_tick()), (Ticks(3), None), "nothing said");
+    w.bank().push_word(0, Tick(150), 1).expect("in order");
+    assert_eq!(bank(&w).first_tick(), None, "no tick passed");
+    w.bank().advance(Tick(200)).expect("in order");
+    assert_eq!(bank(&w).first_tick(), Some(Tick(100)), "open changes");
+    w.bank().seal().expect("a chunk");
+    assert_eq!(bank(&w).first_tick(), Some(Tick(100)), "a chunk, still written");
+    w.close();
+    assert_eq!((bank(&w).early(), bank(&w).first_tick()), (Ticks(3), Some(Tick(100))), "closed");
+}
+
+#[test]
 fn a_whole_run_in_view_unpacks_no_changes() {
     let mut w = chunked(memory(), 50, 100);
     for is_closed in [false, true] {

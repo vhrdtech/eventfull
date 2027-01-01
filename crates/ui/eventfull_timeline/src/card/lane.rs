@@ -49,7 +49,7 @@ pub(crate) fn lane_turned(
         if let Some(turn) = turn {
             c.ui.add_space(LINE_GAP_PX);
             let (rect, _) = c.ui.allocate_exact_size(vec2(TURN_PX, TURN_PX), Sense::hover());
-            crate::icons::paint_turned(c.ui.painter(), theme, rect, (&turn.model, turn.pose), models);
+            crate::icons::paint_turned(c.ui.painter(), theme, rect, (turn.track, &turn.model, turn.pose), models);
             if let Some(why) = turn.why() {
                 c.ui.label(RichText::new(why).font(small_font(theme)).color(theme.colors.ink2));
             }

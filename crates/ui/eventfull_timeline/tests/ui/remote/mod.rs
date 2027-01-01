@@ -1104,3 +1104,31 @@ fn click_in(h: &mut Harness<'_, State>, track: TrackId, lane: &EventLane) -> u64
     crate::selection::click(h, egui::Modifiers::NONE, p);
     m.count
 }
+
+/// A host that asks for the items under the pointer is told while their read waits for the other PC, and named them once
+/// it came.
+#[test]
+fn a_host_is_told_that_the_items_under_the_pointer_are_on_their_way() {
+    let b = bursty();
+    let mut first = b.far_in(TimelineOptions { refine_bytes: 0, ..TimelineOptions::default() }, BURSTY_WINDOW);
+    first_look(&b, &mut first, BURSTY_WINDOW);
+    b.home.shut();
+    let mut h = far_over(Arc::clone(&first.state().sample.store));
+    first_look(&b, &mut h, BURSTY_WINDOW);
+    rest(&mut h);
+    let lane = events(&h, b.track);
+    let m = lane.marks.get(lane.errors_from / 2).expect("a mark").clone();
+    let rect = crate::selection::lane_rect(&h, b.track);
+    let p = pos2(rect.left() + f64::midpoint(m.along0, m.along1) as f32, rect.center().y);
+    h.hover_at(p);
+    rest(&mut h);
+    let told = |h: &Harness<'_, State>| h.state().timeline.as_ref().expect("a timeline").items_under_pointer();
+    let waiting = told(&h).expect("a mark under the pointer");
+    assert!(waiting.is_reading, "{waiting:?}");
+
+    b.home.open_gate();
+    refined(&mut h);
+    let came = told(&h).expect("still there");
+    assert!(!came.is_reading, "{came:?}");
+    assert_ne!(came.items, []);
+}

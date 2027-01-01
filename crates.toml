@@ -487,6 +487,7 @@ eventfull_export_text = { layer = "modules", wasm = true, desc = "CSV and tab-se
 ] }
 eventfull_export_vcd = { layer = "modules", wasm = true, desc = "A value change dump for the exports of eventfull: the levels of digital signals for waveform viewers", deps = [
     "eventfull_export_module",
+    "eventfull_feed_api",
 ] }
 eventfull_export_xlsx = { layer = "modules", wasm = true, desc = "XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed", deps = [
     "eventfull_export_module",
@@ -596,6 +597,7 @@ eventfull_table_program = { layer = "modules", desc = "The main of a step or rea
 
 # --- ui
 eventfull_gpu = { layer = "ui", wasm = true, desc = "The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch", deps = [
+    "eventfull_core",
     "eventfull_orientation",
     "eventfull_picture",
     "eventfull_signal_view",

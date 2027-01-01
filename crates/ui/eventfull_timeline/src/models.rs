@@ -5,11 +5,14 @@
 //! drawn ([paint_axes](eventfull_view::icons::paint_axes)).
 
 use egui::{Rect, Shape};
+use eventfull_core::TrackId;
 use eventfull_orientation::Turn;
 
 /// A turned model asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelAsk<'a> {
+    /// The track whose orientation it is, by which a provider may tell apart tracks of one name.
+    pub track: TrackId,
     /// Its name: the track's label, with the orientation's name after a dot where the track says several. One nobody gave
     /// a model shows the provider's own.
     pub name: &'a str,

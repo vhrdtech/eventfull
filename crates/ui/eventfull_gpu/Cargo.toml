@@ -18,6 +18,7 @@ webgl = ["ve_gpu/webgl", "ve_view3d/webgl"]
 egui = { workspace = true }
 # The render state eframe and egui_kittest hand out: no wgpu means no lane bodies (glow is refused)
 egui-wgpu = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
 eventfull_orientation = { workspace = true, features = ["std"] }
 eventfull_picture = { workspace = true }
 eventfull_signal_view = { workspace = true }
@@ -31,7 +32,6 @@ ve_view3d = { workspace = true }
 
 [dev-dependencies]
 logweaver_marks = { workspace = true, features = ["fakes"] }
-eventfull_core = { workspace = true, features = ["std"] }
 eventfull_datagen = { workspace = true }
 eventfull_headless = { workspace = true }
 eventfull_image = { workspace = true }
