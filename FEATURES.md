@@ -2118,6 +2118,8 @@ checked against the code on 3 Dec 2026.
   - ✅ `RunReader::bank` lists the chunks and the open changes of a bank written in this process, each change once whenever it looks.
     `RunSignals::bank` gives its signals as `SignalRead` (CORE-274): the same promises as every other signal, live and closed. Damage
     is a gap within its chunk.
+  - `BankSignals::early` says how early a change may lie, `BankSignals::first_tick` where the bank begins, None while nothing
+    was measured.
   - Saved, core wire `w4.25` (`WIRE_OF_BANKS`): stated in the project file before a bank's first chunk, and for good. An older build
     refuses such a project by name. A project without a bank is written as before.
   - Tested by random operations on a memory and a file store, with copies as a kill leaves them (`eventfull_store_ops::check_banks`).

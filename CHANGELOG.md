@@ -41,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunReader::bank` and `RunSignals::bank` read a bank, live or closed, its signals as `SignalRead` (CORE-284).
 - `ColumnsFill` in `eventfull_signal` builds columns from a source's own overview; `FactBuf::new` and `ChangesBuf::clear` are public (CORE-284).
 - A series of bits read as a signal answers columns and neighbouring changes from its bit summaries (CORE-276).
+- `BankSignals::early` and `BankSignals::first_tick` say where a bank begins, live and closed (CORE-284).
 - `BankSignals::def`: a bank's names, scopes and widths; its signals say how early a change may lie (CORE-284).
 - `ColumnsFill::pass_end` and `take`, `columns_by_changes`, `next_change_by_changes`, `prev_change_by_changes` in `eventfull_signal` (CORE-276).
 - `eventfull_signal_view`: digital signals laid out as lanes without egui: levels, buses with values, strips of many signals (TL-394).
