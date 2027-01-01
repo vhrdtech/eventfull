@@ -249,14 +249,19 @@ impl Scattered {
                 continue;
             };
             let first = seq;
+            let mut sent = true;
             for mut block in blocks {
                 ww_tape::set_id(&mut block, BlockId::new(session, seq)).map_err(StoreError::Block)?;
                 seq += 1;
-                if !taken(relay.send(block))? {
+                sent = taken(relay.send(block))?;
+                if !sent {
                     break;
                 }
             }
-            if !taken(relay.flush())? {
+            // a refusal is told once: by the send of a later block, or by the flush. It holds for each block of the track, so
+            // the next track takes their numbers
+            let flushed = taken(relay.flush())?;
+            if !(sent && flushed) {
                 seq = first;
             }
         }
@@ -290,4 +295,183 @@ fn read_blocks(file: &PieceFile, chunks: &[ChunkRef]) -> Result<Option<Vec<Vec<u
         blocks.push(buf);
     }
     Ok(Some(blocks))
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::EventsDef;
+    use shrink_wrap::prelude::RefVec;
+    use ww_tape::index::BlockCount;
+    use ww_tape::{ClockKey, ClockSpec, FileBlocks, ItemNum, Items, OwnerId, Recovery, TrackKind, TrackNum, TrackRepeat, TrackSpec};
+    use ww_tape_mux::{EventsOptions, MuxOptions};
+
+    use super::*;
+    use crate::files::FileSystem;
+    use crate::sources::{OPEN_FILES_MAX, OpenFiles};
+    use crate::{Marks, ProjectOptions};
+
+    const OWNER: OwnerId = OwnerId([7; 32]);
+    /// Items of each chunk, and bytes of each: a block takes the sender longer than the writing thread, which refuses it unread
+    const ITEMS: u64 = 3;
+    const ITEM_BYTES: usize = 20_000;
+    /// Chunks of each track before the loss
+    const CHUNKS: u64 = 20;
+
+    /// The numbers of the tracks "0", "1" and "2" on `mux`, each defined.
+    fn define(mux: &TapeMux<RunTapes>) -> [TrackNum; 3] {
+        let clock = mux.define_clock(ClockSpec::order(ClockKey(1), "order")).expect("a clock");
+        ["0", "1", "2"].map(|name| {
+            let track = TrackSpec {
+                key: crate::describe::store_key(name),
+                clock,
+                dimensions: RefVec::Slice { slice: &[] },
+                items: Items::RawBytes,
+                label: name,
+                repeat: TrackRepeat::Stream,
+                kind: TrackKind::Events(EventsDef::INSTANTS),
+                relations: RefVec::Slice { slice: &[] },
+                owner: [0; 32],
+                defined_twice: false,
+            };
+            mux.define_track(track).expect("a track")
+        })
+    }
+
+    /// Write chunk `n` of track `track`.
+    fn chunk(mux: &TapeMux<RunTapes>, track: TrackNum, n: u64) {
+        let options = EventsOptions {
+            first_item: ItemNum::new(n * ITEMS),
+            latency: None,
+            payload_codec: ww_tape::payloads::PayloadCodec::Raw,
+            summaries: false,
+            ..EventsOptions::default()
+        };
+        let mut h = mux.events(track, options).expect("a handle");
+        for item in n * ITEMS..(n + 1) * ITEMS {
+            let at = i64::try_from(item).expect("small");
+            h.push(at, at, 0, &item.to_le_bytes().repeat(ITEM_BYTES / 8)).expect("an item");
+        }
+        h.finish().expect("a chunk");
+        mux.flush().expect("written");
+    }
+
+    /// A good block of a file: where it lies, its kind, its count, and its track, first item and items when it holds events.
+    struct Good {
+        at: u64,
+        kind: BlockKind,
+        count: BlockCount,
+        chunk: Option<(u32, ChunkRef)>,
+    }
+
+    fn blocks(path: &std::path::Path) -> Vec<Good> {
+        let bytes = std::fs::read(path).expect("read");
+        let mut blocks = FileBlocks::with_recovery(&bytes[..], Recovery::Resync);
+        let mut out = Vec::new();
+        while let Some(b) = blocks.next_block() {
+            // the bytes lost
+            let Ok(b) = b else { continue };
+            let events = (b.kind == BlockKind::Events).then(|| b.chunk().expect("a chunk").head());
+            let (kind, count, len) = (b.kind, BlockCount::of(&b), b.bytes().len());
+            let at = blocks.offset();
+            let chunk = events.map(|h| {
+                let c = ChunkRef {
+                    piece: 0,
+                    offset: at,
+                    len: u32::try_from(len).expect("small"),
+                    first_item: h.first_item.get(),
+                    count: u64::from(h.count),
+                    first_tick: 0,
+                    last_tick: 0,
+                    latest_end: 0,
+                    range: None,
+                    relation_break: false,
+                    grid_start: false,
+                };
+                (h.track_number.get(), c)
+            });
+            out.push(Good { at, kind, count, chunk });
+        }
+        out
+    }
+
+    /// A track whose next item number is lost is refused, by the send of a later block or by the flush as the writing thread gets
+    /// on: the numbers of its blocks are the next track's, and no block is told lost between the copies.
+    #[test]
+    fn a_track_refused_leaves_no_gap_between_the_copies_around_it() {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = root.path().join("t.wwt");
+        let options = ProjectOptions::deterministic();
+        let tapes = || RunTapes::file(&path, Marks::default());
+        let chain = || options.chain(crate::project::PieceTapes::One);
+        let mux = TapeMux::create(tapes(), OWNER, 0, &[], chain(), MuxOptions::default()).expect("created");
+        let numbers = define(&mux);
+        for n in 0..CHUNKS {
+            for track in [numbers[1], numbers[2], numbers[0]] {
+                chunk(&mux, track, n);
+            }
+        }
+        mux.close().expect("closed");
+        let older = std::fs::metadata(&path).expect("a file").len();
+        let (mux, _) = TapeMux::resume(tapes(), OWNER, 0, chain(), MuxOptions::default()).expect("resumed");
+        assert_eq!(define(&mux), numbers);
+        chunk(&mux, numbers[1], CHUNKS);
+        chunk(&mux, numbers[2], CHUNKS);
+        mux.close().expect("closed");
+
+        // the last chunk of track "0" lost with the end behind it, and the newest end torn off
+        let good = blocks(&path);
+        let lost = good.iter().rfind(|b| b.at < older && b.chunk.is_some()).expect("a chunk").at;
+        let end = good.iter().rfind(|b| b.chunk.is_some()).and_then(|b| b.chunk).expect("a chunk").1;
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes.truncate(usize::try_from(end.offset).expect("fits") + end.len as usize);
+        let lost = usize::try_from(lost).expect("fits")..usize::try_from(older).expect("fits");
+        bytes.get_mut(lost).expect("within the file").fill(0);
+        std::fs::write(&path, &bytes).expect("write");
+
+        let (mux, resumed) = TapeMux::resume(tapes(), OWNER, 0, chain(), MuxOptions::default()).expect("resumed");
+        assert_eq!(define(&mux), numbers);
+        assert_eq!(resumed.items_unproven, [numbers[0]]);
+        let track = |number: TrackNum| {
+            let chunks: Vec<_> = blocks(&path)
+                .iter()
+                .filter_map(|b| b.chunk)
+                .filter(|(n, _)| *n == number.get())
+                .map(|(_, c)| c)
+                .collect();
+            Track { number: number.get(), chunks, bytes: 0, gain: 0 }
+        };
+        // refused often enough that some send tells it, whatever the threads do
+        let refused = (0..200).map(|_| track(numbers[0]));
+        let tracks: Vec<_> = std::iter::once(track(numbers[1])).chain(refused).chain([track(numbers[2])]).collect();
+        let found = Scattered { tracks, ..Scattered::default() };
+        let file = OpenFiles::marking(FileSystem::shared(), OPEN_FILES_MAX, Marks::default())
+            .get(&path)
+            .expect("opens");
+        let from = std::fs::metadata(&path).expect("a file").len();
+        assert_eq!(found.put(&file, &mux).expect("put"), 2 * (CHUNKS + 1), "the chunks of the two tracks proven");
+        mux.close().expect("closed");
+
+        let written = blocks(&path);
+        let copies: Vec<_> = written
+            .iter()
+            .filter(|b| b.at >= from)
+            .filter_map(|b| b.chunk)
+            .map(|(n, c)| (n, c.first_item, c.count))
+            .collect();
+        let want: Vec<_> = [numbers[1], numbers[2]]
+            .iter()
+            .flat_map(|t| (0..=CHUNKS).map(|n| (t.get(), n * ITEMS, ITEMS)))
+            .collect();
+        assert_eq!(copies, want);
+        let counted: Vec<_> = written.iter().filter(|b| b.at >= end.offset).collect();
+        for (before, next) in counted.iter().zip(counted.iter().skip(1)) {
+            let missing = before.count.missing_to(&next.count);
+            assert!(
+                missing.is_none_or(|n| n == 0),
+                "{missing:?} blocks told lost before the {:?} at {}",
+                next.kind,
+                next.at
+            );
+        }
+    }
 }
