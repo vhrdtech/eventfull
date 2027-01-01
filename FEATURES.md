@@ -4063,7 +4063,28 @@ checked against the code on 3 Dec 2026.
   - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
   - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
   - Where: `eventfull_orientation`; `eventfull_view/src/icons/orientation.rs`, `axes.rs`; `eventfull_timeline/src/lane/orientation.rs`, `widget/lane_menu/turns.rs`; gallery page A tumbling body; `eventfull_samples/src/attitude.rs`.
-  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: a 3D model drawn on the GPU; only the first of several orientations of a track is drawn and changed.
+  - Tested: `eventfull_orientation/tests/it/`; view `tests/it/orientation_icons.rs`; timeline `tests/ui/orientation.rs`. Open: only the first of several orientations of a track is drawn and changed. The 3D model is TL-390.
+- ✅ **TL-390 orientation-models**
+  - An orientation's icon is a shaded 3D model, turned as the track says and looked at from where the axes are. A painter without a GPU still draws the three axes.
+  - The built-in model tells its sides by shape and by colour: a long nose, a fin on top, an orange left side, a violet right one.
+  - An app hands in its own with `GpuLanes::set_model(name, model)`, from triangles and edges in memory (`Model`, `Scene`, `Mesh`). The name is the track's label, with the orientation's own name after a dot where it has one. A name without a model shows the built-in one. A model with nothing to draw or a broken mesh is refused, and the name keeps what it showed.
+  - Over an orientation's icons the hover card shows the thing 160 points large as it stands at the pointer, in the same frame. A series lane drawn as data shows it below its values. A series turns the shorter way between samples where the lane's readout interpolates; an item's turn holds until the next.
+  - Numbers that say no turn draw as in the lane, with the reason in words below.
+  - A track on another clock is read at its own tick there: through its map to the view's clock, or on the axis of its lane group. The card's time is on the view's clock, or on the group's own. In a hole of the map there is no model.
+  - While a hand drags the playhead, the same card stands beside it at the first orientation lane in sight; not while it plays. The pointer's card goes first.
+  - All new pictures of a frame go in one pass per page and model. A picture is kept by its model, turn and size, so a frame at rest draws and uploads nothing, and turns alone upload no triangles (`GpuLanes::model_stats`). The kept pictures take at most `MODEL_BYTES_MAX`, 64 MB; past it the rest of a frame shows the axes.
+  - After a lost graphics device the app makes new `GpuLanes` and hands in the same `Model` again.
+  - Where: `eventfull_gpu/src/models.rs`; `eventfull_timeline/src/models.rs` (`ModelProvider`), `widget/turns.rs`, `widget/list/turns.rs`, `card/lane.rs`; `eventfull_view/src/icons/lane.rs` (`IconLane::only`); gallery page A tumbling body.
+  - Tested: `eventfull_gpu/tests/it/models.rs`; timeline `tests/ui/orientation_card.rs`.
+- 🐛 **TL-391 mapped-icons-missing**
+  - A lane in the view's group whose track is on another clock with a map to the view's draws no icons (TL-162, TL-203), and its icon row (TL-186) is empty. `lay_out_icons` passes no route, and `IconLane::place` finds no tick of that clock on the axis. The lane's head says so. The card over an orientation works there (TL-390).
+  - Where: `eventfull_timeline/src/lane/layout.rs` (`lay_out_icons`), `eventfull_view/src/icons/lane.rs`; ignored test `through_a_clock_map_a_lane_draws_its_icons` in timeline `tests/ui/orientation_card.rs`.
+- 🐛 **TL-392 own-clock-card-time**
+  - The card over an item in a lane group on a clock of its own (TL-23) writes the item's ticks with the rate of the view's clock: 7 s of a 1 MHz clock read as 7 ms. The card of an orientation there is right (TL-390).
+  - Where: `eventfull_timeline/src/widget/mod.rs` (`hover_card`, `ItemsCard::clock`).
+- 🐛 **TL-393 refine-budget-test-flake**
+  - `the_budget_of_a_view_bounds_what_is_made_exact` (TL-378) fails at times on a busy PC: 565,248 bytes are fetched where the view's budget is 400,000. Eight copies at once fail about 1 run in 40. The cause is not known: either the budget is passed, or the test counts bytes of the first picture that were not in the cache.
+  - Where: `eventfull_timeline/tests/ui/remote.rs`, `src/lane/refine.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

@@ -13,7 +13,7 @@ use eventfull_samples::attitude;
 use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
 use eventfull_time::{AxisAnchor, Clock, FloatSecs, Tick};
-use eventfull_timeline::surface::Layer;
+use eventfull_timeline::surface::{Body, Layer};
 use eventfull_view::colour::{LaneColour, LaneHue};
 use eventfull_view::decode::Decoders;
 use eventfull_view::events::EventLayers;
@@ -70,8 +70,9 @@ inventory::submit! {
                     The cursor sits at 6.2 s.",
             try_it: "Compare the lanes at one time: all stand alike. Drag a lane to pan and zoom with Ctrl+wheel: each \
                      icon keeps its tick.",
-            solution: "The track's convention says what its numbers mean, and every form becomes one turn. A painter \
-                       without a 3D model draws three axes: the nose is an arrow with a tail, the left side ends in a \
+            solution: "The track's convention says what its numbers mean, and every form becomes one turn of a \
+                       shaded model: a long nose, a fin on top, an orange left side and a violet right one. Without a \
+                       GPU three axes stand for it: the nose is an arrow with a tail, the left side ends in a \
                        ring, the top in a crossbar. Numbers of a wrong length are drawn with a mark beside them.",
         },
         make: || Box::new(IconsPage::new(&TURNS)),
@@ -410,7 +411,7 @@ impl IconsPage {
                         colour: Some(LaneHue { colour: LaneColour::palette(panel.data.hue()), axes: true }),
                         ..Layer::default()
                     };
-                    eventfull_timeline::icons::paint(painter, (band.body, vo), &g.theme, l, layer);
+                    g.paint_layer(painter, (band.body, vo), Body::Icons(l), (layer, None));
                 }
                 panel.lane = Some(laid);
             }

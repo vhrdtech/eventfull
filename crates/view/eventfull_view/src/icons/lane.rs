@@ -122,6 +122,9 @@ pub struct IconLane {
     /// What the renderer tells of the value at the cursor, else of the first icon it tells something of
     /// ([IconRenderer::note]); filled by [Self::take_note].
     pub note: Option<String>,
+    /// Lays out one icon alone, at this tick, as the icon at the cursor: how a card reads what the lane holds there (TL-390).
+    /// An events lane's is the last item that starts at or before it. Kept from layout to layout.
+    pub only: Option<Tick>,
     values: Vec<f64>,
     payloads: Vec<u8>,
     texts: Texts,
@@ -267,6 +270,21 @@ impl IconLane {
     /// Places the icons over `input`'s window, their values not read: answers whether any is placed.
     fn place(&mut self, input: &IconLaneInput<'_>) -> bool {
         self.reset(input);
+        if let Some(tick) = self.only {
+            self.step = 1;
+            self.icons.push(Icon {
+                tick,
+                along: 0.0,
+                at_cursor: true,
+                folded: 0,
+                ordinals: 0..0,
+                room_px: 0.0,
+                n: 0,
+                read: None,
+            });
+            self.input_reads.resize(self.track.inputs.len(), None);
+            return true;
+        }
         let (axis, clock) = (input.axis, input.clock);
         let Some(step) = step_ticks(axis, clock, self.side_px + ICON_GAP_PX) else {
             return false;
@@ -309,8 +327,8 @@ impl IconLane {
     /// The tick icon `i` reads at: its own, or the cursor's for the icon at the cursor; an event's icon its own.
     fn read_at(&self, i: usize, cursor: Option<Tick>) -> Option<Tick> {
         let icon = self.icons.get(i)?;
-        let events = self.track.source == IconSource::Events;
-        Some(cursor.filter(|_| icon.at_cursor && !events).unwrap_or(icon.tick))
+        let own = self.track.source == IconSource::Events || self.only.is_some();
+        Some(cursor.filter(|_| icon.at_cursor && !own).unwrap_or(icon.tick))
     }
 
     /// Lays the lane out over `input`'s window from series `track`, its samples read from `chains`: each icon holds
@@ -562,6 +580,9 @@ impl IconLane {
         self.reset(input);
         self.track.source = IconSource::Events;
         self.step = 0;
+        if let Some(tick) = self.only {
+            return self.only_event(layers, (tick, input.end), states);
+        }
         let (axis, clock) = (input.axis, input.clock);
         let (half, pitch) = (self.side_px / 2.0, self.side_px + ICON_GAP_PX);
         let anchor = axis.anchor();
@@ -617,6 +638,39 @@ impl IconLane {
             icon.at_cursor = true;
         }
         self.input_reads.resize(self.icons.len() * self.track.inputs.len(), None);
+        Ok(())
+    }
+
+    /// The icon of [Self::only] at `tick`: the last item over `layers` that starts at or before it, within the stretch its run
+    /// owns and up to `end`. An instant holds until the next item, as a person reads the lane.
+    fn only_event(
+        &mut self,
+        layers: EventLayers<'_, '_>,
+        (tick, end): (Tick, Option<Tick>),
+        states: IconStates<'_>,
+    ) -> Result<(), StoreError> {
+        let Some(first) = layers.first_ordinal() else { return Ok(()) };
+        let after = layers.lower_bound(tick.0.saturating_add(1))?;
+        let Some(o) = after.checked_sub(1).filter(|o| *o >= first) else {
+            return Ok(());
+        };
+        let past = layers.held_to(o).is_some_and(|h| tick.0 >= h) || end.is_some_and(|end| tick > end);
+        let Some(times) = layers.times(o)?.filter(|_| !past) else {
+            return Ok(());
+        };
+        let start = Tick(times.start);
+        let read = self.read_item(layers, (o, times.flags), (start, start), states)?;
+        self.icons.push(Icon {
+            tick: start,
+            along: 0.0,
+            at_cursor: true,
+            folded: 0,
+            ordinals: o..after,
+            room_px: 0.0,
+            n: 0,
+            read: Some(read),
+        });
+        self.input_reads.resize(self.track.inputs.len(), None);
         Ok(())
     }
 

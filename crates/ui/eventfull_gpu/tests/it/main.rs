@@ -15,6 +15,7 @@ mod filter;
 mod holes;
 mod hover;
 mod live;
+mod models;
 mod overlay;
 mod packets;
 mod pictures;
