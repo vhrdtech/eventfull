@@ -61,6 +61,7 @@ mod defaults;
 mod lane;
 mod orientation;
 mod paint;
+mod through;
 
 use std::collections::BTreeMap;
 use std::fmt;

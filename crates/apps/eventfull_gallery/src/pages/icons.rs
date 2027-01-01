@@ -393,6 +393,7 @@ impl IconsPage {
                 let input = IconLaneInput {
                     axis: &band.axis,
                     clock: &band.clock,
+                    map: None,
                     across_px,
                     cursor: panel.view.cursor(),
                     end: (panel.data == Data::Mode).then_some(MODES_END),
