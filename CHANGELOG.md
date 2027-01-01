@@ -196,7 +196,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- A new stream file is synced before its run names it: a power failure then no longer stops a reopen (CORE-277).
+- A new stream file is synced before its run names it: a power failure no longer stops a reopen (CORE-277).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).
 - A late item at the left edge of a view keeps its own number (CORE-278).
 - An eframe app built with `eventfull_headless`'s harnesses gets the render state again (TL-75).
