@@ -493,6 +493,7 @@ crate::common::on_both_layouts! {
 /// to write, each run is written on or refused, and nothing gets the number or the place of another.
 fn a_project_whose_older_end_is_lost_opens_to_write() {
     lose_older_ends(ProjectLayout::File, false);
+    lose_older_ends_under(ProjectLayout::File, false, LastTail::Torn);
     lose_older_ends(ProjectLayout::Pieces, false);
 }
 }
@@ -502,17 +503,32 @@ crate::common::on_both_layouts! {
 /// first could not prove of a track's end stays unproven.
 fn a_second_open_after_a_lost_older_end_gives_no_number_twice() {
     lose_older_ends(ProjectLayout::File, true);
+    lose_older_ends_under(ProjectLayout::File, true, LastTail::Torn);
     lose_older_ends(ProjectLayout::Pieces, true);
 }
 }
 
 /// Lose the older end of projects laid out as `layout`, write on once it was opened and closed `again`, and read it all.
 fn lose_older_ends(layout: ProjectLayout, again: bool) {
+    lose_older_ends_under(layout, again, LastTail::Whole);
+}
+
+/// How a kill left the last tail of a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastTail {
+    Whole,
+    /// By a kill in the last close: no index leads past a lost older end
+    Torn,
+}
+
+/// As [lose_older_ends], the last tail left as `last` says.
+fn lose_older_ends_under(layout: ProjectLayout, again: bool, last: LastTail) {
     let (mut opened, mut taken, mut refused) = (0, 0, 0);
     for twice in (0..PADS).map(|n| Twice::laid_out(layout, n * PAD_STEP)) {
         let kinds = blocks(&twice.bytes);
-        for (sector, hurt) in sectors(&twice.bytes).filter(|(s, _)| is_older_end(&kinds, s)) {
-            let what = format!("{layout:?} {} {sector:?}", twice.bytes.len());
+        for (sector, mut hurt) in sectors(&twice.bytes).filter(|(s, _)| is_older_end(&kinds, s)) {
+            hurt.truncate(hurt.len() - usize::from(last == LastTail::Torn));
+            let what = format!("{layout:?} {} {sector:?}, last tail {last:?}", twice.bytes.len());
             let (_root, path) = twice.with(&twice.file, &hurt);
             let open = || Store::open(&path, laid_out(layout)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
             let mut store = open();
@@ -547,7 +563,9 @@ fn lose_older_ends(layout: ProjectLayout, again: bool) {
         }
     }
     assert!(opened >= PADS, "{opened} opened");
-    assert!(taken > refused, "{taken} written on, {refused} refused");
+    // the rows of every track's next item went with the last close: fewer are proven
+    let enough = if last == LastTail::Torn { taken > 0 } else { taken > refused };
+    assert!(enough, "{taken} written on, {refused} refused");
 }
 
 /// Where the last end of the file of blocks `kinds` starts: its last index, close and tail.
@@ -592,7 +610,7 @@ fn entries_lost_with_an_older_end_keep_their_places() {
                 Err(e) => {
                     assert!(e.is_damaged_end(), "{what}: {e:?}");
                     let kept = std::fs::read(&path).expect("read");
-                    assert!(hurt.starts_with(&kept), "{what}: a refused open writes nothing");
+                    assert!(hurt == kept, "{what}: a refused open writes nothing");
                     let read = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh);
                     read.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     continue;
@@ -602,12 +620,18 @@ fn entries_lost_with_an_older_end_keep_their_places() {
             begin(&store, 90, 0);
             store.close().expect("close");
             let written = std::fs::read(&path).expect("read");
-            assert!(takes_no_place_twice(&twice.bytes, &written, &what) > 0, "{what}: entries were written on");
+            // what a killed writer had not written yet was not lost
+            assert!(
+                takes_no_place_twice(&twice.bytes[..bytes.len()], &written, &what) > 0,
+                "{what}: entries were written on"
+            );
             Store::open(&path, StoreOptions::deterministic()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         }
     }
     assert_eq!(opened.get("whole"), Some(&24), "{opened:?}");
-    assert!(opened.len() < behind.len(), "none refused: {opened:?}");
+    // nothing states a place behind what was lost but where the newer writer got to an entry
+    assert!(opened.values().any(|n| *n < 24), "none refused: {opened:?}");
+    assert!(opened.iter().filter(|(state, _)| state.starts_with("killed")).any(|(_, n)| *n == 24), "{opened:?}");
 }
 }
 

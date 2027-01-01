@@ -86,6 +86,7 @@ mod sink;
 pub mod sources;
 mod spill;
 mod spill_file;
+mod staged;
 pub mod store;
 pub mod straighten;
 mod stream_place;

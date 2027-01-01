@@ -21,8 +21,9 @@ const ENTRY_BYTES_MIN: u64 = 16;
 /// lost behind the last place told may have held.
 ///
 /// Refused ([Refused::Hole]) where these bytes held an older end of the piece, which `resumed` went on past: the slots of
-/// the model would be written as the whole state, without what the lost entries did.
-pub(super) fn pass_over<S: ByteSource>(read: &mut ModelRead, resumed: &Resumed, newest: S) -> Result<(), StoreError>
+/// the model would be written as the whole state, without what the lost entries did. Of the piece only the first `kept` bytes
+/// tell places: an end that the open itself placed behind them repeats older slots.
+pub(super) fn pass_over<S: ByteSource>(read: &mut ModelRead, (resumed, kept): (&Resumed, u64), newest: S) -> Result<(), StoreError>
 where
     S::Error: std::error::Error + Send + Sync + 'static,
 {
@@ -31,7 +32,8 @@ where
         return Ok(());
     };
     // what a damaged index lost is told once it was looked up
-    let entries = t.entries(piece).map_err(read_err)?;
+    let mut entries = t.entries(piece).map_err(read_err)?;
+    entries.retain(|e| e.offset < kept);
     let mut lost = t.lost_stretches(piece).map_err(read_err)?;
     lost.retain(|l| l.blocks != Some(0));
     if lost.is_empty() && read.lost.damage.is_empty() {
@@ -53,6 +55,27 @@ where
     }
     read.model.pass_to(to);
     Ok(())
+}
+
+/// Whether a reader of the piece that `resumed` goes on in, the last of `newest`, stops before the end of what the writer kept
+/// of it: behind an older end that was lost, with no index after it that leads there.
+pub(super) fn ends_before<S: ByteSource>(resumed: &Resumed, newest: S) -> Result<bool, StoreError>
+where
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    let t = TapeReader::open(newest).map_err(read_err)?;
+    Ok(t.pieces().last().is_some_and(|p| p.end.saturating_sub(p.start) < resumed.kept_bytes))
+}
+
+/// Have `resumed` tell of what `before` lost too: a resume right after an end reads nothing before that, and names no loss.
+pub(super) fn take_losses(resumed: &mut Resumed, before: Resumed) {
+    resumed.lost_ends.splice(0..0, before.lost_ends);
+    resumed.lost_close = resumed.lost_close.take().or(before.lost_close);
+    for track in before.items_unproven {
+        if !resumed.items_unproven.contains(&track) {
+            resumed.items_unproven.push(track);
+        }
+    }
 }
 
 /// The last block of a piece that states a place, by an entry of the project track or by the head slot.

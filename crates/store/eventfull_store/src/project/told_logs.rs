@@ -127,7 +127,7 @@ struct Before {
 impl Before {
     fn of(index: &ProjectIndex, tail: Tail) -> Self {
         match tail {
-            Tail::From { piece, place } => Self { place, off: index.told_first_in(piece) },
+            Tail::From { piece, place, .. } => Self { place, off: index.told_first_in(piece) },
             Tail::Whole | Tail::Never => Self::default(),
         }
     }

@@ -290,6 +290,7 @@ impl ProjectIndex {
             from: WalkStart::Read(start_of(&t).map_err(read_err)?.map(Box::new)),
             pages: Arc::default(),
             is_tail: false,
+            is_word_taken: held.is_some(),
             start: None,
             untold,
             whole: std::sync::OnceLock::new(),
@@ -299,6 +300,12 @@ impl ProjectIndex {
     /// Whether the record blocks of the pieces before the newest are left out ([self]).
     pub(crate) fn is_tail(&self) -> bool {
         self.is_tail
+    }
+
+    /// Whether the newest piece says that it holds every definition of the pieces before, whose own were left unread; false for
+    /// another index than [a tail](Self::is_tail).
+    pub(crate) fn is_word_taken(&self) -> bool {
+        self.is_tail && self.is_word_taken
     }
 
     /// Whether it lists every block of the live log that a reader of `owner`'s tracks needs: where not, the reader takes

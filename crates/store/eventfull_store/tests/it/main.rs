@@ -100,6 +100,7 @@ mod recover;
 mod references;
 mod refresh;
 mod refuse;
+mod refused_open;
 mod relations;
 mod reopen;
 mod repeating;
