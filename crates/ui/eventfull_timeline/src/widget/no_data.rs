@@ -2,7 +2,7 @@
 //! a hole, a band not recorded or not computed, a gap between a series' samples, or a stretch of an event lane where nothing happened.
 
 use eventfull_core::RunId;
-use eventfull_store::{Hole, HoleWhy, LaneTrack};
+use eventfull_store::{Hole, HoleWhy, KeepHoleWhy, LaneTrack};
 use eventfull_time::{Clock, Rounding, Tick};
 use eventfull_view::absence::Absence;
 use eventfull_view::arrange::{Arrangement, Hit};
@@ -113,7 +113,14 @@ impl Timeline {
         let clock = self.shown.tracks.clock_of(facts, &described)?;
         let states = self.shown.words.get(&track).is_some_and(|w| w.states);
         let stretch = (Some(mark.span.start()), Some(mark.span.end()));
-        Some(self.hit(track, NoDataCard::hole(mark, states), &clock, stretch))
+        let card = NoDataCard::hole(mark, states);
+        let card = match mark.hole.why {
+            HoleWhy::Dropped(h) if matches!(h.why, KeepHoleWhy::Unjudged(_)) => {
+                card.with_judges(mark, &self.store.hole_judges((mark.hole.run, facts.id), h.items.0))
+            }
+            _ => card,
+        };
+        Some(self.hit(track, card, &clock, stretch))
     }
 
     /// The card of the gap `cut` of the series `track`, worded as a hole its writer told.

@@ -7,15 +7,15 @@
 
 use core::time::Duration;
 
-use eventfull_store::{HoleWhy, KeepHoleWhy};
+use eventfull_store::{HoleWhy, KeepHole, KeepHoleWhy};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 
 use crate::amount::Size;
 use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX};
-use crate::holes::{HoleKind, HoleMark, why_text};
+use crate::holes::{HoleKind, HoleMark, unjudged_text, why_text};
 use crate::status::{LaneState, LaneStatus, Progress, StaleCause, StateKind, stale_text};
 use crate::tape::Tape;
-use crate::time_text::{clock_time, duration, duration_of, duration_on};
+use crate::time_text::{clock_time, duration, duration_on};
 
 /// How long a read takes before a card says so: a fast disk never shows it.
 pub const READING_SHOWN_AFTER: Duration = Duration::from_millis(300);
@@ -390,7 +390,13 @@ impl NoDataCard<'static> {
         let kind = mark.kind();
         let lead = match kind {
             HoleKind::Missing | HoleKind::Backfill => Lead::Missing,
-            HoleKind::Damaged | HoleKind::Pruned | HoleKind::Evicted => Lead::Lost,
+            HoleKind::Damaged
+            | HoleKind::Pruned
+            | HoleKind::Evicted
+            | HoleKind::PastWindow
+            | HoleKind::Unjudged
+            | HoleKind::KeptFull
+            | HoleKind::LetGo => Lead::Lost,
             HoleKind::Gap => Lead::NoData,
         };
         let title = if unknown { "Value unknown" } else { kind.title() };
@@ -409,18 +415,8 @@ impl NoDataCard<'static> {
         };
         match why {
             HoleWhy::Evicted(e) => rows.push(size("limit", e.bytes_max.get())),
-            HoleWhy::Dropped(h) => match h.why {
-                KeepHoleWhy::PastWindow(w) => {
-                    rows.extend(w.age.map(|age| {
-                        let age = duration_of(i128::from(age.get()), 1_000_000_000).brief();
-                        NoDataRow::text("keeps", age.to_string())
-                    }));
-                    rows.extend(w.bytes.map(|b| size("limit", b.get())));
-                }
-                KeepHoleWhy::Unjudged(b) => rows.push(size("waits for", b.get())),
-                KeepHoleWhy::KeptFull(b) | KeepHoleWhy::LetGo(b) => rows.push(size("kept at most", b.get())),
-                _ => {}
-            },
+            // the sentence has the rule's limit; what several holes held together is not known here
+            HoleWhy::Dropped(h) if mark.joined == 0 => rows.push(size("held", h.bytes.get())),
             _ => {}
         }
         if mark.joined > 0 {
@@ -428,6 +424,15 @@ impl NoDataCard<'static> {
         }
         debug_assert!(rows.len() <= CARD_FIELDS_MAX, "a hole has three rows at most");
         Self { time: Some(mark.span), rows, ..Self::new(lead, title, text) }
+    }
+
+    /// The card of a hole `mark` whose data went unseen, naming the `judges` that were behind; any other as it is.
+    #[must_use]
+    pub fn with_judges(self, mark: &HoleMark, judges: &[String]) -> Self {
+        match mark.hole.why {
+            HoleWhy::Dropped(KeepHole { why: KeepHoleWhy::Unjudged(max), .. }) => Self { text: unjudged_text(max, judges), ..self },
+            _ => self,
+        }
     }
 }
 

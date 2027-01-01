@@ -301,8 +301,8 @@ fn rows(holes: &[Hole], clock: &Clock, span: Option<TickSpan>) -> Vec<HoleRow> {
 
 #[cfg(test)]
 mod tests {
-    use eventfull_core::Eviction;
-    use eventfull_store::{Damage, Missing};
+    use eventfull_core::{Eviction, FactRef, KeepWindow};
+    use eventfull_store::{Damage, KeepHole, KeepHoleWhy, Missing};
 
     use super::*;
 
@@ -326,6 +326,18 @@ mod tests {
             first: Tick(0),
             last: Tick(10),
         };
+        let limit = exact_units::Bytes::new(1_000);
+        let dropped = |why| {
+            HoleWhy::Dropped(KeepHole {
+                span,
+                items: (0, 1),
+                bytes: limit,
+                rule: FactRef { run: hole(0, 1, HoleWhy::Gap).run, ordinal: 1 },
+                why,
+                from: Tick(0),
+                to: Tick(0),
+            })
+        };
         let whys = [
             HoleWhy::Missing(Missing::Gone),
             HoleWhy::Backfill(Missing::Unreadable),
@@ -333,6 +345,10 @@ mod tests {
             HoleWhy::Pruned,
             HoleWhy::Gap,
             HoleWhy::Evicted(gone),
+            dropped(KeepHoleWhy::PastWindow(KeepWindow { age: None, bytes: Some(limit) })),
+            dropped(KeepHoleWhy::Unjudged(limit)),
+            dropped(KeepHoleWhy::KeptFull(limit)),
+            dropped(KeepHoleWhy::LetGo(limit)),
         ];
         let holes: Vec<Hole> = (0_i64..).zip(whys).map(|(k, why)| hole(k * 10, k * 10 + 5, why)).collect();
         let counts = counts(&holes, &clock(), Some(span));

@@ -5,10 +5,10 @@
 use core::time::Duration;
 
 use egui::{Frame, RichText, ScrollArea, Ui};
-use eventfull_core::{Eviction, FrameType, RunId};
+use eventfull_core::{Eviction, FactRef, FrameType, KeepWindow, RunId};
 use eventfull_datagen::can::{Fault, Frame as CanFrame};
 use eventfull_samples::media::{VIDEO_FRAME, VideoPacket, video_packets};
-use eventfull_store::{Hole, HoleWhy, ItemTimes, Missing};
+use eventfull_store::{Hole, HoleWhy, ItemTimes, KeepHole, KeepHoleWhy, Missing};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::card::{self, ItemsCard, QUICK_WIDTH_PX_MAX};
 use eventfull_timeline::theme::{Mode, Theme};
@@ -22,6 +22,7 @@ use eventfull_view::events::Checked;
 use eventfull_view::holes::HoleMark;
 use eventfull_view::no_data::{Expected, MissingSource, Near, NoData, NoDataCard, NoDataKey, Unrecorded};
 use eventfull_view::status::{Progress, StaleCause, StaleWhy};
+use exact_units::{Bytes, Nanos};
 
 use crate::{Globals, Page, PageEntry, Story};
 
@@ -327,8 +328,25 @@ fn no_data_examples(clock: &Clock) -> Vec<Example> {
         first: Tick(0),
         last: Tick(0),
     });
+    let limit = Bytes::new(200_000_000);
+    let minute = KeepWindow { age: Some(Nanos::new(60_000_000_000)), bytes: None };
+    let of_rule = |why| {
+        HoleWhy::Dropped(KeepHole {
+            span: until,
+            items: (0, 48_000),
+            bytes: Bytes::new(3_100_000),
+            rule: FactRef { run: RunId { record: [1; 16], nonce: 0 }, ordinal: 1 },
+            why,
+            from: Tick(0),
+            to: Tick(0),
+        })
+    };
     let holes = [
         ("Dropped", evicted, until, 0),
+        ("Past the window of a keep rule", of_rule(KeepHoleWhy::PastWindow(minute)), until, 0),
+        ("Gone before a judge saw it", of_rule(KeepHoleWhy::Unjudged(limit)), until, 0),
+        ("No room for kept data", of_rule(KeepHoleWhy::KeptFull(limit)), until, 0),
+        ("Kept, then let go", of_rule(KeepHoleWhy::LetGo(limit)), until, 0),
         ("Pruned", HoleWhy::Pruned, gap, 2),
         ("A run missing", HoleWhy::Missing(Missing::Gone), gap, 0),
     ];

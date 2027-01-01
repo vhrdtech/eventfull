@@ -1,18 +1,22 @@
 //! A lane's holes (TL-230): each kind marked where its ticks fall on the axis, neighbours of one kind joined below a
 //! point, kinds never joined, an open end reaching past the axis.
 
-use eventfull_core::{Eviction, RunId};
-use eventfull_store::{Damage, Hole, HoleWhy, Missing};
+use eventfull_core::{Eviction, FactRef, KeepWindow, RunId};
+use eventfull_store::{Damage, Hole, HoleWhy, KeepHole, KeepHoleWhy, Missing};
 use eventfull_time::{Clock, Tick, TickSpan};
 use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
 use eventfull_view::holes::{HoleKind, HoleMark};
+use eventfull_view::no_data::NoDataCard;
 use eventfull_view::{Orientation, TimeAxis};
+use exact_units::{Bytes, Nanos};
 
 use crate::events::axis;
 
 const LEN_PX: f64 = 1000.0;
 /// Ticks of the samples' nanosecond clock per second.
 const S: i64 = 1_000_000_000;
+const MB_64: Bytes<u64> = Bytes::new(64_000_000);
+const MB_200: Bytes<u64> = Bytes::new(200_000_000);
 
 fn run(n: u64) -> RunId {
     RunId { record: [1; 16], nonce: n }
@@ -33,6 +37,26 @@ fn eviction(from: i64, to: i64) -> Eviction {
     }
 }
 
+/// A hole over the ticks `from..to` that a keep rule left for `why`.
+fn dropped(from: i64, to: i64, why: KeepHoleWhy) -> Hole {
+    let span = TickSpan::new(Tick(from), Tick(to)).expect("ordered");
+    let hole_of_rule = KeepHole {
+        span,
+        items: (0, 10),
+        bytes: Bytes::new(1_000),
+        rule: FactRef { run: run(1), ordinal: 3 },
+        why,
+        from: Tick(0),
+        to: Tick(0),
+    };
+    hole(from, to, HoleWhy::Dropped(hole_of_rule))
+}
+
+/// One minute of a track.
+fn minute() -> KeepWindow {
+    KeepWindow { age: Some(Nanos::new(60 * S.unsigned_abs())), bytes: None }
+}
+
 /// One hole of each kind, in order of start.
 fn every_kind() -> Vec<Hole> {
     vec![
@@ -42,31 +66,89 @@ fn every_kind() -> Vec<Hole> {
         hole(7 * S, 8 * S, HoleWhy::Pruned),
         hole(9 * S, 10 * S, HoleWhy::Gap),
         hole(11 * S, 12 * S, HoleWhy::Evicted(eviction(11 * S, 12 * S))),
+        dropped(13 * S, 14 * S, KeepHoleWhy::PastWindow(minute())),
+        dropped(15 * S, 16 * S, KeepHoleWhy::Unjudged(MB_64)),
+        dropped(17 * S, 18 * S, KeepHoleWhy::KeptFull(MB_200)),
+        dropped(19 * S, 20 * S, KeepHoleWhy::LetGo(MB_200)),
     ]
 }
 
-/// What a keep rule let go of is drawn as dropped data, and its card names the rule's window.
+/// The card of a hole that a keep rule left for `why`, `joined` more joined to it.
+fn card_of(why: KeepHoleWhy, joined: u32) -> (HoleMark, NoDataCard<'static>) {
+    let hole = dropped(S, 2 * S, why);
+    let mark = HoleMark { along: (0.0, 1.0), span: hole.span, hole, joined };
+    (mark, NoDataCard::hole(&mark, false))
+}
+
+/// Each reason a keep rule had is a kind of its own, and its card says the reason with the rule's limit (TL-395).
 #[test]
-fn a_hole_of_a_keep_rule_says_its_window() {
-    let window = eventfull_core::KeepWindow {
-        age: Some(exact_units::Nanos::new(600 * S.unsigned_abs())),
-        bytes: Some(exact_units::Bytes::new(300_000_000)),
+fn a_hole_of_a_keep_rule_says_why_it_went() {
+    let both = KeepWindow {
+        age: Some(Nanos::new(600 * S.unsigned_abs())),
+        bytes: Some(Bytes::new(300_000_000)),
     };
-    let span = TickSpan::new(Tick(S), Tick(2 * S)).expect("ordered");
-    let why = HoleWhy::Dropped(eventfull_store::KeepHole {
-        span,
-        items: (0, 10),
-        bytes: exact_units::Bytes::new(1_000),
-        rule: eventfull_core::FactRef { run: hole(0, 1, HoleWhy::Gap).run, ordinal: 3 },
-        why: eventfull_store::KeepHoleWhy::PastWindow(window),
-        from: Tick(0),
-        to: Tick(0),
-    });
-    assert_eq!(HoleKind::of(&why), HoleKind::Evicted);
-    let mark = HoleMark { along: (0.0, 1.0), span, hole: hole(S, 2 * S, why), joined: 0 };
-    let card = eventfull_view::no_data::NoDataCard::hole(&mark, false);
-    let rows: Vec<String> = card.rows.iter().map(|r| format!("{} {} {}", r.name, r.value, r.unit)).collect();
-    assert_eq!(rows, ["keeps 10 min ", "limit 300 MB"], "{card:?}");
+    let reasons = [
+        (
+            KeepHoleWhy::PastWindow(minute()),
+            HoleKind::PastWindow,
+            "Past the window",
+            "Older than 1 min, not kept. No kept stretch held it.",
+        ),
+        (
+            KeepHoleWhy::PastWindow(both),
+            HoleKind::PastWindow,
+            "Past the window",
+            "Not among the newest 10 min or 300 MB, not kept. No kept stretch held it.",
+        ),
+        (
+            KeepHoleWhy::Unjudged(MB_64),
+            HoleKind::Unjudged,
+            "Not judged",
+            "Dropped before every judge had looked at it: more than 64 MB waited.",
+        ),
+        (
+            KeepHoleWhy::KeptFull(MB_200),
+            HoleKind::KeptFull,
+            "No room to keep",
+            "Not kept: 200 MB of kept data is the limit.",
+        ),
+        (
+            KeepHoleWhy::LetGo(MB_200),
+            HoleKind::LetGo,
+            "Kept, then let go",
+            "It was kept, and went for a newer stretch: 200 MB of kept data is the limit.",
+        ),
+    ];
+    for (why, kind, title, text) in reasons {
+        let (mark, card) = card_of(why, 0);
+        assert_eq!((mark.kind(), card.title, card.text.as_str()), (kind, title, text));
+        let rows: Vec<String> = card.rows.iter().map(|r| format!("{} {} {}", r.name, r.value, r.unit)).collect();
+        assert_eq!(rows, ["held 1 kB"], "{card:?}");
+        let (_, joined) = card_of(why, 2);
+        assert!(
+            joined.rows.iter().all(|r| r.name != "held"),
+            "the size of one hole is not that of three: {joined:?}"
+        );
+    }
+    assert_eq!(HoleKind::of(&dropped(0, 1, KeepHoleWhy::Newer).why), HoleKind::Evicted, "a reason of a newer build");
+}
+
+/// A hole that no judge saw names those that were behind, their names cleaned; a card of another reason keeps its words.
+#[test]
+fn a_hole_no_judge_saw_names_who_was_behind() {
+    let said = |names: &[&str]| {
+        let (mark, card) = card_of(KeepHoleWhy::Unjudged(MB_64), 0);
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        card.with_judges(&mark, &names).text
+    };
+    assert_eq!(said(&["I2C decode"]), "Dropped before I2C decode had looked at it: more than 64 MB waited.");
+    assert_eq!(
+        said(&["a\nb", "c", "d"]),
+        "Dropped before a b, c and d had all looked at it: more than 64 MB waited."
+    );
+    let (mark, card) = card_of(KeepHoleWhy::KeptFull(MB_200), 0);
+    let before = card.text.clone();
+    assert_eq!(card.with_judges(&mark, &["x".to_owned()]).text, before);
 }
 
 /// The marks of `holes` on an event lane over `axis`.

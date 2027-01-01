@@ -2,7 +2,9 @@
 //!
 //! The kinds read apart at a glance: a hatch leaning back for what is missing, damaged or may be incomplete, leaning
 //! forward for what a memory bound dropped (as a run's dropped stretch is drawn), edges alone for a stretch with
-//! nothing recorded, and a plain stripe for pruned items. The surface provider draws the look; `paint_words` names it
+//! nothing recorded, and a plain stripe for pruned items. What a keep rule let go of (CORE-277) has edges: a hatch leaning
+//! forward for data past the window, the same in the warning ink for data no judge saw, a crossed one for data that was to
+//! be kept. The surface provider draws the look; `paint_words` names it
 //! with the word of [Absence].
 
 use egui::{Color32, Painter, Rect};
@@ -20,6 +22,8 @@ pub enum Lean {
     Rising,
     /// Down to the right: data that should be there and is not.
     Falling,
+    /// Both ways: data that was to be kept and is not.
+    Crossed,
 }
 
 /// How a hole of one kind is drawn across its lane.
@@ -48,6 +52,10 @@ pub fn look(colors: &Colors, kind: HoleKind) -> HoleLook {
         HoleKind::Pruned => (c.stripe, None, Some(c.ink4)),
         HoleKind::Gap => (Color32::TRANSPARENT, None, Some(c.ink4)),
         HoleKind::Evicted => (c.stripe, Some((Lean::Rising, c.ink4)), None),
+        HoleKind::PastWindow => (c.stripe, Some((Lean::Rising, c.ink4)), Some(c.ink4)),
+        HoleKind::Unjudged => (c.warn_bg, Some((Lean::Rising, c.warn)), Some(c.warn)),
+        HoleKind::KeptFull => (c.stripe, Some((Lean::Crossed, c.warn)), Some(c.warn)),
+        HoleKind::LetGo => (c.stripe, Some((Lean::Crossed, c.ink4)), Some(c.ink4)),
     };
     HoleLook { fill, hatch, edges, word: Absence::Hole(kind).word() }
 }

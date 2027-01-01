@@ -3,8 +3,8 @@
 //! nothing recorded only its edges.
 
 use egui::{Color32, Rect, Ui, pos2, vec2};
-use eventfull_core::{Eviction, RunId};
-use eventfull_store::{Damage, Hole, HoleWhy, Missing};
+use eventfull_core::{Eviction, FactRef, KeepWindow, RunId};
+use eventfull_store::{Damage, Hole, HoleWhy, KeepHole, KeepHoleWhy, Missing};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::holes::{Lean, look};
 use eventfull_timeline::theme::Theme;
@@ -14,9 +14,9 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 use crate::{gpu_harness, with_lanes};
 
-const LEN_PX: f32 = 600.0;
+const LEN_PX: f32 = 1000.0;
 const LANE_PX: f32 = 48.0;
-/// Ticks of the samples' nanosecond clock per second; the axis shows 12 s, 50 points each.
+/// Ticks of the samples' nanosecond clock per second; the axis shows 20 s, 50 points each.
 const S: i64 = 1_000_000_000;
 /// Rows from the lane's middle left out of the counts: the kind's word sits there.
 const WORD_ROWS: u32 = 14;
@@ -36,6 +36,18 @@ fn every_kind() -> Vec<Hole> {
         first: Tick(0),
         last: Tick(0),
     };
+    let limit = exact_units::Bytes::new(2_000_000);
+    let dropped = |why| {
+        HoleWhy::Dropped(KeepHole {
+            span,
+            items: (0, 1),
+            bytes: limit,
+            rule: FactRef { run: RunId { record: [1; 16], nonce: 1 }, ordinal: 1 },
+            why,
+            from: Tick(0),
+            to: Tick(0),
+        })
+    };
     vec![
         hole(1, HoleWhy::Missing(Missing::Gone)),
         hole(3, HoleWhy::Backfill(Missing::Unreadable)),
@@ -43,6 +55,10 @@ fn every_kind() -> Vec<Hole> {
         hole(7, HoleWhy::Pruned),
         hole(9, HoleWhy::Gap),
         hole(11, HoleWhy::Evicted(eviction)),
+        hole(13, dropped(KeepHoleWhy::PastWindow(KeepWindow { age: None, bytes: Some(limit) }))),
+        hole(15, dropped(KeepHoleWhy::Unjudged(limit))),
+        hole(17, dropped(KeepHoleWhy::KeptFull(limit))),
+        hole(19, dropped(KeepHoleWhy::LetGo(limit))),
     ]
 }
 
@@ -52,7 +68,7 @@ fn lane(ui: &Ui, theme: &Theme) {
         return;
     }
     let clock = eventfull_samples::ns_clock().expect("the clock");
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(12.0)).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(20.0)).expect("a window");
     let axis =
         TimeAxis::new(&clock, w, Viewport::new(f64::from(LEN_PX)).expect("a length"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let (flags, width, look) = (
@@ -162,6 +178,11 @@ fn assert_inside(img: &egui::ColorImage, theme: &Theme, kind: HoleKind, (a, b): 
             let (along, against) = match lean {
                 Lean::Falling => (c.falling, c.rising),
                 Lean::Rising => (c.rising, c.falling),
+                Lean::Crossed => {
+                    let (less, more) = (c.falling.min(c.rising), c.falling.max(c.rising));
+                    assert!(less * 2 > more, "{kind:?}: the hatch leans both ways: {c:?}");
+                    return;
+                }
             };
             assert!(along > 2 * against, "{kind:?}: the hatch leans {lean:?}: {c:?}");
         }
@@ -189,11 +210,11 @@ fn each_kind_of_hole_has_its_look() {
     let img = render(&theme);
     let bg = theme.colors.bg;
     for (k, kind) in HoleKind::ALL.into_iter().enumerate() {
-        let k = u32::try_from(k).expect("six kinds");
+        let k = u32::try_from(k).expect("ten kinds");
         let (a, b) = (50 + 100 * k, 100 + 100 * k);
         assert_inside(&img, &theme, kind, (a, b));
         assert_edges(&img, &theme, kind, (a, b));
-        if k < 5 {
+        if b < LEN_PX as u32 {
             let between = count(&img, b + 3..b + 47, bg, bg, bg);
             assert_eq!(between.bg, between.all, "{kind:?}: the time after it bare: {between:?}");
         }

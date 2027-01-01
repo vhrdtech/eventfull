@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::hole_judges` names the judges that were behind when an item went unseen (TL-395).
 - `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
 - `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
 - **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
@@ -130,6 +131,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `HoleKind` has `PastWindow`, `Unjudged`, `KeptFull` and `LetGo` in place of `Evicted` for keep rules (TL-395).
+- **Breaking:** `holes::Lean` has `Crossed`, a hatch that leans both ways; an own painter draws it (TL-395).
+- Each reason of a keep rule's hole has its own pattern and card, with the rule's limit and the judges behind (TL-395).
 - VCD export takes up to 1024 signals instead of 64 (CORE-232).
 - Breaking: `ViewInfo` gains `path` and `own_group`, `ViewCx` gains `clock`, `own`, `cursor` and `signals`; literals set them (TL-394).
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
