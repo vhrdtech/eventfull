@@ -142,6 +142,15 @@ fn sync_parent(path: &Path) -> Result<(), StoreError> {
     }
 }
 
+/// Remove the file at `path` in folder `dir`, for good. False when it is not there.
+pub(crate) fn remove_from(dir: &Path, path: &Path) -> Result<bool, StoreError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => sync_folder(dir).map(|()| true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io("removing a piece's file", path)(e)),
+    }
+}
+
 /// Sync folder `dir`, so a rename or removal in it lasts.
 #[cfg_attr(
     not(unix),

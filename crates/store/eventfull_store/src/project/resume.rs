@@ -547,7 +547,7 @@ fn resume_stream(
 ) -> Result<Chain, StoreError> {
     match place {
         StreamPlace::File(path) => Chain::resume_stream((path, project.marks()), of, key.0, key.1, options),
-        StreamPlace::Folder(dir) => folder_again::resume((dir, project.marks()), of, key, options),
+        StreamPlace::Folder(dir) => folder_again::resume((dir, &project.deleter, project.marks()), of, key, options),
     }
 }
 

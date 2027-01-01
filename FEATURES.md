@@ -2148,7 +2148,8 @@ checked against the code on 3 Dec 2026.
     close that names the piece, then the file is deleted on a thread of its own. Before the first piece that stays, the entry names it.
   - A stop at any moment loses nothing that no entry names. The next open to write deletes what an entry names and a stop left.
   - A delete that fails (a reader has the file open on Windows) is told by `Store::keep_now` (`Undeleted`) and tried again while the
-    project is open. One that failed until the end is tried when the run is written again.
+    project is open. One that failed until the end is tried when the run is written again. Each file is told until it is gone.
+    Only the file of the piece's own name is deleted, never a copy with a label. A run written again takes its deletes back first.
   - A reader in another process that has a file open reads on, or tells the hole with its rule.
   - A track's bytes stay below the window, a batch and two pieces, its definitions counted. Late items have the same bound once more.
   - What went reads as a hole with its rule and reason (`HoleWhy::Dropped`), at every open the same, also zoomed out.

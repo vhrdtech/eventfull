@@ -53,8 +53,8 @@ pub(crate) struct OwnTold {
     to_name: Mutex<Vec<u64>>,
     /// What came of the files handed out to delete, for the chain
     deleted: Mutex<Vec<Deleted<u64, SinkError>>>,
-    /// The files that the last try did not delete
-    undeleted: Mutex<Option<Undeleted>>,
+    /// The files that no try deleted so far, each with why
+    undeleted: Mutex<BTreeMap<u64, Arc<str>>>,
 }
 
 /// Where the chunks of a track go that began in a chain of its own.
@@ -113,9 +113,9 @@ impl OwnTold {
         std::mem::take(&mut *self.to_name.held("no panic holds the pieces to name"))
     }
 
-    /// Every file handed out to delete is gone.
-    pub(crate) fn all_deleted(&self) {
-        *self.undeleted.held("no panic holds the pieces not deleted") = None;
+    /// The file of piece `seq` is gone.
+    pub(crate) fn is_deleted(&self, seq: u64) {
+        self.undeleted.held("no panic holds the pieces not deleted").remove(&seq);
     }
 
     /// The files of `deleted` are gone: the chain is told at its next cut.
@@ -127,14 +127,36 @@ impl OwnTold {
         std::mem::take(&mut *self.deleted.held("no panic holds the pieces deleted"))
     }
 
-    /// The files of the pieces `seqs` are there still, as `error` says.
-    pub(crate) fn not_deleted(&self, pieces: Vec<u64>, error: &StoreError) {
-        let why = crate::error::with_causes(error);
-        *self.undeleted.held("no panic holds the pieces not deleted") = Some(Undeleted { pieces, why });
+    /// The files of the pieces `seqs` are there still, as `why` says.
+    pub(crate) fn not_deleted(&self, seqs: impl IntoIterator<Item = u64>, why: &Arc<str>) {
+        let pieces = seqs.into_iter().map(|seq| (seq, Arc::clone(why)));
+        self.undeleted.held("no panic holds the pieces not deleted").extend(pieces);
     }
 
     pub(crate) fn undeleted(&self) -> Option<Undeleted> {
-        self.undeleted.held("no panic holds the pieces not deleted").clone()
+        let undeleted = self.undeleted.held("no panic holds the pieces not deleted");
+        let (_, why) = undeleted.first_key_value()?;
+        Some(Undeleted {
+            pieces: undeleted.keys().copied().collect(),
+            why: why.to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Arc<Self> {
+        Self::new(1, Marks::default())
+    }
+
+    fn new(piece_bytes: u64, marks: Marks) -> Arc<Self> {
+        Arc::new(Self {
+            changes: AtomicU64::new(0),
+            piece_bytes: AtomicU64::new(piece_bytes),
+            piece_ticks: i64::MAX.into(),
+            gate: Mutex::new(marks.lock("own.gate"), Gate::Own),
+            to_name: Mutex::new(marks.lock("own.to_name"), Vec::new()),
+            deleted: Mutex::new(marks.lock("own.deleted"), Vec::new()),
+            undeleted: Mutex::new(marks.lock("own.undeleted"), BTreeMap::new()),
+        })
     }
 }
 
@@ -266,15 +288,7 @@ impl OwnChains {
             }
             c => c.map(|c| c.judges).unwrap_or_default(),
         };
-        let told = Arc::new(OwnTold {
-            changes: AtomicU64::new(0),
-            piece_bytes: AtomicU64::new(ask.piece_bytes.unwrap_or(self.piece_bytes)),
-            piece_ticks: i64::MAX.into(),
-            gate: Mutex::new(ask.marks.lock("own.gate"), Gate::Own),
-            to_name: Mutex::new(ask.marks.lock("own.to_name"), Vec::new()),
-            deleted: Mutex::new(ask.marks.lock("own.deleted"), Vec::new()),
-            undeleted: Mutex::new(ask.marks.lock("own.undeleted"), None),
-        });
+        let told = OwnTold::new(ask.piece_bytes.unwrap_or(self.piece_bytes), ask.marks);
         let chain = OwnChain {
             home: ask.home,
             piece_bytes: ask.piece_bytes,
