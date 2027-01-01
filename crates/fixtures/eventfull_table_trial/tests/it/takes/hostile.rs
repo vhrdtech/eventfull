@@ -3,13 +3,13 @@
 
 use eventfull_reader_module::api::{FoundOwned, WantedOwned};
 use eventfull_table_host::{FeedLink, RunError};
-use eventfull_table_trial::{LyingTakes, NOTES, Piece, SOUND, Take, TakeLie, takes_file};
+use eventfull_table_trial::{BITS, LyingTakes, NOTES, Piece, SOUND, Take, TakeLie, takes_file};
 use exact_units::Micros;
 use futures_lite::future::block_on;
 
 use super::host::{Way, through};
 use super::stored::{Watched, assert_nothing_stays, memory};
-use super::{Job, LEVELS, all, job, opened_by, samples};
+use super::{Job, LEVELS, all, job, opened_by, samples, short_signals};
 
 /// Two takes with samples, notes and gaps, the last piece a gap.
 fn small() -> Vec<u8> {
@@ -47,6 +47,17 @@ fn each_lie_about_a_recording_is_named_and_leaves_nothing() {
     let file = small();
     for here in [false, true] {
         for (lie, words) in TakeLie::ALL {
+            let said = told(&file, lie, here);
+            assert!(said.contains(words), "{lie:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn each_lie_about_digital_signals_is_named_and_leaves_nothing() {
+    let file = takes_file(&LEVELS, &[short_signals(), short_signals()]);
+    for here in [false, true] {
+        for (lie, words) in TakeLie::SIGNALS {
             let said = told(&file, lie, here);
             assert!(said.contains(words), "{lie:?}: {said}");
         }
@@ -99,4 +110,10 @@ fn the_same_file_is_taken_from_an_honest_module() {
     block_on(through(&module, &link, &job, &mut sink, &Way::default())).map_err(|(e, _)| e).unwrap();
     assert_eq!((sink.closed.as_slice(), sink.sink.stored().len()), (&["Done"][..], 2));
     assert_eq!(sink.sink.stored()[0].tracks.len(), [SOUND, NOTES].len());
+    let file = takes_file(&LEVELS, &[short_signals(), short_signals()]);
+    let store = memory();
+    let mut sink = Watched::new(&store, "one");
+    let job = Job { file: &file, ..job };
+    block_on(through(&module, &link, &job, &mut sink, &Way::default())).map_err(|(e, _)| e).unwrap();
+    assert_eq!(sink.sink.stored()[0].tracks.len(), [SOUND, NOTES, BITS].len());
 }

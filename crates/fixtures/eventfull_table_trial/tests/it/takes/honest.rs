@@ -3,17 +3,24 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
+use eventfull_feed_api::Limits;
 use eventfull_reader_module::api::{Amount, FileHeadOwned, FoundOwned, ReaderInfoOwned, RequestOwned, RestOwned, Sure};
+use eventfull_reader_module::signal::{GapCause, Levels};
 use eventfull_reader_module::{Desk, Module, Reader, Result as ReadResult, Work, value};
 use eventfull_table_host::FeedLink;
 use eventfull_table_testkit::{Sample, check_readers, check_readers_program, check_recordings, read_whole};
-use eventfull_table_trial::{LyingTakes, NOTES, Piece, SOUND, Take, TakeFault, TakeLie, TakesSettings, faulty_takes, takes, takes_file};
-use eventfull_takes_trial::recording;
+use eventfull_table_trial::{
+    BITS, LyingTakes, NOTES, Piece, SOUND, Take, TakeFault, TakeLie, TakesSettings, WIDE, WIDE_WORDS, faulty_takes, takes, takes_file,
+    wide_bank,
+};
+use eventfull_takes_trial::{made_signals, recording};
+use eventfull_time::Tick;
 use exact_units::{Micros, Nanos};
 use ww_tape::ItemsOwned;
 use ww_version::WireVersion;
 
-use super::{LEVELS, PROGRAM, samples};
+use super::host::{Job, all};
+use super::{LEVELS, PROGRAM, in_place, samples, short_signals};
 
 /// Three takes, short enough to be damaged at every byte: with gaps, with a gap alone, and with notes.
 fn short() -> Vec<u8> {
@@ -64,9 +71,21 @@ fn a_long_recording_is_the_same_in_frames_of_any_size() {
     check(&takes(), sample(&takes_file(&[], &[long])));
 }
 
+/// Digital signals with losses and gaps: short enough to be damaged at every byte, and longer than a frame.
+#[test]
+fn a_reader_of_digital_signals_keeps_the_contract() {
+    check(&takes(), sample(&takes_file(&LEVELS, &[short_signals(), made_signals(9)])));
+    check(&takes(), sample(&takes_file(&[], &[made_signals(1500)])));
+}
+
 #[test]
 fn a_program_of_recordings_keeps_the_contract() {
     check_readers_program(Path::new(PROGRAM), &[sample(&short())], &[]);
+}
+
+#[test]
+fn a_program_of_digital_signals_keeps_the_contract() {
+    check_readers_program(Path::new(PROGRAM), &[sample(&takes_file(&[], &[short_signals()]))], &[]);
 }
 
 /// A file that ends too early gives what is there, and says what is not.
@@ -109,10 +128,12 @@ fn found(check: impl FnOnce()) -> Option<String> {
 fn every_lie_about_a_recording_is_found() {
     let file = short();
     let all = TakeLie::ALL.into_iter().chain([(TakeLie::TwoJobs, "two jobs read recordings at once")]);
-    for (lie, words) in all {
+    let all = all.map(|lie| (lie, &file));
+    let signals = takes_file(&LEVELS, &[short_signals(), short_signals()]);
+    for ((lie, words), file) in all.chain(TakeLie::SIGNALS.map(|lie| (lie, &signals))) {
         let module = LyingTakes::new(lie);
         let link = FeedLink::in_app(|request, carrier| module.attach(request, carrier));
-        let said = found(|| check_recordings(&module, link, &[sample(&file)], &[]));
+        let said = found(|| check_recordings(&module, link, &[sample(file)], &[]));
         let said = said.unwrap_or_else(|| panic!("{lie:?} is not found"));
         // here a gap runs over what the file states before it runs over the last number
         let is_named = said.contains(words) || (lie == TakeLie::EndlessGap && said.contains("items that the file states"));
@@ -191,4 +212,77 @@ fn a_recording_reads_as_lists() {
     let note = &whole.recordings[&0].tracks[&NOTES].items[0];
     assert_eq!((note.number, note.start.0, note.payload.as_slice()), (0, 3000, &7_u32.to_le_bytes()[..]));
     assert_eq!(whole.recordings[&1].tracks[&SOUND].gaps, [(0, 5)]);
+}
+
+/// What an author asks of the signals: what each did, and why it is not known.
+#[test]
+fn digital_signals_read_as_lists() {
+    let module = takes();
+    let link = FeedLink::in_app(|request, carrier| module.attach(request, carrier));
+    let info = &module.readers().readers[0];
+    let settings = vec![value(&TakesSettings::default()).unwrap()];
+    let whole = read_whole(&module, &link, info, "a.take", &takes_file(&[], &[short_signals()]), settings).unwrap();
+    let bits = &whole.recordings[&0].tracks[&BITS];
+    let did = |signal: u32| {
+        let steps = bits.bank.signals[&signal].iter();
+        steps
+            .map(|(at, level)| (at.0, level.as_ref().map(|level| level.levels().value[0]).map_err(|why| *why)))
+            .collect::<Vec<_>>()
+    };
+    let lost = Err(GapCause::Damaged);
+    assert_eq!(bits.bank.known, [(Tick(0), Tick(21)), (Tick(50), Tick(100))]);
+    assert_eq!(did(0), [(0, Ok(1)), (20, Ok(0)), (21, lost), (60, Ok(1))]);
+    assert_eq!(did(1), [(5, Ok(200)), (8, Err(GapCause::Lost)), (50, Ok(1))]);
+    assert_eq!(did(2), [(2, Ok(u64::MAX)), (21, lost)]);
+    assert_eq!(did(3), [(2, Ok(0b1010)), (21, lost)]);
+    let (_, floating) = &bits.bank.signals[&3][0];
+    assert_eq!(floating.as_ref().unwrap().levels().other, Some(&[0b1100][..]));
+}
+
+/// The changes that [Long] writes, 8 KiB each: more bytes than may wait in the module.
+const CHANGES: u32 = 9000;
+
+/// A reader of a bank that is larger than what may wait for it, and says with each change that it is complete.
+struct Long;
+
+impl Reader for Long {
+    fn info(&self) -> ReaderInfoOwned {
+        ReaderInfoOwned { id: "long".to_owned(), ..Unstable.info() }
+    }
+
+    fn recognise(&self, _: &FileHeadOwned) -> Option<(Sure, String)> {
+        None
+    }
+
+    fn read(&self, _: RequestOwned, mut desk: Desk) -> Work<ReadResult<RestOwned>> {
+        Box::pin(async move {
+            let mut recording = recording(1, 1, Nanos::new(1000), 0)?;
+            recording.tracks = vec![wide_bank()];
+            recording.bundles.clear();
+            let wanted = desk.choose(FoundOwned { recordings: vec![recording], ..FoundOwned::default() }).await;
+            let mut out = desk.open(&wanted.recordings[0]).await?;
+            for n in 0..CHANGES {
+                let level = [u64::from(n) + 1; WIDE_WORDS];
+                out.change(BITS, WIDE, Tick(n.into()), Levels::of_bits(&level)).await?;
+                out.advance(BITS, Tick(i64::from(n) + 1)).await?;
+            }
+            out.finish().await?;
+            Ok(RestOwned::default())
+        })
+    }
+}
+
+#[test]
+fn a_bank_larger_than_what_may_wait_comes_whole() {
+    let module = Module::new("org.example.long", "Long", "1.0.0", "MIT").reader(Long);
+    let job = Job {
+        reader: "long",
+        file: &[0; 100],
+        settings: vec![],
+        limits: Limits::DEFAULT,
+        choose: all,
+    };
+    let got = in_place(&module, 8, &job).unwrap();
+    let bits = &got.tracks[&(0, BITS)];
+    assert_eq!((bits.changes, bits.end), (CHANGES.into(), Some(CHANGES.into())));
 }

@@ -1,15 +1,19 @@
 //! Works of authors who write a recording wrong.
 
+use core::iter;
+
 use eventfull_reader_module::api::{
     FileHeadOwned, FoundOwned, FoundTrackOwned, ReaderInfoOwned, RequestOwned, RestOwned, Sure, WantedRecordingOwned,
 };
+use eventfull_reader_module::signal::{GapCause, Levels};
 use eventfull_reader_module::tables::{CellsOwned, ValuesOwned};
 use eventfull_reader_module::{Desk, EventItems, Module, Reader, Recording, Result as ReadResult, Work, failed, items};
-use eventfull_takes_trial::{NOTES, Note, SOUND, recording, table};
+use eventfull_takes_trial::{BITS, NOTES, Note, SOUND, bank, recording, table};
 use eventfull_time::Tick;
 use exact_units::Nanos;
 use shrink_wrap::prelude::*;
-use ww_tape::{StatePolicy, TrackNum, TrackRepeat};
+use ww_tape::bank::{SignalDefOwned, SignalLevels};
+use ww_tape::{StatePolicy, TrackKindOwned, TrackNum, TrackRepeat};
 
 const PERIOD: Nanos<u64> = Nanos::new(1000);
 
@@ -74,6 +78,28 @@ pub enum TakeFault {
     StateTrack,
     /// It rests for ever.
     Idle,
+    /// It changes a signal that the bank does not have.
+    NoSignal,
+    /// It gives a level of more wires than the signal has.
+    WideLevel,
+    /// It gives a level that no wire of the signal takes.
+    OtherLevel,
+    /// It changes a signal at the last tick there is.
+    LastTick,
+    /// It changes a signal before its last change.
+    SignalBackInTime,
+    /// It loses a signal before the bank advanced to.
+    BeforeAdvance,
+    /// It changes signals for ever and never says that they are complete.
+    NeverAdvances,
+    /// It writes samples for a bank.
+    SamplesForBank,
+    /// It writes items for a bank.
+    ItemsForBank,
+    /// It changes a signal of a track of items.
+    ChangesItems,
+    /// It advances a track of samples.
+    AdvancesSamples,
 }
 
 /// A module whose one reader does what `fault` says.
@@ -106,6 +132,9 @@ impl Reader for TakeFault {
             {
                 def.repeat = TrackRepeat::State(StatePolicy::DEFAULT);
             }
+            for recording in &mut recordings {
+                recording.tracks.push(wide_bank());
+            }
             let found = FoundOwned { parts: vec![table(1)], recordings, ..FoundOwned::default() };
             let wanted = desk.choose(found).await;
             row(&mut desk).await;
@@ -125,7 +154,7 @@ impl Reader for TakeFault {
 
 impl TakeFault {
     /// All of them.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 34] = [
         Self::Forgets,
         Self::ForgetsBetween,
         Self::ForgetsForRows,
@@ -149,6 +178,17 @@ impl TakeFault {
         Self::LosesTooMany,
         Self::StateTrack,
         Self::Idle,
+        Self::NoSignal,
+        Self::WideLevel,
+        Self::OtherLevel,
+        Self::LastTick,
+        Self::SignalBackInTime,
+        Self::BeforeAdvance,
+        Self::NeverAdvances,
+        Self::SamplesForBank,
+        Self::ItemsForBank,
+        Self::ChangesItems,
+        Self::AdvancesSamples,
     ];
 
     /// What it does up to the second recording.
@@ -210,9 +250,63 @@ impl TakeFault {
             Self::BackInTime => out.items(NOTES, &[(Tick(3), Note { value: 1 })]).await,
             Self::StartsItems => out.start_samples(NOTES, Tick(9)).await,
             Self::LosesTooMany => out.gap(NOTES, u64::MAX).await,
+            _ => self.wrong_signals(out).await,
+        }
+    }
+
+    async fn wrong_signals(self, out: &mut Recording<'_>) -> ReadResult<()> {
+        match self {
+            Self::NoSignal => out.change(BITS, 9, Tick(0), Levels::of_bits(&[1])).await,
+            Self::WideLevel => out.change(BITS, 0, Tick(0), Levels::of_bits(&[2])).await,
+            Self::OtherLevel => {
+                let floating = Levels { other: Some(&[1]), ..Levels::of_bits(&[0]) };
+                out.change(BITS, 0, Tick(0), floating).await
+            }
+            Self::LastTick => out.change(BITS, 0, Tick(i64::MAX), Levels::of_bits(&[1])).await,
+            Self::SignalBackInTime => {
+                out.change(BITS, 0, Tick(9), Levels::of_bits(&[1])).await?;
+                // the order of other signals is free
+                out.change(BITS, 1, Tick(3), Levels::of_bits(&[1])).await?;
+                out.change(BITS, 0, Tick(3), Levels::of_bits(&[0])).await
+            }
+            Self::BeforeAdvance => {
+                out.change(BITS, 0, Tick(1), Levels::of_bits(&[1])).await?;
+                out.advance(BITS, Tick(20)).await?;
+                out.lose(BITS, 0, Tick(19), GapCause::Lost).await
+            }
+            Self::NeverAdvances => {
+                for (at, word) in (0..).zip(iter::repeat([0, 1]).flatten()) {
+                    out.change(BITS, WIDE, Tick(at), Levels::of_bits(&[word; WIDE_WORDS])).await?;
+                }
+                Ok(())
+            }
+            Self::SamplesForBank => out.samples(BITS, &[1_i16; 2]).await,
+            Self::ItemsForBank => out.items(BITS, &[(Tick(9), Note { value: 1 })]).await,
+            Self::ChangesItems => out.change(NOTES, 0, Tick(9), Levels::of_bits(&[1])).await,
+            Self::AdvancesSamples => out.advance(SOUND, Tick(9)).await,
             _ => Ok(()),
         }
     }
+}
+
+/// The signal that [wide_bank] adds: a change of it takes 8 KiB.
+pub const WIDE: u32 = 4;
+/// The words of a level of it.
+pub const WIDE_WORDS: usize = 1024;
+
+/// The bank of a take with a very wide signal more.
+pub fn wide_bank() -> FoundTrackOwned {
+    let mut found = bank();
+    if let TrackKindOwned::Levels(signals) = &mut found.def.kind {
+        signals.signals.push(SignalDefOwned {
+            // no signal may have more
+            width: UNib32(65_535),
+            levels: SignalLevels::Two,
+            type_name: String::new(),
+            value_names: UNib32(0),
+        });
+    }
+    found
 }
 
 /// Items of four bytes each.

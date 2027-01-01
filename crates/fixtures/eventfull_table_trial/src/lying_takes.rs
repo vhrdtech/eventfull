@@ -12,12 +12,12 @@ use eventfull_reader_module::api::{
 };
 use eventfull_reader_module::tables::{BlockOwned, JobErrorOwned, JobId};
 use eventfull_reader_module::{Item as _, Module};
-use eventfull_takes_trial::{Note, SOUND};
+use eventfull_takes_trial::{BITS, Note, SOUND};
 
 use crate::faulty_takes::Mark;
 use wire_weaver::CallContext;
 use wire_weaver::call::{CallError, Error};
-use ww_tape::{ItemNum, TypedItemOwned};
+use ww_tape::{ItemNum, TrackKindOwned, TypedItemOwned};
 
 /// How a recording is made wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,10 +68,23 @@ pub enum TakeLie {
     HalfBlock,
     /// It reads recordings for two jobs at once.
     TwoJobs,
+    /// A signal of its bank is another than was said.
+    OtherSignals,
+    /// Its bank is said to have no signals.
+    NoSignals,
+    /// A gap of its bank counts changes.
+    CountedGap,
+    /// A gap of its bank is not where the last change was.
+    GapAhead,
+    /// Its bank ends with more changes than came.
+    MoreChanges,
+    /// It sends the levels of its bank for the track of samples.
+    LevelsForSamples,
 }
 
 impl TakeLie {
-    /// All of them but [TwoJobs](Self::TwoJobs), which needs a second job, each with words of what a host says of it.
+    /// Those about any recording, each with words of what a host says of it. [TwoJobs](Self::TwoJobs) is not among them, as it needs
+    /// a second job.
     pub const ALL: [(Self, &str); 22] = [
         (Self::OtherTrack, "its definition is not the one that was said"),
         (Self::OtherClock, "not as it was said"),
@@ -95,6 +108,16 @@ impl TakeLie {
         (Self::GoesOn, "named in the answer and was not attached"),
         (Self::BadBlock, "a bad block"),
         (Self::HalfBlock, "no frame came for too long"),
+    ];
+
+    /// Those about the digital signals of a recording, which has to begin with them.
+    pub const SIGNALS: [(Self, &str); 6] = [
+        (Self::OtherSignals, "its definition is not the one that was said"),
+        (Self::NoSignals, "one of the tracks does not go with the rest"),
+        (Self::CountedGap, "a gap of a bank, which counts no items"),
+        (Self::GapAhead, "was next"),
+        (Self::MoreChanges, "was next"),
+        (Self::LevelsForSamples, "the track of its frame"),
     ];
 }
 
@@ -152,6 +175,14 @@ impl LyingTakes {
     /// What is said of the file.
     fn found(&self, found: &mut FoundOwned) {
         let Some(take) = found.recordings.first_mut() else { return };
+        let bank = take.tracks.iter_mut().find(|track| track.def.number == BITS);
+        if let Some(TrackKindOwned::Levels(bank)) = bank.map(|track| &mut track.def.kind) {
+            match self.lie {
+                TakeLie::OtherSignals => bank.names.iter_mut().take(1).for_each(|name| name.name.push('2')),
+                TakeLie::NoSignals => bank.signals.clear(),
+                _ => {}
+            }
+        }
         let (Some(track), Some(clock)) = (take.tracks.first_mut(), take.clocks.first_mut()) else {
             return;
         };
@@ -200,6 +231,11 @@ struct Bent {
     is_mute: bool,
 }
 
+/// The number of the next item.
+fn after(item: ItemNum) -> ItemNum {
+    ItemNum::new(item.get().saturating_add(1))
+}
+
 impl Carrier for Bent {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Broken>> {
         self.inner.poll_ready(cx)
@@ -215,6 +251,10 @@ impl Carrier for Bent {
                 self.is_mute = true;
             }
             (FrameOwned::Gap(gap), TakeLie::EndlessGap) => gap.items = u64::MAX,
+            (FrameOwned::Gap(gap), TakeLie::CountedGap) if gap.track == BITS => gap.items = 1,
+            (FrameOwned::Gap(gap), TakeLie::GapAhead) if gap.track == BITS => gap.first_item = after(gap.first_item),
+            (FrameOwned::End(end), TakeLie::MoreChanges) if end.track == BITS => end.items = after(end.items),
+            (FrameOwned::Block(part), TakeLie::LevelsForSamples) if part.track == BITS => part.track = SOUND,
             (FrameOwned::Finish, TakeLie::NoFinish) => return Ok(()),
             (FrameOwned::Block(part), TakeLie::BadBlock) => part.bytes.iter_mut().for_each(|byte| *byte = !*byte),
             _ => {}

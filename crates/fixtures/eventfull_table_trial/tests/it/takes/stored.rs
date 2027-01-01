@@ -16,13 +16,14 @@ use eventfull_feed_api::HowOwned;
 use eventfull_feed_store::{StoreOutput, StoreReader, StoreRecordings, StoreTrack, StoredRecording};
 use eventfull_program_testkit::Bench;
 use eventfull_reader_module::api::RecordingOwned;
+use eventfull_reader_module::tables::BlockOwned;
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, MemoryBound, PreparedPut, Pressure, RunOptions, Store, StoreOptions};
 use eventfull_table_client::ReaderProgram;
 use eventfull_table_host::{BeginError, FeedLink, JobEnd, Progress, RecordingSink, RunError};
 use eventfull_table_testkit::Recorded;
-use eventfull_table_trial::{NOTES, Piece, SOUND, Take, takes, takes_file};
-use eventfull_takes_trial::{DIGEST, LEVELS, digest, made, record, samples};
+use eventfull_table_trial::{BITS, NOTES, Piece, SOUND, Take, takes, takes_file};
+use eventfull_takes_trial::{DIGEST, LEVELS, SIGNALS_DIGEST, digest, made, made_signals, record, recorded, samples, signals_digest};
 use exact_units::Micros;
 use futures_lite::future::block_on;
 use wire_weaver::CallContext;
@@ -168,11 +169,12 @@ fn show(store: &Store, stored: &[StoredRecording]) {
     store.call_made_as(PERSON, shows).unwrap();
 }
 
-/// Two recordings and a table: in the app on a thread, in the app in turns, by a confined program and by an own process.
-#[test]
-fn a_file_is_the_same_runs_from_the_app_and_from_every_program() {
-    let file = takes_file(&LEVELS, &made());
-    let job = job(&file, 4096, 64 << 10);
+/// What came of a file by one way: the rows of its table, and its runs.
+type Came = (Vec<BlockOwned>, Arc<Store>, Watched);
+
+/// Reads `file` in the app on a thread, in the app in turns, by a confined program and by an own process.
+fn every_way(file: &[u8]) -> Vec<Came> {
+    let job = job(file, 4096, 64 << 10);
     let mut all = vec![];
     for here in [false, true] {
         let (module, store) = (takes(), memory());
@@ -202,7 +204,30 @@ fn a_file_is_the_same_runs_from_the_app_and_from_every_program() {
         drop(program.end().await);
         got
     }));
+    all
+}
 
+/// Digital signals over more than one block, with gaps: each way is held to what the file says.
+#[test]
+fn digital_signals_are_the_same_from_the_app_and_from_every_program() {
+    let all = every_way(&takes_file(&[], &[made_signals(12_000)]));
+    let run = |(_, store, sink): &Came| {
+        assert_eq!((sink.closed.as_slice(), sink.sink.stored().len()), (&["Done"][..], 1));
+        recorded(store, &sink.sink.stored()[0]).unwrap()
+    };
+    let first = run(&all[0]);
+    assert_eq!(first.tracks.len(), [SOUND, NOTES, BITS].len());
+    for came in &all {
+        let run = run(came);
+        assert_eq!(signals_digest(&run).unwrap(), SIGNALS_DIGEST);
+        run.same(&first).unwrap();
+    }
+}
+
+/// Two recordings and a table.
+#[test]
+fn a_file_is_the_same_runs_from_the_app_and_from_every_program() {
+    let all = every_way(&takes_file(&LEVELS, &made()));
     let (rows, store, sink) = &all[0];
     let runs = held(store, sink);
     assert_eq!((rows.len(), runs.len()), (1, 2));
