@@ -229,6 +229,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A word over a hole no longer lies under the label of items beside it (TL-230).
 - A new stream file is synced before its run names it: a power failure no longer stops a reopen (CORE-277).
 - Markdown export of a thread over a stretch of items lists the late items among them, marked (CORE-278).
 - A bank's chunk for its own stream file is checked before it is written, never left there refused (CORE-284).

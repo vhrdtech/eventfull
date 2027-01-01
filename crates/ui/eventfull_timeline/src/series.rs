@@ -98,7 +98,7 @@ pub(crate) fn paint_layer_beside(
 ) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
-    crate::holes::paint_words(&painter, &f, theme, &drawn.holes, drawn.dropped.as_ref());
+    crate::holes::paint_words(&painter, &f, theme, (&drawn.holes, drawn.dropped.as_ref()), &std::iter::empty());
     if let Some(d) = &drawn.dropped {
         crate::events::dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
