@@ -2264,6 +2264,12 @@ checked against the code on 3 Dec 2026.
   - With `KeepOnDisk::KeptWhileRecording`, the default, the window of a track in a project file is in memory. A kept piece goes to
     the track's folder once it is closed: written beside under `.part`, synced, renamed, the folder synced, then let go in memory.
     With no recording to disk nothing is written, and what is kept stays in memory below `kept_max`.
+  - Measured for an hour at 200 MB/s on an NVMe disk with a 2 GiB window and a 200 ms stretch kept a minute (`eventfull_benchmarks
+    keep-soak`, 2 Jan 2027). Every kept stretch read back bit for bit and everything else was a named hole.
+    With the window in memory the rate held, memory stayed near 2.2 GiB, 8 GB were written and the close took 27 s.
+    With `Window` 730 GB were written in 59 minutes and the writer fell seconds behind, up to 92 s beside other builds.
+  - Open: the thread that writes samples syncs the project file (12 ms on average, single waits of 0.4 s), and the time of a drop
+    grows with the run (the worst wait a minute from 0.15 to 2 s in 45 minutes). The project file grows 1.3 to 4 MiB a minute.
   - `KeepOnDisk::Window` writes the whole window once; `KeepRuleSet::writes_window` says it. `KeepOnDisk::Nothing` is refused in a
     project file (`NoKeepRule::NothingOnDisk`).
   - Readers of the process look in memory first, then in the folder, so a piece that moves is never missing and never there twice.
