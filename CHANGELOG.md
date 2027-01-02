@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `NotedFiles::of_writer` and `NotedFiles::bytes_read` count what a store opened to write reads (CORE-289).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
 - `Dropped::overview` and `KeepRefusal::BadOverview`, core wire `w4.30`; literals and exhaustive matches add them (CORE-277).
@@ -178,6 +179,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Closing and showing a run reads only what that run wrote, however many runs the project holds (CORE-289).
+- After an entry only the layers of the tracks it touched are made again, so a timeline comes quickly (CORE-289).
+- **Breaking:** `ProjectState::puts` is `Puts`, a map to read by put; only the model changes it (CORE-289).
 - **Breaking:** `DropWhy`, `KeepHoleWhy` and `HoleKind` have `NotOnDisk`: data in memory alone that a crash or full disk lost (CORE-277).
 - **Breaking:** `HoleKind` has `PastWindow`, `Unjudged`, `KeptFull` and `LetGo` in place of `Evicted` for keep rules (TL-395).
 - **Breaking:** `holes::Lean` has `Crossed`, a hatch that leans both ways; an own painter draws it (TL-395).

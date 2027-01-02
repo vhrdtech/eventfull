@@ -292,6 +292,8 @@ pub(crate) struct Inner {
     backfills: Mutex<BTreeMap<RunId, RunId>>,
     /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
     run_clocks: Mutex<crate::clock_graph::RunClocksRead>,
+    /// The clock each track counts of the closed runs a put went over ([Self::layer_clock_key])
+    layer_clocks: Mutex<LayerClocks>,
     /// The clocks that runs closed here defined for no track
     idle_clocks: Mutex<Arc<crate::clock_names::IdleClocks>>,
     /// The names of the clocks as they were made last, and what of
@@ -661,6 +663,7 @@ impl Inner {
             records: Mutex::new(marks.lock("store.records"), Default::default()),
             backfills: Mutex::new(marks.lock("store.backfills"), Default::default()),
             run_clocks: Mutex::new(marks.lock("store.run_clocks"), Default::default()),
+            layer_clocks: Mutex::new(marks.lock("store.layer_clocks"), Default::default()),
             idle_clocks: Mutex::new(marks.lock("store.idle_clocks"), Default::default()),
             clock_names: Mutex::new(marks.lock("store.clock_names"), Default::default()),
             index: Mutex::new(marks.lock("store.index"), Default::default()),
@@ -1269,7 +1272,7 @@ impl Store {
     /// The layers of `track`, oldest first.
     pub fn layers(&self, track: TrackId) -> Vec<Layer> {
         let layers = self.inner.layers_apart(&crate::Apart::new());
-        layers.get(&crate::LaneTrack::of(track)).cloned().unwrap_or_default()
+        layers.get(&crate::LaneTrack::of(track)).map(|l| l.to_vec()).unwrap_or_default()
     }
 
     /// The layers of every track some put shows, oldest first.
@@ -1405,7 +1408,13 @@ impl Store {
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
     /// `apart` kept apart ([LaneTrack](crate::LaneTrack)).
     pub fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
-        self.inner.layers_apart(apart).as_ref().clone()
+        self.inner.layers_apart(apart).iter().map(|(lane, l)| (*lane, l.to_vec())).collect()
+    }
+
+    /// [Self::layers_apart] made from nothing, whatever is kept: what a test compares the kept ones with.
+    #[cfg(feature = "fakes")]
+    pub fn layers_from_nothing(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
+        self.inner.layers_from_nothing(apart).iter().map(|(lane, l)| (*lane, l.to_vec())).collect()
     }
 
     /// The definitions of run `id`: of its writer while this process writes it, else of the project file.
@@ -2658,6 +2667,9 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
     })
 }
 
+/// The clock each track of a closed run counts, by track, and the session of the run they were read after.
+type LayerClocks = BTreeMap<RunId, (crate::clock_graph::Session, Box<[(TrackId, ClockKey)]>)>;
+
 /// What a run's definitions say for a put: the tracks that take one, each track's clock, the origin tracks, the
 /// tracks it defines (a track without data has no definition).
 struct Readable {
@@ -2726,7 +2738,7 @@ impl Inner {
         if let Some(track) = tracks.iter().find(|t| !r.tracks.contains(t)) {
             return Err(StoreError::Runs(crate::RunRefused::NoTrack { run, track: *track }));
         }
-        let layers = self.layers();
+        let layers = self.layers_apart(&crate::Apart::new());
         let origin = from.or_else(|| self.project.data_in(run)).unwrap_or_else(|| self.project.id());
         let mut graph: Option<crate::ClockGraph> = None;
         // this project may not know the clocks of a run of another project yet
@@ -2746,10 +2758,15 @@ impl Inner {
                 return Err(StoreError::Runs(crate::RunRefused::UnknownClock { run, track: *track }));
             }
             let covers = range.or_else(|| source.record_of(run).and_then(|r| r.covers).map(|c| named(c.clock)));
-            let below = layers.get(track).into_iter().flatten().filter(|l| l.origin() == origin).filter_map(|l| {
-                let clock = names.name(l.run, self.track_clock_key(l.run, *track)?);
-                (l.run != run).then(|| (l.run, l.range.map_or(clock, |r| names.span(l.run, r).clock)))
-            });
+            let below = layers
+                .get(&crate::LaneTrack::of(*track))
+                .into_iter()
+                .flat_map(|l| l.iter())
+                .filter(|l| l.origin() == origin)
+                .filter_map(|l| {
+                    let clock = names.name(l.run, self.layer_clock_key(l.run, *track)?);
+                    (l.run != run).then(|| (l.run, l.range.map_or(clock, |r| names.span(l.run, r).clock)))
+                });
             let mut clock: Option<ClockKey> = None;
             for (of, c) in of_run.into_iter().chain(covers).map(|c| (run, c)).chain(below) {
                 match clock {
@@ -2791,6 +2808,48 @@ impl Inner {
         let d = self.run_index_for(run, Need::Said).ok()?.described().ok()?;
         let def = d.track_by_id(track)?;
         d.clocks.get(&def.clock.get()).map(Clock::key)
+    }
+
+    /// [Self::track_clock_key] of a run shown below a put, kept for a closed run as long as its session lasts: a put looks at
+    /// every layer of its tracks, more runs than are kept open.
+    fn layer_clock_key(&self, run: RunId, track: TrackId) -> Option<ClockKey> {
+        if let Some(p) = self.project.data_in(run)
+            && p != self.project.id()
+        {
+            return self.references.store(p)?.inner.layer_clock_key(run, track);
+        }
+        // taken before the run is read: one that changes meanwhile is read again
+        let session = self.session_of(run)?;
+        let is_closed = self.with_run_state(run, eventfull_core::RunState::is_closed)?;
+        if !is_closed || self.live_of(run).is_some() {
+            return self.track_clock_key(run, track);
+        }
+        let of_track = |clocks: &[(TrackId, ClockKey)]| {
+            let at = clocks.binary_search_by_key(&track, |(t, _)| *t).ok()?;
+            clocks.get(at).map(|(_, clock)| *clock)
+        };
+        let kept = self.layer_clocks.held("no panic holds the layers' clocks");
+        if let Some((of, clocks)) = kept.get(&run)
+            && *of == session
+            && let Some(clock) = of_track(clocks)
+        {
+            return Some(clock);
+        }
+        drop(kept);
+        let d = self.run_index_for(run, Need::Said).ok()?.described().ok()?;
+        let clock_of = |def: &ww_tape::TrackDefOwned| d.clocks.get(&def.clock.get()).map(Clock::key);
+        let clocks: BTreeMap<TrackId, ClockKey> = d
+            .tracks
+            .values()
+            .filter_map(|def| Some((crate::describe::track_def_id(def), clock_of(def)?)))
+            .collect();
+        // as the definitions say it, where two of them are of one track
+        let clock = clock_of(d.track_by_id(track)?)?;
+        if clocks.get(&track) == Some(&clock) {
+            let mut kept = self.layer_clocks.held("no panic holds the layers' clocks");
+            kept.insert(run, (session, clocks.into_iter().collect()));
+        }
+        Some(clock)
     }
 
     /// What run `id`'s definitions say for a put ([Readable]); refused for a run the project doesn't hold or hides,

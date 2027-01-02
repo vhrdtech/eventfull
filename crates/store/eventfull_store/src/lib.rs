@@ -80,6 +80,8 @@ mod readers;
 pub mod references;
 mod relations;
 pub mod repeating;
+#[cfg(test)]
+mod rounds_tests;
 mod run_cursor;
 mod run_ends;
 mod sealed_chunk;

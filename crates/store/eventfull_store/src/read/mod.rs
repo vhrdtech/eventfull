@@ -566,7 +566,7 @@ pub(crate) fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> S
 }
 
 /// What pass one found of a piece in [ReadMode::Prefix]: its index entries and the definitions in force at its end.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct PieceFound {
     pub(crate) entries: Vec<IndexEntry>,
     /// The pages of the chunk tracks' lists whose entries were not read ([chunk_list]): a closed piece's, read for
@@ -574,12 +574,12 @@ pub(crate) struct PieceFound {
     pub(crate) pages: chunk_list::PagesFound,
     /// Each definition slot's newest record that reads, as ww_tape looks them up by the index ([TapeReader::definitions_at]):
     /// its items, in slot order (tracks, clocks, maps, then bundles and typed items)
-    pub(crate) definitions: Arc<[Arc<[u8]>]>,
+    pub(crate) definitions: Arc<Vec<Arc<[u8]>>>,
     /// The hash of each of [Self::definitions], in their order, as the index names them
-    pub(crate) hashes: Arc<[ItemHash]>,
+    pub(crate) hashes: Arc<Vec<ItemHash>>,
     /// What each of [Self::definitions] is to a reader of another owner's tracks, read once for all the readers of a
     /// project file ([project_index]); empty where each reader decodes them all
-    pub(crate) passed: Arc<[Option<Passed>]>,
+    pub(crate) passed: Arc<Vec<Option<Passed>>>,
     /// The wires all the piece's definitions state, also those left out of [Self::definitions] for a reader of one owner's
     /// tracks ([project_index]); nothing where each reader decodes them all
     pub(crate) wires: Wires,
@@ -591,7 +591,7 @@ pub(crate) struct PieceFound {
     /// Whether the index leaves part of the piece uncovered, or ran out of its read budget: state records may lie there
     pub(crate) partial: bool,
     /// The blocks of state records an open checks, offsets in the piece, ascending ([known::PieceDefinitions::check])
-    pub(crate) check: Arc<[u64]>,
+    pub(crate) check: Arc<Vec<u64>>,
     /// What the blocks of live log records did, by offset in the piece, as the project file's index read them
     /// ([project_index]): a reader takes them unread. Empty where each reader reads the blocks
     pub(crate) logged: Arc<LoggedBlocks>,
@@ -2768,7 +2768,7 @@ impl PieceFound {
             pages,
             definitions: definitions.into(),
             hashes: hashes.into(),
-            passed: Arc::from([]),
+            passed: Arc::default(),
             wires: Wires::default(),
             bundles: Arc::default(),
             lost: at.lost.into(),
@@ -3413,7 +3413,7 @@ impl RunReader {
             let id = files.pinned_id(growing);
             // the project file's index, read once for the readers of all its runs
             told_by = match (&id, mode) {
-                (Some(id), ReadMode::Prefix) => Some(project_index::kept(id, || project_index::ProjectIndex::read_file(&files.open(0)?))?),
+                (Some(id), ReadMode::Prefix) => Some(project_index::kept(id, growing, || files.open(0))?),
                 _ => None,
             };
             numbers.extend(told_by.iter().flat_map(|index| index.stream_numbers(run)));

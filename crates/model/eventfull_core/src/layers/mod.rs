@@ -14,7 +14,12 @@
 //! beneath it. [ProjectModel::stack] lists the hidden layers too, each with what hides it.
 
 mod put_order;
+mod puts;
 
+use puts::Order;
+pub use puts::Puts;
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
@@ -22,7 +27,7 @@ use eventfull_time::{ClockSpan, Tick};
 
 use crate::entry::{EntryRef, FactRef, ProjectId};
 use crate::ids::{RunId, TrackId};
-use crate::model::ProjectModel;
+use crate::model::{ProjectModel, PutState, facts_of};
 
 /// One layer of a track: a put or a pin that shows a run over it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,19 +131,34 @@ pub(crate) struct Made {
     pub wall: Tick,
 }
 
+/// Whose puts one read takes.
+#[derive(Debug, Clone, Copy)]
+enum Of<'a> {
+    /// Those showing this track, with its pins.
+    Track(TrackId),
+    /// Those showing one of these runs, over any of its tracks.
+    Runs(&'a BTreeSet<RunId>),
+}
+
+/// Which of the layers one read takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Take {
+    /// Those hidden too, each with what hides it.
+    All,
+    Shown,
+}
+
 impl ProjectModel {
     /// The layers of `track` shown, oldest first: the bands of the projects beneath, then the puts that show it,
     /// above each other by their over-references, without those an unranged put reaches, then its pins.
     pub fn layers(&self, track: TrackId) -> Vec<Layer> {
-        let mut layers = self.stack(track);
-        layers.retain(|l| l.hidden_by.is_none());
-        layers
+        self.stack_of(Of::Track(track), None, Take::Shown)
     }
 
     /// Every layer of `track`, oldest first, those hidden included, each hidden one with the put that hides it: what a
     /// reader lists to show what lies beneath a track's current source.
     pub fn stack(&self, track: TrackId) -> Vec<Layer> {
-        self.stack_of(&|_, p| p.tracks.contains(&track), Some(track), None)
+        self.stack_of(Of::Track(track), None, Take::All)
     }
 
     /// The layers of `track` shown, as [Self::layers] gives them, with the layers of each project in `apart` kept
@@ -148,21 +168,20 @@ impl ProjectModel {
     /// of one track stay two parts, each merged as its project's reruns are. An empty `apart` gives one part, none,
     /// whose layers are [Self::layers].
     pub fn layers_apart(&self, track: TrackId, apart: &BTreeSet<ProjectId>) -> BTreeMap<Option<ProjectId>, Vec<Layer>> {
-        let mut parts = self.stack_apart(track, apart);
-        for layers in parts.values_mut() {
-            layers.retain(|l| l.hidden_by.is_none());
-        }
-        parts.retain(|_, l| !l.is_empty());
-        parts
+        self.take_apart(track, apart, Take::Shown)
     }
 
     /// Every layer of `track`, those hidden included, as [Self::stack] lists them, with the layers of each project in
     /// `apart` kept apart as [Self::layers_apart] keeps them: by part, parts without a layer left out.
     pub fn stack_apart(&self, track: TrackId, apart: &BTreeSet<ProjectId>) -> BTreeMap<Option<ProjectId>, Vec<Layer>> {
+        self.take_apart(track, apart, Take::All)
+    }
+
+    fn take_apart(&self, track: TrackId, apart: &BTreeSet<ProjectId>, take: Take) -> BTreeMap<Option<ProjectId>, Vec<Layer>> {
         let keys = core::iter::once(None).chain(apart.iter().copied().map(Some));
         keys.map(|key| {
             let part = Part { apart, key };
-            (key, self.stack_of(&|_, p| p.tracks.contains(&track), Some(track), Some(part)))
+            (key, self.stack_of(Of::Track(track), Some(part), take))
         })
         .filter(|(_, l)| !l.is_empty())
         .collect()
@@ -171,48 +190,52 @@ impl ProjectModel {
     /// The puts of `track` on top now: the newest own put layer and those concurrent with it, below any pin. A new
     /// put of the track goes over them; the bands beneath are never named.
     pub fn put_tops(&self, track: TrackId) -> Vec<FactRef> {
-        let mut layers = self.own_puts(&|_, p| p.tracks.contains(&track));
-        layers.retain(|l| l.hidden_by.is_none());
-        let last = layers.last().and_then(Layer::put);
-        layers.iter().filter(|l| l.concurrent || l.put() == last).filter_map(Layer::put).collect()
+        self.order_of(track).map(|order| order.tops().collect()).unwrap_or_default()
+    }
+
+    /// How often a put or a pin of this project changed: what [Self::layers_on_top] is asked with later.
+    pub fn puts_revision(&self) -> u64 {
+        self.state.puts.revision()
+    }
+
+    /// The layers that came on top of those `track` showed at `revision` ([Self::puts_revision]), oldest first, when nothing
+    /// else about its own puts and pins changed since; None when it did, or a pin lies over them.
+    ///
+    /// The bands beneath are not asked about: an entry that changes one touches every track ([TouchedTracks::All](crate::TouchedTracks)).
+    pub fn layers_on_top(&self, track: TrackId, revision: u64) -> Option<Vec<Layer>> {
+        if !self.pin_layers(track).is_empty() {
+            return None;
+        }
+        let came = self.state.puts.came_on_top(track, revision)?;
+        Some(came.iter().filter_map(|s| self.layer_of(s.at, s.concurrent, None)).collect())
     }
 
     /// The layers of a track no put names, shown wherever one of `runs` is put, over any of its tracks, oldest
     /// first: a run's memory-only track (CORE-157), which no entry of the project names.
     pub fn run_layers(&self, runs: &BTreeSet<RunId>) -> Vec<Layer> {
-        let mut layers = self.stack_of(&|at, _| runs.contains(&at.run), None, None);
-        layers.retain(|l| l.hidden_by.is_none() && l.put().is_some());
-        layers
+        self.stack_of(Of::Runs(runs), None, Take::Shown)
     }
 
     /// Every track a put or a pin of this project's view shows, the bands beneath included.
     pub fn shown_tracks(&self) -> BTreeSet<TrackId> {
-        let own = self.state.puts.values().flat_map(|p| p.tracks.iter().copied());
-        let mut tracks: BTreeSet<TrackId> = own.chain(self.state.pins.keys().map(|(t, _)| *t)).collect();
+        let mut tracks: BTreeSet<TrackId> = self.state.puts.tracks().chain(self.state.pins.keys().map(|(t, _)| *t)).collect();
         for (_, model) in self.bands() {
             tracks.extend(model.shown_tracks());
         }
         tracks
     }
 
-    /// The layers the puts `shows` takes make in every band, with the pins of `track` when one is given; of one part
-    /// alone when one is given, a band whole in the part of its project.
-    fn stack_of(
-        &self,
-        shows: &dyn Fn(&FactRef, &crate::model::PutState) -> bool,
-        track: Option<TrackId>,
-        part: Option<Part>,
-    ) -> Vec<Layer> {
+    /// The layers of `of` in every band; of one part alone when one is given, a band whole in the part of its project.
+    fn stack_of(&self, of: Of<'_>, part: Option<Part<'_>>, take: Take) -> Vec<Layer> {
         let takes = |origin: ProjectId| part.is_none_or(|p| p.takes(origin));
         let mut layers = Vec::new();
         for (project, model) in self.bands().into_iter().filter(|(p, _)| takes(*p)) {
-            for mut l in model.stack_of(shows, track, None) {
+            for mut l in model.stack_of(of, None, take) {
                 l.source.via.insert(0, project);
                 layers.push(l);
             }
         }
-        let origin = |at: &FactRef, p: &crate::model::PutState| p.from.or_else(|| self.data_in(at.run)).unwrap_or(self.project);
-        let mut own = self.own_puts(&|at, p| shows(at, p) && takes(origin(at, p)));
+        let mut own = self.own_puts(of, part, take);
         // an own unranged put hides every band beneath: the newest shown one names it
         let hider = own.iter().rev().find(|l| l.hidden_by.is_none() && l.range.is_none()).and_then(Layer::put);
         if let Some(put) = hider {
@@ -221,8 +244,11 @@ impl ProjectModel {
                 l.hidden_by = Some(by);
             }
         }
+        if take == Take::Shown {
+            layers.retain(|l| l.hidden_by.is_none());
+        }
         layers.append(&mut own);
-        if let Some(track) = track {
+        if let Of::Track(track) = of {
             let pins = self
                 .pin_layers(track)
                 .into_iter()
@@ -239,28 +265,56 @@ impl ProjectModel {
         layers
     }
 
-    /// The layers this project's own puts that `shows` takes make, oldest first, those an unranged put hides
-    /// included and marked.
-    fn own_puts(&self, shows: &dyn Fn(&FactRef, &crate::model::PutState) -> bool) -> Vec<Layer> {
-        let puts = self.state.puts.iter().filter(|(at, p)| shows(at, p));
-        let listed: Vec<(FactRef, bool)> = puts.map(|(at, p)| (*at, p.range.is_none())).collect();
+    /// The layers this project's own puts of `of` make, oldest first; of one part alone when one is given.
+    fn own_puts(&self, of: Of<'_>, part: Option<Part<'_>>, take: Take) -> Vec<Layer> {
+        let part = part.filter(|p| !p.apart.is_empty());
+        if let (Of::Track(track), None, Take::Shown) = (of, part, take) {
+            let order = self.order_of(track);
+            let shown = order.iter().flat_map(|order| order.shown());
+            return shown.filter_map(|s| self.layer_of(s.at, s.concurrent, None)).collect();
+        }
+        let listed: Vec<(FactRef, &PutState)> = match of {
+            Of::Track(track) => self.state.puts.on(track).collect(),
+            Of::Runs(runs) => {
+                let puts = runs.iter().flat_map(|run| self.state.puts.range(facts_of(*run)));
+                puts.map(|(at, p)| (*at, p)).collect()
+            }
+        };
+        let origin = |at: FactRef, p: &PutState| p.from.or_else(|| self.data_in(at.run)).unwrap_or(self.project);
+        let listed = listed.into_iter().filter(|(at, p)| part.is_none_or(|part| part.takes(origin(*at, p))));
+        self.placed(listed)
+            .into_iter()
+            .filter(|p| take == Take::All || p.hidden_by.is_none())
+            .filter_map(|p| self.layer_of(p.at, p.concurrent, p.hidden_by))
+            .collect()
+    }
+
+    /// The order of the own puts of `track`, kept until they change; None for a track none shows.
+    fn order_of(&self, track: TrackId) -> Option<Cow<'_, Order>> {
+        self.state.puts.order(track, || {
+            let placed = self.placed(self.state.puts.on(track));
+            Order::new(placed.into_iter().filter(|p| p.hidden_by.is_none()).map(|p| (p.at, p.concurrent)))
+        })
+    }
+
+    /// `puts` of this project in order, each with what hides it among them.
+    fn placed<'p>(&self, puts: impl Iterator<Item = (FactRef, &'p PutState)>) -> Vec<put_order::Placed<FactRef>> {
+        let listed: Vec<(FactRef, bool)> = puts.map(|(at, p)| (at, p.range.is_none())).collect();
         let over = |at: FactRef| self.made.get(&at).map_or(&[][..], |m| m.over.as_slice());
         let key = |at: FactRef| (self.made.get(&at).map_or(Tick(0), |m| m.wall), at);
-        let placed = put_order::place(&listed, over, key);
-        placed
-            .into_iter()
-            .filter_map(|placed| {
-                let at = placed.at;
-                let p = self.state.puts.get(&at)?;
-                Some(Layer {
-                    run: at.run,
-                    by: Shows::Put(at),
-                    range: p.range,
-                    concurrent: placed.concurrent,
-                    source: self.source_of(at.run, p.from),
-                    hidden_by: placed.hidden_by.map(|put| Hider { project: self.project, put }),
-                })
-            })
-            .collect()
+        put_order::place(&listed, over, key)
+    }
+
+    /// The layer own put `at` makes; None for a put that shows nothing.
+    fn layer_of(&self, at: FactRef, concurrent: bool, hidden_by: Option<FactRef>) -> Option<Layer> {
+        let p = self.state.puts.get(&at)?;
+        Some(Layer {
+            run: at.run,
+            by: Shows::Put(at),
+            range: p.range,
+            concurrent,
+            source: self.source_of(at.run, p.from),
+            hidden_by: hidden_by.map(|put| Hider { project: self.project, put }),
+        })
     }
 }

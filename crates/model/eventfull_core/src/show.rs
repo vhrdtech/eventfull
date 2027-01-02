@@ -70,12 +70,12 @@ impl ProjectModel {
             }
         };
         for put in &s.hide {
-            let state = self.state.puts.remove(put).expect("a put to hide was checked to be shown");
+            let state = self.state.puts.remove(*put).expect("a put to hide was checked to be shown");
             self.state.withheld.insert(*put, state);
         }
         for put in &s.show {
             let state = self.state.withheld.remove(put).expect("a put to show was checked to be withheld");
-            self.state.puts.insert(*put, state);
+            self.state.puts.show(*put, state);
             self.prepared.remove(put);
         }
         let mut undo = Vec::with_capacity(items.len() + 1);

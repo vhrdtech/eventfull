@@ -19,7 +19,7 @@ use super::ProjectInner;
 use super::stream_tracks::OnlyInStreams;
 use crate::describe::{DescribeState, TrackOwner, is_grid, track_def_id};
 use crate::error::StoreError;
-use crate::read::project_index::{self, ProjectIndex};
+use crate::read::project_index;
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles, PieceSources as _, ProjectPieces};
@@ -128,7 +128,7 @@ fn ends_of(path: &Path, run: RunId, open: &Arc<OpenFiles>) -> Result<Option<Vec<
     let files = PieceFiles::pinned(path.to_path_buf(), Arc::clone(open))?;
     // the file's index, read once for all its runs
     let index = match files.pinned_id(true) {
-        Some(id) => Some(project_index::kept(&id, || ProjectIndex::read_file(&files.open(0)?))?),
+        Some(id) => Some(project_index::kept(&id, true, || files.open(0))?),
         None => None,
     };
     let owner = TrackOwner::Of(run.to_tape());

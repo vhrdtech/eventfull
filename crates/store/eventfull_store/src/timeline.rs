@@ -58,7 +58,7 @@ use crate::files::away::{apart, whole};
 use crate::hidden::Hidden;
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::keep_hole::{Gone, KeepHole};
-use crate::kept_timeline::KeptTracks;
+use crate::kept_timeline::{KeptTracks, LaneLayers};
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
 use crate::parts::{Need, RunIndex, Source, Stamp};
 use crate::read::{Damage, EventItem, OpenStreams, RunReader};
@@ -826,7 +826,7 @@ impl Cursor {
 /// Every track's layers merged on read, of one moment of the project; see the [module docs](self).
 pub struct Timeline {
     inner: Hidden<Arc<Inner>>,
-    layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>,
+    layers: Arc<LaneLayers>,
     built: Mutex<BTreeMap<LaneTrack, Arc<TimelineTrack>>>,
     /// The runs this timeline opened: each is checked against its files once per timeline, not once per track
     opened: Mutex<BTreeMap<RunId, Arc<RunIndex>>>,
@@ -852,7 +852,7 @@ impl Timeline {
         Self::new(Arc::clone(inner), layers).keeping(&tracks)
     }
 
-    pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
+    pub(crate) fn new(inner: Arc<Inner>, layers: Arc<LaneLayers>) -> Self {
         let marks = inner.marks();
         Self {
             inner: inner.into(),
@@ -873,7 +873,7 @@ impl Timeline {
 
     /// A timeline whose layers on another clock than their track's are [Missing::OtherClock], routes or not, each clock
     /// under its key: what the clock graph reads map tracks through.
-    pub(crate) fn without_routes(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
+    pub(crate) fn without_routes(inner: Arc<Inner>, layers: Arc<LaneLayers>) -> Self {
         Self { graph: None, ..Self::new(inner, layers) }
     }
 
@@ -970,7 +970,7 @@ impl Timeline {
 
     /// The layers of part `lane` of a track, oldest first; empty when it has none.
     pub fn lane_layers(&self, lane: LaneTrack) -> &[Layer] {
-        self.layers.get(&lane).map_or(&[], Vec::as_slice)
+        self.layers.get(&lane).map_or(&[], |l| l.as_slice())
     }
 
     /// Track `track` as its layers give it, in the part of the projects not kept apart ([Self::lane]).

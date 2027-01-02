@@ -42,6 +42,7 @@ RUNS=1070 KEEP=DIR cargo run --release -p eventfull_benchmarks -- remote-look SC
 SERIES=32 EVENTS=27 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
 LIVE_S=20 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
 STEPS=8 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
+[RUNS=100,1000] cargo run --release -p eventfull_benchmarks -- many-runs SCRATCH
 cargo run --release -p eventfull_benchmarks -- history SCRATCH [removed|shown|followed|asked]
 cargo run --release -p eventfull_benchmarks -- store-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]

@@ -5,6 +5,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ww_tape::{ByteSource, PieceTapes};
 use ww_tape_fs::follow::{ChainFiles, ChainFollower, FollowError, FollowFrom, FollowOptions, FollowWake, FollowedFile, LocalChain};
@@ -28,12 +29,25 @@ pub type BytesRead = BTreeMap<PathBuf, Vec<Range<u64>>>;
 #[derive(Debug, Default)]
 pub struct NotedFiles {
     notes: Arc<Notes>,
+    /// A store may be written through them, and reads as one over the file system does
+    is_written: bool,
 }
 
 impl NotedFiles {
+    /// For a store opened to write, whose every read goes as over the file system itself. By default they are opened to read
+    /// alone, as files of another PC are.
+    pub fn of_writer() -> Self {
+        Self { is_written: true, ..Self::default() }
+    }
+
+    /// How many bytes were read so far, bytes read twice counted twice.
+    pub fn bytes_read(&self) -> exact_units::Bytes<u64> {
+        exact_units::Bytes::new(self.notes.bytes.load(Ordering::Relaxed))
+    }
+
     /// What was read so far, bytes read twice once.
     pub fn read(&self) -> BytesRead {
-        let files = self.notes.0.held("no panic holds the notes");
+        let files = self.notes.files.held("no panic holds the notes");
         files
             .iter()
             .map(|(path, s)| (path.clone(), s.iter().map(|(from, to)| *from..*to).collect()))
@@ -43,12 +57,17 @@ impl NotedFiles {
 
 /// Per file the stretches read, each start with its end; no two touch, so there are never more than the file has gaps.
 #[derive(Debug)]
-struct Notes(Mutex<BTreeMap<PathBuf, BTreeMap<u64, u64>>>);
+struct Notes {
+    files: Mutex<BTreeMap<PathBuf, BTreeMap<u64, u64>>>,
+    /// The bytes of every read
+    bytes: AtomicU64,
+}
 
 impl Default for Notes {
     fn default() -> Self {
         // one for all stores that read through these files, whatever their choice of marks
-        Self(Mutex::new(Marks::Off.lock("noted.reads"), BTreeMap::new()))
+        let files = Mutex::new(Marks::Off.lock("noted.reads"), BTreeMap::new());
+        Self { files, bytes: AtomicU64::new(0) }
     }
 }
 
@@ -57,7 +76,8 @@ impl Notes {
         if len == 0 {
             return;
         }
-        let mut files = self.0.held("no panic holds the notes");
+        self.bytes.fetch_add(len as u64, Ordering::Relaxed);
+        let mut files = self.files.held("no panic holds the notes");
         if !files.contains_key(path) {
             files.insert(path.to_path_buf(), BTreeMap::new());
         }
@@ -191,6 +211,10 @@ impl StoreFiles for NotedFiles {
     #[cfg(any(unix, windows))]
     fn map(&self, path: &Path) -> Result<Box<dyn MapTape>, MapError> {
         FileSystem.map(path)
+    }
+
+    fn is_file_system(&self) -> bool {
+        self.is_written
     }
 
     fn name(&self) -> &'static str {

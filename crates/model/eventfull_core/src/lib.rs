@@ -145,7 +145,7 @@ pub use keep_overview::{OverviewChangeOwned, OverviewHeldOwned, OverviewNodesOwn
 #[cfg(feature = "std")]
 pub use keep_state::KeepState;
 #[cfg(feature = "std")]
-pub use layers::{Hider, Layer, Shows, Source};
+pub use layers::{Hider, Layer, Puts, Shows, Source};
 #[cfg(feature = "std")]
 pub use media::{
     MediaRefOwned, MediaStreamOwned, PacketOwned, SideDataOwned, SoundParamsOwned, StreamMediaOwned, StreamParamsOwned, StreamSetupOwned,

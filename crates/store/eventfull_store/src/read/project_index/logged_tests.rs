@@ -177,7 +177,7 @@ fn an_index_is_counted_again_with_the_whole_in_it() {
     let files = PieceFiles::pinned(path, crate::sources::default_open_files()).expect("pinned");
     let id = files.pinned_id(false).expect("the file's look");
     let file = files.open(0).expect("open");
-    let index = kept(&id, || ProjectIndex::read_file(&file)).expect("the index");
+    let index = kept(&id, true, || Ok(Arc::clone(&file))).expect("the index");
     let counted = || {
         let kept = KEPT.held("no panic holds the project indexes");
         kept.iter().find(|(_, k)| Arc::ptr_eq(&k.index, &index)).expect("kept").1.bytes
