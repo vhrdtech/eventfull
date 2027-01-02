@@ -53,8 +53,8 @@ jobs:
     name: just test
     runs-on: ubuntu-latest
     container: archlinux:latest
-    # just over 60 minutes without a cache, and a job cut off saves none
-    timeout-minutes: 90
+    # about 95 minutes without a cache, which GitHub drops above 10 GB a repository, and a job cut off saves none
+    timeout-minutes: 150
     steps:
       - run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
