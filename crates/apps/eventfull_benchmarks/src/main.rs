@@ -30,6 +30,8 @@
 //!   with a reader that stops following (`--writer`: the writer alone).
 //! - `keep-rules [holes|late|push]`: questions over up to 100 000 holes that keep rules left, ns each, entry bytes of late items, and MB/s of samples
 //!   pushed into a project in memory.
+//! - `keep-soak DIR [SECONDS | check] [--window-on-disk] [--slow-judge]`: a series under a keep rule recorded at a rate, a row
+//!   a minute, then read back bit for bit (`keep_soak.rs` has the settings).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
 //! - `bank [SCRATCH]`: a simulation of 10,000 signals as a bank of digital signals (CORE-284): time to write a change,
@@ -116,6 +118,7 @@ mod heatmap_lane;
 mod history;
 mod inputs;
 mod keep_rules;
+mod keep_soak;
 mod late_items;
 mod lineage;
 mod live;
@@ -578,6 +581,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;
         }
         Some("selfperf") => selfperf::run(args.get(2).map_or(".", String::as_str))?,
+        Some("keep-soak") => keep_soak::run(args.get(2..).unwrap_or_default())?,
         Some("keep-rules") => keep_rules::run(args.get(2).map(String::as_str))?,
         Some("memory-run") => {
             let writer = args.get(2).map(String::as_str) == Some("--writer");
