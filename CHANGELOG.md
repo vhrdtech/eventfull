@@ -322,6 +322,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A selected lane on a mapped clock with data before the view's zero no longer hangs the app (TL-396).
 - A drop under a keep rule no longer takes longer the longer the run is (CORE-277).
 - A missing piece file reads as lost after a reopen to write, no longer as let go of (CORE-277).
 - Pieces behind one that a power failure tore are read, and the run goes on behind them (CORE-277).

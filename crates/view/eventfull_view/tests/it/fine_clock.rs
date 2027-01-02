@@ -161,6 +161,19 @@ fn steps_and_snaps_through_a_map_go_by_exact_places() {
     });
 }
 
+/// Most imported files lie before the view's zero.
+#[test]
+fn places_before_zero_come_back_to_their_tick() {
+    let rate = Ratio64::new(1, 1_000).expect("a rate");
+    let segment = MapSegment::new(Tick(-4_000), None, Tick(-4), rate, 0).expect("a segment");
+    let map = ClockMap::new(FINE, HOST, vec![segment]).expect("a map");
+    let clock = StepClock::Mapped(eventfull_store::LayerPlace::new(Arc::new(map)));
+    for t in -3_005..=3_005 {
+        let m = clock.moment_on_view(t).expect("in the map");
+        assert_eq!((clock.lane_from(m), clock.lane_to(m)), (Some(t), Some(t)), "tick {t}");
+    }
+}
+
 #[test]
 fn the_pointer_lands_on_the_finest_tick_told_apart() {
     let fine = [FineClock::new(&ps(), Arc::new(map(Some(1_000_000)))).expect("a clock of time")];

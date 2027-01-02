@@ -204,7 +204,8 @@ fn first_where(p: &LayerPlace, m: Moment, holds: impl Fn(Moment) -> bool) -> i64
     // every tick placed in the tick of `m` lies between the two
     let (mut lo, mut hi) = (p.from_track(floor), p.from_track(floor.saturating_add(1)));
     while lo < hi {
-        let mid = lo.midpoint(hi);
+        // rounded down, never towards zero: at `hi` itself the search would not shrink
+        let mid = lo.saturating_add_unsigned(hi.abs_diff(lo) / 2);
         if at(mid).is_none_or(&holds) {
             hi = mid;
         } else {
