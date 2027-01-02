@@ -50,6 +50,7 @@ mod keep_hole;
 mod kept;
 mod kept_timeline;
 mod kinds;
+mod lane_items;
 pub mod layout;
 pub mod lineage;
 pub mod live;
@@ -141,6 +142,10 @@ pub use judge::{JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk,
 pub use keep_around::{AroundFlags, AroundItem, AroundItems, AroundJudge, AroundNow, JOINED_MAX};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use kept::KeptSpanOf;
+pub use lane_items::{
+    ASK_CLOCKS_MAX, ASK_LANES_MAX, ASK_RANGES_MAX, ClockRanges, ItemsAsk, ItemsPage, ItemsRefused, LaneAsk, LaneEnd, LaneItems,
+    LaneItemsLimits, LaneItemsStats, LanePart, LaneRanges, LaneStamp, PageToken,
+};
 pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
     CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,

@@ -482,6 +482,9 @@ impl StreamFollow {
 /// One run of the project file as the follower reads it.
 struct RunFollow {
     run: RunId,
+    /// Which session of the run it follows, a number given once in a process ([Session::place](crate::store::Session::place)):
+    /// its tracks' changes are counted anew from there
+    place: u64,
     /// What its definitions say, as far as they were taken: the rest by [Self::settle], before anything reads it
     described: Described,
     /// How many of the follower's common definitions [Self::described] took
@@ -518,6 +521,7 @@ impl RunFollow {
     fn new(run: RunId, project: OwnerId) -> Self {
         Self {
             run,
+            place: crate::store::Session::place(),
             described: Self::described_new(run, project),
             common_taken: 0,
             pending: Vec::new(),
@@ -588,6 +592,7 @@ impl RunFollow {
     /// Let go of the run's chunks, logged items, state records and shared definitions: it is closed, and read from its
     /// files.
     fn forget(&mut self) {
+        self.place = crate::store::Session::place();
         self.tracks = BTreeMap::new();
         self.log = LogReader::default();
         self.records = TrackRecords::new();
@@ -765,7 +770,10 @@ impl RunFollow {
                 described.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key),
                 sealed,
                 (open, state),
-                followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
+                (
+                    self.place,
+                    followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
+                ),
                 tail,
             );
             tracks.insert(id, snap);

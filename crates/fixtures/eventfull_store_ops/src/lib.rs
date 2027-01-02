@@ -20,6 +20,9 @@
 //! Keep rules of a track being written (CORE-277) have [KeepOp] and [check_keeps], and the property test
 //! `tests/it/keeps.rs`; a rule at work on a track has [WindowOp] and [check_windows], and `tests/it/windows.rs`.
 //!
+//! The items of several lanes with a stamp each (CORE-288) have [LaneOp] and [check_lanes], and the property test
+//! `tests/it/lanes.rs`; [check], [check_shows] and [check_windows] ask for them too.
+//!
 //! A bank of digital signals (CORE-284) has [BankOp] and [check_banks], and the property test `tests/it/banks.rs`.
 
 mod banks;
@@ -27,6 +30,7 @@ mod drive;
 mod dropping;
 mod joined;
 mod keeps;
+mod lanes;
 mod marks;
 mod model;
 mod ops;
@@ -40,6 +44,7 @@ pub use dropping::{
     DROPPING_OPS_MAX, DROPPING_TRACKS, DroppingMismatch, DroppingOp, DroppingSeen, check_dropping, decode_dropping, encode_dropping,
 };
 pub use keeps::{HoleLook, KEEP_ITEMS, KEEP_OPS_MAX, KeepLook, KeepOp, KeepsMismatch, KeepsSeen, check_keeps, decode_keeps, encode_keeps};
+pub use lanes::{LANE_OPS_MAX, LANE_RUNS_MAX, LANE_TRACKS, LaneOp, LanesMismatch, LanesSeen, check_lanes};
 pub use marks::{MARK_OPS_MAX, MARK_RUNS, MarkMoved, MarkOp, MarksMismatch, MarksSeen, Written, check_marks, decode_marks, encode_marks};
 pub use model::{Applied, Item, Model, RunModel};
 pub use ops::{OPS_MAX, Op, PAYLOAD_BYTES_MAX, RUNS_MAX, TRACKS_MAX, decode, encode};

@@ -22,7 +22,7 @@ use crate::live::OpenPart;
 use crate::read::{Damage, EventItem, ItemColumns};
 
 /// A stretch of ticks and the run that owns it: an index into the timeline track's runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Owned {
     /// Half-open and never empty, but that one ending at the last tick, `i64::MAX`, holds that tick too: no tick after
     /// it could end the span. So the instant there is a span of its one tick.
@@ -170,10 +170,10 @@ pub(crate) fn owned_parts(owned: &[Owned], run: usize, span: TickSpan, range: Op
 pub const READ_ALLOC_BYTES_MAX_DEFAULT: usize = 256 << 20;
 
 /// Decodes a sealed part again from its item at place `place` on, filtered the same way.
-pub(crate) type Again = Box<dyn Fn(usize) -> Result<Loaded, StoreError>>;
+pub(crate) type Again = Box<dyn Fn(usize) -> Result<Loaded, StoreError> + Send>;
 
 /// Whether a sealed part's chunk still reads: false once its verdict answers damage.
-pub(crate) type Readable = Box<dyn Fn() -> bool>;
+pub(crate) type Readable = Box<dyn Fn() -> bool + Send>;
 
 /// What a sealed part needs to be let go and taken again, and to be checked while held.
 pub(crate) struct Sealed {
@@ -213,7 +213,7 @@ impl core::fmt::Debug for Loaded {
 }
 
 /// One source's parts in order of first start: the first start of each never comes before the one before it.
-pub(crate) trait PartStream {
+pub(crate) trait PartStream: Send {
     /// The first start of the next part, None when there is none; may pass over parts with nothing to show, without
     /// reading them.
     fn next_first(&mut self) -> Option<i64>;

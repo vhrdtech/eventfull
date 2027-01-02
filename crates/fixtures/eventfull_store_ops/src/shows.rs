@@ -17,10 +17,13 @@ use eventfull_core::{
     type_ref_owned,
 };
 use eventfull_store::check::{Check, Verdict, check};
-use eventfull_store::{Aborted, CallMadeError, CloseAs, PreparedPut, ProjectLayout, ProjectOptions, Store, StoreError, StoreOptions};
+use eventfull_store::{
+    Aborted, CallMadeError, CloseAs, LaneTrack, PreparedPut, ProjectLayout, ProjectOptions, Store, StoreError, StoreOptions,
+};
 use eventfull_time::Tick;
 
 use crate::drive::{host, options, record, track_def};
+use crate::lanes::LaneAsker;
 use crate::ops::Bytes;
 
 /// Runs of a sequence, a bit of a byte each.
@@ -143,6 +146,8 @@ pub enum ShowsMismatch {
     Differs { after: ShowOp, is: Box<Look>, want: Box<Look> },
     /// The project's state is not what its entries make.
     State { after: Option<ShowOp>, check: Box<Check> },
+    /// The items of lanes are not the timeline's, or a stamp stood for others.
+    Lanes { after: ShowOp, why: String },
 }
 
 /// Operations from `bytes`, at most [SHOW_OPS_MAX]: four bytes each, missing ones read as 0.
@@ -229,6 +234,9 @@ fn check_in(layout: ProjectLayout, ops: &[ShowOp]) -> Result<ShowsSeen, ShowsMis
         if is != want {
             return Err(ShowsMismatch::Differs { after: op, is: Box::new(is), want: Box::new(want) });
         }
+        let pinned: Vec<LaneTrack> = project.runs.iter().map(|(run, _)| LaneTrack::of(the_track()).pinned(*run)).collect();
+        let asked = project.asker.check(&project.store, &pinned);
+        asked.map_err(|why| ShowsMismatch::Lanes { after: op, why })?;
     }
     project.reopen(None)?;
     Ok(seen)
@@ -577,6 +585,11 @@ fn value_of(n: usize) -> u8 {
     u8::try_from(n).expect("SHOW_OPS_MAX edits fit in a byte")
 }
 
+/// The track every run writes.
+fn the_track() -> TrackId {
+    eventfull_store::describe::track_def_id(&track_def(0, 0, (1, 1), false))
+}
+
 /// A project with the runs written into it.
 struct Project {
     layout: ProjectLayout,
@@ -585,6 +598,7 @@ struct Project {
     runs: Vec<(RunId, Option<FactRef>)>,
     /// The id of each item, by the edit that made it; the first is made by an edit of its own
     items: BTreeMap<EntryRef, usize>,
+    asker: LaneAsker,
 }
 
 impl Project {
@@ -606,6 +620,7 @@ impl Project {
         Ok(Self {
             layout,
             path,
+            asker: LaneAsker::new(&store, 1),
             store,
             runs: Vec::new(),
             items: BTreeMap::from([(id, 0)]),
@@ -666,8 +681,7 @@ impl Project {
                     return Err(StoreError::Refused(eventfull_store::Refused::NothingToUndo));
                 };
                 let put = put.ok_or(StoreError::Refused(eventfull_store::Refused::NothingToUndo))?;
-                let def = track_def(0, 0, (1, 1), false);
-                self.store.withdraw(put, &[eventfull_store::describe::track_def_id(&def)])
+                self.store.withdraw(put, &[the_track()])
             }
             ShowOp::Item { change } => match change {
                 Change::Keep => Ok(()),
@@ -737,6 +751,7 @@ impl Project {
             return Err(ShowsMismatch::State { after, check: Box::new(check) });
         }
         self.store = Store::open(&self.path, Self::options(self.layout)).map_err(failed)?;
+        self.asker = LaneAsker::new(&self.store, 1);
         Ok(())
     }
 

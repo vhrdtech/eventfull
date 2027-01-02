@@ -1207,7 +1207,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// How many blocks and pages of puts reads found lost: a read that saw it change reads again.
-    pub(super) fn lost_found(&self) -> usize {
+    pub(crate) fn lost_found(&self) -> usize {
         let reads = self.state_reads();
         reads.lost.len() + reads.lost_pages.len()
     }

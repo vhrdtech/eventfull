@@ -12,7 +12,7 @@ use crate::project::keep_apply::{HeldPastRule, KeepRuleSet};
 use crate::store::{Inner, Store};
 
 /// A stretch that a keep rule let go of ([HoleWhy::Dropped](crate::HoleWhy::Dropped)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeepHole {
     /// Where its items started, on the run's clock.
     pub span: TickSpan,
@@ -30,7 +30,7 @@ pub struct KeepHole {
 
 /// Why a keep rule let go of a stretch: [DropWhy](eventfull_core::DropWhy) without the judges' names, which the run's state has
 /// ([KeepState::holes](eventfull_core::KeepState::holes)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum KeepHoleWhy {
     /// Past the window, given here.

@@ -88,6 +88,10 @@ fn a_gap_is_a_hole_no_layer_owns(b) {
     let part = t.track(rx_id()).expect("track").items(Some(span(200, 520))).expect("items");
     assert_eq!(part.holes, [Hole { layer: run, run, span: span(200, 500), why: HoleWhy::Gap }]);
     assert_eq!(part.items.iter().map(|i| i.start).collect::<Vec<_>>(), [500, 510]);
+    // a range that only meets the gap at an end holds none of its ticks
+    for beside in [span(500, 520), span(80, 95)] {
+        assert_eq!(t.track(rx_id()).expect("track").items(Some(beside)).expect("items").holes, [], "{beside:?}");
+    }
 }
 }
 

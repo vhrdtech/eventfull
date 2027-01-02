@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use eventfull_store::{
     AroundItems, AroundJudge, BankCursor, BankReader, BankWriter, BlobReader, BlobWriter, EventReads, EventsWriter, GridTiles, HeldRun,
-    InputReader, JoinedItems, JoinedRun, Judge, LiveRun, LiveTrack, MapTrackWriter, MemoryBound, OpenedRun, PathWatch, ProjectFile,
-    RunCursor, RunOpener, RunReader, RunSnapshot, RunWriter, SeriesWriter, Store, StoreError, StoreOptions, StoreSnapshot, StoreWriter,
-    Subscription, Timeline, TimelineSeries, TimelineTrack,
+    InputReader, JoinedItems, JoinedRun, Judge, LaneItems, LiveRun, LiveTrack, MapTrackWriter, MemoryBound, OpenedRun, PathWatch,
+    ProjectFile, RunCursor, RunOpener, RunReader, RunSnapshot, RunWriter, SeriesWriter, Store, StoreError, StoreOptions, StoreSnapshot,
+    StoreWriter, Subscription, Timeline, TimelineSeries, TimelineTrack,
 };
 use eventfull_store_consumer::{App, close_beside};
 
@@ -22,7 +22,7 @@ const _: () = {
     assert_send_sync::<(RunWriter, EventsWriter, BankWriter, MapTrackWriter, GridTiles<f32>, BlobWriter)>();
     assert_send_sync::<(RunOpener, OpenedRun, HeldRun, RunReader, JoinedRun, JoinedItems, EventReads, BankReader, BlobReader)>();
     assert_send_sync::<(RunCursor, BankCursor, InputReader, LiveRun, LiveTrack, RunSnapshot)>();
-    assert_send_sync::<(Timeline, TimelineTrack, TimelineSeries)>();
+    assert_send_sync::<(Timeline, TimelineTrack, TimelineSeries, LaneItems)>();
     assert_send_sync::<(Judge, AroundJudge, AroundItems)>();
 };
 

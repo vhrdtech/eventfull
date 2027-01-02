@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TouchedTracks` names up to `TOUCHED_TRACKS_MAX` tracks, else all; `ProjectModel::touched` gives those of an entry (CORE-286).
 - A subscription more than `TOUCHED_ENTRIES_MAX` calls behind is told that any track may have changed (CORE-286).
 - Cursors, packet readers, lanes and the storage page read again only when a call touched their tracks (CORE-286).
+- `Store::lane_items` answers items of many lanes over ranges at one version, with stamps that tell which changed (CORE-288).
 - Keep rules in a project file: a track's pieces are files in a folder, the oldest deleted (CORE-277).
 - A project with a track in `Pieces` needs core wire `w4.27`; an older build refuses it (CORE-277).
 - `KeepRuleSet::writes_window`: with `KeptWhileRecording` the whole window lies on disk so far (CORE-277).
@@ -241,6 +242,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A read over a range that only touches a gap no longer tells an empty hole at its edge (CORE-288).
 - A series being written shows what its keep rule let go of first as a hole (CORE-277).
 - Each piece file that could not be deleted stays told in `Undeleted`, whatever other deletes do (CORE-277).
 - A labelled copy of a piece file is never deleted in the piece's place (CORE-277).

@@ -401,6 +401,11 @@ impl ChunkList {
         }
     }
 
+    /// Chunks that reads found bad so far.
+    pub(crate) fn bad_chunks(&self) -> u32 {
+        self.dir.verdicts().bad_chunks()
+    }
+
     /// The verdict cell of chunk `c` of the list.
     pub(crate) fn cell(&self, c: &ChunkLoc) -> Cell {
         self.dir.verdicts().cell(c.first_item)
@@ -1221,6 +1226,8 @@ pub struct LiveTrack {
     log_written: Arc<AtomicU64>,
     /// Its run's pieces are in memory, the only copy
     memory: bool,
+    /// Which live track of the process it is: a reopened run's count their changes from 0 again
+    place: u64,
 }
 
 /// How a live track's open items become final.
@@ -1594,6 +1601,7 @@ impl LiveTrack {
             tail_damage_places: 0,
             memory: self.memory,
             state: self.def.repeat.state().is_some(),
+            place: self.place,
         }
     }
 
@@ -1689,18 +1697,28 @@ pub struct TrackSnapshot {
     memory: bool,
     /// A state track: its items are puts, in no chunk
     state: bool,
+    /// Which live track of the process it is of, or which session of the run a follower follows: each counts
+    /// [Self::version] from 0
+    place: u64,
 }
 
 impl TrackSnapshot {
+    /// Tells `h` which items it holds: two snapshots of a run's track that tell the same hold the same items.
+    pub(crate) fn mark(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        (self.place, self.version, self.tail_damage_places, self.len()).hash(h);
+    }
+
     /// A track of a run another process writes, as a follower reads it ([crate::follow]): no item of it is stable
-    /// past the sealed ones, none came late here. `open` comes with whether it is a state track's.
+    /// past the sealed ones, none came late here. `open` comes with whether it is a state track's;
+    /// `version` counts from 0 in the session that `place` names.
     pub(crate) fn followed(
         id: TrackId,
         number: u32,
         clock: Option<ClockKey>,
         sealed: ChunkList,
         (open, state): (Arc<OpenChunk>, bool),
-        version: u64,
+        (place, version): (u64, u64),
         (tail_damage, tail_damage_places): (Vec<Damage>, u64),
     ) -> Self {
         Self {
@@ -1718,6 +1736,7 @@ impl TrackSnapshot {
             // another process writes it: to a file, the only home two processes share
             memory: false,
             state,
+            place,
         }
     }
 
@@ -2365,6 +2384,7 @@ impl LiveRun {
             log_written: Arc::clone(&self.log_written),
             gone,
             memory: self.memory,
+            place: crate::store::Session::place(),
             waits: TrackWaits::new(self.verdicts.marks()),
             state: Mutex::new(self.verdicts.marks().lock("live.track"), TrackState::new(sealed)),
             notify: Arc::clone(&self.notify),
