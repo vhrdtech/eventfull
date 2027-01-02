@@ -67,6 +67,8 @@ pub(crate) struct PiecesWriter {
 const AHEAD_ITEMS_MIN: u64 = 4096;
 /// Pieces as the last one by which it says so: at 200 MB/s and pieces of 4 MiB half of them last 2.5 s, longer than a slow sync.
 const AHEAD_PIECES: u64 = 256;
+/// Chunks that count as a piece until one is finished, so that a track's start does not wait for entry after entry.
+const FIRST_PIECE_CHUNKS: u64 = 4;
 
 impl PiecesWriter {
     pub(crate) fn new(project: Arc<ProjectInner>, key: OwnKey, told: Arc<OwnTold>, piece_bytes: u64) -> Self {
@@ -164,8 +166,8 @@ impl PiecesWriter {
         self.told.in_memory() && (starts_rule || self.after.is_none() && self.told.covers())
     }
 
-    /// Cut `chain` here, its next item being `next`. The close names the piece files let go of, which are deleted after it.
-    pub(crate) fn cut(&mut self, chain: &mut Chain, next: u64) -> Result<(), StoreError> {
+    /// Cut `chain` here, before the chunk of the items `next` up to `end`. The close names the piece files let go of, which are deleted after it.
+    pub(crate) fn cut(&mut self, chain: &mut Chain, (next, end): (u64, u64)) -> Result<(), StoreError> {
         self.items = (0, self.items.0);
         if self.folder.is_some() {
             let in_memory = self.next_in_memory && self.told.in_memory();
@@ -174,7 +176,7 @@ impl PiecesWriter {
                 chain.sync_bytes()?;
                 chain.held_pieces().wait_synced().map_err(fs_err)?;
             }
-            self.is_in_memory = in_memory && self.say_in_memory(next)?;
+            self.is_in_memory = in_memory && self.say_in_memory(next, end)?;
             chain.held_pieces().take_new(self.is_in_memory);
             for deleted in self.told.take_deleted() {
                 chain.deleted(deleted);
@@ -262,10 +264,11 @@ impl PiecesWriter {
         self.after.is_some_and(|after| first > after || after == i64::MIN)
     }
 
-    /// Have an entry say that the items before number `end` may be in memory only, unless one does. False where no rule holds them
+    /// Have an entry say that the items before number `end`, those of a chunk from `next` on, may be in memory only, unless one does. False where no rule holds them
     /// there.
-    fn say_in_memory(&mut self, end: u64) -> Result<bool, StoreError> {
-        let items = self.items.0.max(self.items.1);
+    fn say_in_memory(&mut self, next: u64, end: u64) -> Result<bool, StoreError> {
+        let first = (end - next).saturating_mul(FIRST_PIECE_CHUNKS);
+        let items = self.items.0.max(self.items.1).max(first);
         let ahead = items.saturating_mul(AHEAD_PIECES).max(AHEAD_ITEMS_MIN);
         let before = end.saturating_add(ahead);
         let said = self.told.said_before();
@@ -309,7 +312,7 @@ impl PiecesWriter {
     pub(crate) fn before_chunk(&mut self, chain: &Chain, (next, end): (u64, u64), first: i64) -> Result<(), StoreError> {
         if self.is_in_memory {
             // one said before holds on whatever became of its rule
-            self.say_in_memory(end)?;
+            self.say_in_memory(next, end)?;
         } else if self.is_said && chain.held_pieces().seqs()?.is_empty() {
             self.project.say_beside(self.key, &self.told, None)?;
             (self.is_said, self.asked) = (false, None);

@@ -259,6 +259,7 @@ impl SeriesTrack {
     fn before_own_chunk(&mut self, shared: &Shared, ticks: Option<(i64, i64)>) -> Result<(), StoreError> {
         let next = self.start_at(self.next_index);
         let own = self.own.as_mut().expect("called for a series with its own chain");
+        let items = (self.next_index, self.next_index + self.open.open_frames());
         let of_rules = match (own.of.pieces(), ticks) {
             (Some(p), Some(ticks)) => p.cut_due(&mut own.chain, ticks),
             _ => false,
@@ -266,7 +267,7 @@ impl SeriesTrack {
         if of_rules || own.chain.cut_due(Some(own.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
             match own.of.pieces() {
-                Some(p) => p.cut(&mut own.chain, self.next_index)?,
+                Some(p) => p.cut(&mut own.chain, items)?,
                 None => own.chain.cut()?,
             }
             shared.sync_stream(&mut own.chain)?;
@@ -274,7 +275,7 @@ impl SeriesTrack {
         }
         shared.sync_stream(&mut own.chain)?;
         match (own.of.pieces(), ticks) {
-            (Some(p), Some((first, _))) => p.before_chunk(&own.chain, (self.next_index, self.next_index + self.open.open_frames()), first),
+            (Some(p), Some((first, _))) => p.before_chunk(&own.chain, items, first),
             _ => Ok(()),
         }
     }

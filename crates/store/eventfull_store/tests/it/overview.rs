@@ -57,7 +57,7 @@ fn samples(from: i64, to: i64) -> Vec<i32> {
 }
 
 /// A run of `store` with a series of a sample each millisecond in pieces of its own, nothing in it.
-fn series(store: &Store, rule: KeepRule) -> (W<StoreWriter>, (RunId, TrackId)) {
+pub(crate) fn series(store: &Store, rule: KeepRule) -> (W<StoreWriter>, (RunId, TrackId)) {
     let mut w = W::new(store.begin_run(&common::run_record(8), RunOptions::deterministic()).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let def = crate::refresh::ms_series(0);

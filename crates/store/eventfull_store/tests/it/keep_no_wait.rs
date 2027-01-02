@@ -151,6 +151,23 @@ fn a_writer_waits_for_a_disk_that_lacks_its_most() {
     store.close().expect("closed");
 }
 
+/// The first numbers said to be in memory reach past the first chunks, however many items one has: a track's start waits for one
+/// entry, not for one a chunk.
+#[test]
+fn a_tracks_start_waits_for_no_further_numbers() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = open(root.path());
+    let (mut w, key) = crate::overview::series(&store, window(None, Some(64 * MIB)));
+    for _ in 0..8 {
+        w.push_samples(20, &[7_i32; 50_000]).expect("pushed");
+        w.seal_all().expect("sealed");
+    }
+    let now = store.keep_now(key).expect("its rule");
+    assert!(now.in_memory.get() > 0, "{now:?}");
+    assert_eq!(now.waits.numbers.times, 0, "{:?}", now.waits);
+    w.close(CloseAs::Closed).expect("closed");
+}
+
 /// A sync that fails beside the writer ends its track: a later push or the close says so, and nothing behind it is deleted.
 #[test]
 fn a_sync_that_fails_reaches_the_writer() {

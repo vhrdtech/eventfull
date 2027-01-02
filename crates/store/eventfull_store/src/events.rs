@@ -90,17 +90,17 @@ impl OwnEvents {
     /// ended in it), then what the run added since the chain last took it. Every cut of the chain is made here or at
     /// its close.
     fn before_chunk(&mut self, shared: &Shared, head: &ChunkHead, starts: (i64, i64)) -> Result<(), StoreError> {
+        let first = head.first_item.get();
+        let items = (first, first + u64::from(head.count));
         let of_rules = self.pieces.as_mut().is_some_and(|p| p.cut_due(&mut self.chain, starts));
         if of_rules || self.chain.cut_due(Some(head.track_number.get()), shared.describe_len.load(Ordering::Acquire)) {
             self.end_tree()?;
             match &mut self.pieces {
-                Some(p) => p.cut(&mut self.chain, head.first_item.get())?,
+                Some(p) => p.cut(&mut self.chain, items)?,
                 None => self.chain.cut()?,
             }
         }
         shared.sync_stream(&mut self.chain)?;
-        let first = head.first_item.get();
-        let items = (first, first + u64::from(head.count));
         self.pieces.as_mut().map_or(Ok(()), |p| p.before_chunk(&self.chain, items, starts.0))
     }
 
