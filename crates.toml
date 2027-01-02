@@ -112,6 +112,15 @@ eventfull_feed_api = { layer = "model", no_std = true, wasm = true, desc = "The 
 eventfull_look = { layer = "model", no_std = true, wasm = true, desc = "How items of a type are shown, as data: the line in a lane, the details, the class, the severity and the fields, without code of the module that made them", deps = [
     "eventfull_module_api",
 ] }
+eventfull_marks_api = { layer = "model", no_std = true, wasm = true, desc = "The contract between a window and whoever answers it about a project: tracks, runs, clocks, user items, items of lanes and types, checked and within named limits", deps = [
+    "eventfull_core",
+    "eventfull_time",
+] }
+eventfull_source = { layer = "model", wasm = true, desc = "A project as a window sees it, wherever it lies: one trait, the source over a link to another PC, the pages of an answer checked, an app's own edits laid over", deps = [
+    "eventfull_core",
+    "eventfull_marks_api",
+    "eventfull_time",
+] }
 eventfull_matches = { layer = "model", no_std = true, wasm = true, desc = "Which items or stretches of a track match a filter: judged in pieces in any order, shared snapshots, verdict, count and next match of any range", deps = [
     "eventfull_time",
 ] }
@@ -310,6 +319,14 @@ eventfull_query = { layer = "view", wasm = true, desc = "Typed questions over an
     "eventfull_store",
     "eventfull_time",
     "eventfull_view",
+] }
+eventfull_home = { layer = "view", wasm = true, desc = "An open project answering windows, here and over links: asks to pages of one version with stamps, a grant for each window, every limit", deps = [
+    "eventfull_core",
+    "eventfull_marks_api",
+    "eventfull_query",
+    "eventfull_source",
+    "eventfull_store",
+    "eventfull_time",
 ] }
 eventfull_query_mcp = { layer = "view", desc = "eventfull_query's questions as MCP tools over any byte stream, for agents", deps = [
     "eventfull_query",
@@ -810,6 +827,13 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_pipeline_testkit",
     "eventfull_program_testkit",
     "eventfull_signal_store",
+    "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_source_testkit = { layer = "fixtures", desc = "Tests only: what every source of a window promises, as tests over a made-up project", deps = [
+    "eventfull_core",
+    "eventfull_marks_api",
+    "eventfull_source",
     "eventfull_store",
     "eventfull_time",
 ] }

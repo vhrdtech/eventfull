@@ -14,6 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w0.0` (SRC-2).
+- `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
+- `eventfull_home`: `LocalSource` answers a window from an open store, `Answerer` gives the pages (SRC-4).
+- `Home` answers many windows over links, each with a `Grant` that can change while connected, within `HomeLimits` (SRC-4).
+- `FarSource`: a `ViewSource` over a link that may be late, break, repeat and reorder (SRC-5).
+- `ProjectFile::with_state` reads a project's state in place, without a copy (SRC-4).
+- `Store::has_overview`: whether an overview is left of items that a keep rule dropped (SRC-4).
 - **Breaking:** `LaneActionGroup::Orientation` puts a host's entries in the Orientation group of a lane's menu; exhaustive matches add it (TL-389).
 - A lane's menu says a mounting off right angles as roll, pitch and yaw in degrees (TL-389).
 - `Turn::roll_pitch_yaw`, `Turn::words` and `AxisDirection::along` give a turn's angles, their words and a direction's axis (TL-389).

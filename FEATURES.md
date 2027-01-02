@@ -72,6 +72,10 @@ checked against the code on 3 Dec 2026.
 | `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
+| `eventfull_marks_api` | The contract of a window with whoever answers it about a project: asks, pages, stamps, news, the messages of a link, every limit. no_std, builds for WASM. |
+| `eventfull_source` | A project as a window sees it, wherever it lies: the trait `ViewSource`, `FarSource` over a link, pages joined and checked, an app's own edits over the answers. Builds for WASM. |
+| `eventfull_home` | An open project that answers windows: asks to pages, `Home` for windows over links with a grant each, the source of a window in the same program. Builds for WASM. |
+| `eventfull_source_testkit` | Tests only: what every `ViewSource` promises, as tests over a made-up project. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
 | `eventfull_query_mcp` | Those questions as MCP tools for agents, over any byte stream: replies of a bounded size, texts of a file marked as data. |
 | `eventfull_project_args` | The command line of `ef`, a type per command with the question it asks, live completion. |
@@ -6570,6 +6574,54 @@ the same name was dropped (see below).
   - Where: `eventfull_query/src/` (`buckets.rs`, `histogram.rs`, `spectrum.rs`, `search.rs`, `compare.rs`, `times.rs`,
     `budget.rs`), `eventfull_project_cli/src/render/figures.rs`.
   - Tested: `eventfull_query/tests/it/analysis.rs`, `eventfull_project_cli/tests/it/asks.rs`.
+
+## Window and home (`SRC`)
+
+A window asks for what it shows, and gets the same answers whether the project lies in its program or on another PC.
+
+- ✅ **SRC-2 marks-contract**
+  - A window asks about the project, its clocks, tracks, runs, user items, the items of lanes and the definitions of types. An
+    answer comes in pages, all of one version of the project, which each page names; else the ask is refused by name.
+  - Each answer, and each lane of items, has a stamp. An ask that names it is answered `Same` while nothing changed.
+  - `News` names the tracks and runs that moved, and holds no data. The window asks again with its stamps.
+  - `Up` and `Down` are the messages of a link, numbered both ways. Reading one checks it against `limits` before use.
+  - The wire line is `w0.0`. Both sides of a link need the same hash of the contract, which their `Hello` names.
+  - 📋 The step to `w1.0`, in the release whose windows ask other PCs: `wire = "w1.0"`, the crate in the justfile's
+    `saved_crates` with its first snapshot, and `own_snapshot!()` in place of `source_bundle!()`. Then a test that reads
+    the bytes this release writes, and each type reviewed for growth once more. Types of `eventfull_core` and `ww_tape`
+    that a page carries need one rule: a newer revision of theirs goes only to a side that said it reads it.
+  - 📋 Lanes as numbers to draw (`Bins`, `Columns`, `Grid`) in a contract of their own, still `w0.0`.
+  - 📋 An ask for what a path of the project holds.
+  - Where: `eventfull_marks_api/src/`. Tested: `eventfull_marks_api/tests/it/` (every limit, damaged bytes, messages of a
+    later release).
+- ✅ **SRC-3 view-source**
+  - `ViewSource` is the one trait a window uses: `want` what a view shows, `get` each answer with how fresh it is. An answer
+    stays the same `Arc` while nothing of it changed, and so does each lane of it.
+  - `Laid` shows an app's own edits of user items over the answers of any source. An edit shows at once and stays over older
+    answers. It goes once an answer has it, or on a refusal, together with the edits made on top of it.
+  - The app writes by itself: `call` carries bytes only the app knows, and is off without a grant.
+  - `Collect` joins pages and refuses any that is not what was asked for: another version, kind, row, hash or size.
+  - Where: `eventfull_source/src/`. Tested: `eventfull_source/tests/it/`, and for each source `eventfull_source_testkit`.
+- ✅ **SRC-4 home-answers**
+  - `Answerer` gives the pages of an answer about an open store. `LocalSource` is a `ViewSource` over them in one program.
+  - It starts no thread and reads no clock. A question is a `QuestionWork` that the app runs where it likes.
+  - `Home` answers many windows over links. It is a value the app drives: the app hands it messages and the time, and takes
+    the next message. Windows and their asks take turns of a page. `HomeLimits` bounds windows, open answers, news and questions.
+  - The app says what each window may do now (`Grants`). That is asked before each message, so a narrower `Grant` holds from the
+    next answer on. A grant that is taken away closes the link. Questions need the right to all of the project.
+  - A window with some lanes gets no name, count, search or error text of another. A lane it may not see is answered as one that
+    does not exist. Its versions are a count of its own, so it does not learn how often the rest changes.
+  - An ask for items copies nothing of the project's state. The lists keep what they need of it until an entry is made.
+  - 📋 To list all runs still takes the store's layers and a row for each: about 50 ms with 10,000 runs.
+  - Where: `eventfull_home/src/`. Tested: `eventfull_home/tests/it/` (`grants.rs`, `limits.rs`, `costs.rs`).
+- ✅ **SRC-5 far-source**
+  - `FarSource` is a `ViewSource` over a link to another PC. The app carries the messages, in any order and more than once.
+  - While the link is gone, what was looked at stays and says that it is old. Nothing is queued meanwhile or sent twice. A call
+    whose answer was lost ends as `Unknown`. Connected again, a view asks anew with its stamps.
+  - The first answers of a project of 10,000 runs take 422 kB and 2 trips; a test holds them under 500 kB.
+  - 📋 What was looked at, kept on disk.
+  - Where: `eventfull_source/src/` (`far.rs`, `link.rs`). Tested: `eventfull_home/tests/it/` (`far.rs`: every promise of a source
+    through bytes, over `MadeLink`, which is late, repeats and reorders by seed; `links.rs`).
 
 ## Storage locations (`LOC`)
 

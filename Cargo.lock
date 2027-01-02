@@ -3027,6 +3027,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_home"
+version = "0.133.0"
+dependencies = [
+ "blake3",
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_query",
+ "eventfull_samples",
+ "eventfull_source",
+ "eventfull_source_testkit",
+ "eventfull_store",
+ "eventfull_testalloc",
+ "eventfull_time",
+ "exact_units",
+ "serde_json",
+ "shrink_wrap",
+ "ww_tape",
+]
+
+[[package]]
 name = "eventfull_image"
 version = "0.133.0"
 dependencies = [
@@ -3077,6 +3097,20 @@ dependencies = [
  "ww_api",
  "ww_quantity",
  "ww_self",
+ "ww_version",
+]
+
+[[package]]
+name = "eventfull_marks_api"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_tape",
  "ww_version",
 ]
 
@@ -3866,6 +3900,34 @@ name = "eventfull_sound"
 version = "0.133.0"
 dependencies = [
  "eventfull_time",
+]
+
+[[package]]
+name = "eventfull_source"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_self",
+ "ww_tape",
+]
+
+[[package]]
+name = "eventfull_source_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_source",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_tape",
+ "ww_version",
 ]
 
 [[package]]

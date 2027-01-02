@@ -78,6 +78,8 @@ eventfull_project_args = { path = "crates/apps/eventfull_project_args" }
 eventfull_query_mcp = { path = "crates/view/eventfull_query_mcp" }
 eventfull_rate = { path = "crates/store/eventfull_rate" }
 eventfull_remote_store = { path = "crates/store/eventfull_remote_store" }
+eventfull_source = { path = "crates/model/eventfull_source" }
+eventfull_source_testkit = { path = "crates/fixtures/eventfull_source_testkit" }
 eventfull_spectrogram = { path = "crates/store/eventfull_spectrogram" }
 eventfull_ffmpeg = { path = "crates/media/eventfull_ffmpeg" }
 eventfull_gallery = { path = "crates/apps/eventfull_gallery" }
@@ -87,6 +89,7 @@ eventfull_image = { path = "crates/media/eventfull_image" }
 eventfull_locations = { path = "crates/store/eventfull_locations" }
 eventfull_look = { path = "crates/model/eventfull_look" }
 eventfull_module = { path = "crates/modules/eventfull_module" }
+eventfull_marks_api = { path = "crates/model/eventfull_marks_api" }
 eventfull_matches = { path = "crates/model/eventfull_matches" }
 eventfull_module_api = { path = "crates/model/eventfull_module_api" }
 eventfull_module_client = { path = "crates/modules/eventfull_module_client" }

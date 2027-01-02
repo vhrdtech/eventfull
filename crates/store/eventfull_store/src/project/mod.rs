@@ -722,6 +722,12 @@ impl ProjectFile {
         self.inner.state()
     }
 
+    /// What `f` makes of the state that [Self::state] says, read in place: no copy of it. `f` holds up every writer of the
+    /// project and must not call the project or its runs.
+    pub fn with_state<R>(&self, f: impl FnOnce(&ProjectState) -> R) -> R {
+        self.inner.with_state(f)
+    }
+
     /// The bound of the runs' memory-only tracks ([SeriesChain::Memory](crate::SeriesChain::Memory)), all of them
     /// together: [MEMORY_TRACKS_BYTES_DEFAULT] until set.
     pub fn memory_tracks_bound(&self) -> MemoryBound {
