@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use eventfull_core::{Ends, EventsDef, RunId, TrackId};
 use eventfull_store::{
-    CloseAs, EventItem, EventsOptions, FileStat, FileSystem, Follow, FollowChain, Listing, MapTape, Measure, RunOptions, Store, StoreFile,
-    StoreFiles, StoreOptions,
+    CloseAs, EventItem, EventsOptions, FileStat, FileSystem, Follow, FollowChain, Listing, MapTape, Measure, ProjectLayout, ProjectOptions,
+    RunOptions, Store, StoreFile, StoreFiles, StoreOptions,
 };
 use eventfull_time::Tick;
 use ww_tape::{ByteSource, PieceTapes, TrackDefOwned};
@@ -460,6 +460,86 @@ fn at_every_ask(
 fn open(root: &Path, files: &Swapped) -> Store {
     let path = project_path(root);
     Store::open_read(&path, read_by(&path, files), Follow::OnRefresh).expect("open to read")
+}
+
+/// The runs of the store, and the notes of each.
+fn notes_read(store: &Store) -> (Runs, Vec<Vec<EventItem>>) {
+    let of = |run: &RunId| {
+        let read = store
+            .read_run(*run)
+            .expect("the run")
+            .chain_of(id(&notes()))
+            .items(id(&notes()), None)
+            .expect("items");
+        assert_eq!(read.stopped, None);
+        read.items
+    };
+    let runs = runs(store);
+    let items = runs.keys().map(of).collect();
+    (runs, items)
+}
+
+/// A project in a folder of pieces replaced by a later copy of it, cut at other places, before every ask of an open: what is
+/// read is of one folder. The walk looks at the folder once per piece, not at each block.
+#[test]
+fn an_open_reads_one_folder_whole_whenever_another_takes_its_place() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = ProjectOptions { layout: ProjectLayout::Pieces, ..ProjectOptions::deterministic() };
+    let options = StoreOptions { project, ..StoreOptions::deterministic() };
+    let made = |name: &str, cut: bool, seeds: std::ops::Range<u64>| {
+        let path = root.path().join(name);
+        let store = Store::open(&path, options.clone()).expect("open");
+        for seed in seeds {
+            let run = RunOptions { window: 0, ..crate::live::options(8, 0) };
+            let mut w = common::W::new(store.begin_run(&common::run_record(seed), run).expect("begin"));
+            w.add_clock(&common::clock(HOST, "host")).expect("clock");
+            w.add_events_track(&notes()).expect("notes");
+            for i in 0..100_i64 {
+                w.push(1, Tick(i * 10), Tick(i * 10), 0, &i.to_le_bytes()).expect("a note");
+            }
+            w.close(CloseAs::Closed).expect("close");
+            if cut {
+                store.project().cut_labelled(None).expect("cut");
+            }
+        }
+        store.close().expect("closed");
+        let read = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+        (path, notes_read(&read))
+    };
+    let (before, was) = made("before", true, 1..3);
+    let (after, is) = made("after", false, 1..5);
+    assert_ne!(was, is);
+    let copy = |from: &Path, to: &Path| {
+        std::fs::create_dir(to).expect("a folder");
+        for file in std::fs::read_dir(from).expect("listed") {
+            let file = file.expect("a file").path();
+            std::fs::copy(&file, to.join(file.file_name().expect("a name"))).expect("copied");
+        }
+    };
+    for n in 1.. {
+        let place = tempfile::tempdir().expect("scratch");
+        let [path, next, old] = ["p", "next", "old"].map(|name| place.path().join(name));
+        copy(&before, &path);
+        copy(&after, &next);
+        let files = Swapped::default();
+        let swap: Swap = {
+            let path = path.clone();
+            Box::new(move || {
+                std::fs::rename(&path, old).expect("moved away");
+                std::fs::rename(next, &path).expect("moved in");
+            })
+        };
+        files.plan([(n, swap)]);
+        let store = Store::open_read(&path, read_by(&path, &files), Follow::OnRefresh);
+        if !files.is_done() {
+            assert!(n > 10, "the read asks the files: {n}");
+            return;
+        }
+        files.plan([]);
+        let store = store.unwrap_or_else(|e| panic!("swapped before ask {n}: {e}"));
+        store.refresh().unwrap_or_else(|e| panic!("swapped before ask {n}: the next refresh: {e}"));
+        assert_eq!(notes_read(&store), is, "swapped before ask {n}");
+    }
 }
 
 crate::common::on_both_layouts! {
