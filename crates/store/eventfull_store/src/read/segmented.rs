@@ -22,6 +22,13 @@ impl<T, const N: usize> Default for Segmented<T, N> {
     }
 }
 
+impl<T, const N: usize> Segmented<T, N> {
+    /// About how many bytes its items take, those shared with a copy too.
+    pub(super) fn held_bytes(&self) -> usize {
+        crate::held_bytes::of_segments(&self.segments)
+    }
+}
+
 impl<T: Clone, const N: usize> Segmented<T, N> {
     /// Items held.
     pub(super) fn len(&self) -> usize {

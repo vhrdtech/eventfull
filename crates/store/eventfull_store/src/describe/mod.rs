@@ -22,6 +22,7 @@ use ww_tape::{
 };
 
 use crate::error::{Refused, StoreError};
+use crate::held_bytes::{of_item, of_list, of_map, of_map_with, of_nodes, of_part, of_record, of_track};
 use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
 
 pub(crate) use looks::is_look;
@@ -1029,6 +1030,23 @@ pub(crate) fn describe_record(d: &RunDescribeOwned, owns_clocks: bool) -> Result
 }
 
 impl Described {
+    /// About how many bytes the definitions and typed items take.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let of_maps = |c: &BTreeMap<u32, Clock>, m: &BTreeMap<(u32, u32), ClockMap>| of_map(c) + of_map(m);
+        let clocks = of_maps(&self.clocks, &self.maps) + of_maps(&self.shared.clocks, &self.shared.maps);
+        let tracks = of_map_with(&self.tracks, of_track) + of_map(&self.by_id);
+        let of_origin = |o: &Vec<(String, String)>| of_list(o) + o.iter().map(|(name, value)| name.len() + value.len()).sum::<usize>();
+        let said =
+            of_map(&self.hints) + of_map(&self.track_notes) + of_map_with(&self.track_origins, of_origin) + of_map(&self.origin_revisions);
+        let manifest = of_map_with(&self.manifest, |t| of_nodes(t.len(), size_of::<TrackId>())) + of_map(&self.others);
+        // the readers of a file share a bundle's bytes: each counts its part of them
+        let of_bundle = |(hash, b): (&Vec<u8>, &Arc<[u8]>)| hash.len() + of_part(b);
+        let bundles = of_map(&self.bundles) + self.bundles.iter().map(of_bundle).sum::<usize>();
+        let items = of_list(&self.items) + self.items.iter().map(of_item).sum::<usize>() + self.item_places.held_bytes();
+        let run = self.run.as_ref().map_or(0, of_record) + self.ends.as_deref().map_or(0, of_map) + of_list(&self.notes);
+        clocks + tracks + said + manifest + bundles + items + run
+    }
+
     /// Where the run's describe items say `track` ends in `chain`, a hint for a reader to hold against the track's
     /// index; None where they say nothing, or two things.
     pub fn stated_end(&self, track: TrackId, chain: ChainRef) -> Option<&eventfull_core::TrackEndOwned> {
@@ -1445,6 +1463,12 @@ impl PartialEq for ItemPlaces {
 }
 
 impl ItemPlaces {
+    /// About how many bytes the places take: an entry of the table and a list of its own for each.
+    fn held_bytes(&self) -> usize {
+        // a list of one place has room for four
+        self.by_hash.capacity() * (size_of::<(u64, Vec<usize>)>() + 1) + self.by_hash.len() * 4 * size_of::<usize>()
+    }
+
     /// Add `item` to `items` unless it is there; whether it was added.
     fn push_new(&mut self, items: &mut Vec<TypedItemOwned>, item: &TypedItemOwned) -> bool {
         // the list is open to its readers: one changed in length is looked through anew

@@ -284,7 +284,9 @@ impl Inner {
         if !backfills.unread.is_empty() {
             let ids: BTreeMap<RunId, RunId> = runs
                 .iter()
-                .filter_map(|run| Some((crate::write::run_id(&crate::write::backfill_run(&self.record_of(*run)?, *run), run.nonce)?, *run)))
+                .filter_map(|run| {
+                    Some((crate::write::run_id(&crate::write::backfill_run(&*self.record_of(*run)?, *run), run.nonce)?, *run))
+                })
                 .collect();
             for (run, of) in &mut backfills.unread {
                 *of = ids.get(run).copied();

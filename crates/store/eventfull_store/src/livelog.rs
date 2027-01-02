@@ -501,6 +501,11 @@ pub struct LogReader {
 }
 
 impl LogReader {
+    /// About how many bytes the items it holds take.
+    pub(crate) fn held_bytes(&self) -> usize {
+        crate::held_bytes::of_map_with(&self.tracks, |t| crate::held_bytes::of_list(&t.items) + t.bytes)
+    }
+
     /// A record of an events chain's record block: a mark on [LIVE_LOG_TRACK], else an item of track `track`.
     pub fn record(&mut self, track: u32, at: i64, item: &[u8]) {
         if track == LIVE_LOG_TRACK {

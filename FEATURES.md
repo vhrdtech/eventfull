@@ -1542,8 +1542,9 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-215 kept-timeline**
   - A store keeps every track's layers, and the tracks built of closed runs alone, until its project, a memory-only track
     or an unsaved run changes. A track with a run still written is built for each timeline.
-  - At most 4 sets of projects kept apart, and tracks reading 8192 runs in sum. A run let go of is let go of here too.
-  - Where: `eventfull_store/src/kept_timeline.rs`, `parts.rs` (`Readers`), `timeline.rs` (`is_settled`).
+  - At most 4 sets of projects kept apart, their tracks bounded in bytes (CORE-291). A track goes when a run it reads changed,
+    or the store closed it.
+  - Where: `eventfull_store/src/kept_timeline.rs`, `opened_runs.rs` (`Readers`), `timeline.rs` (`is_settled`).
   - Tested: `store.rs` (`the_timeline_is_kept_until_the_project_changes`).
 - ✅ **CORE-216 settings-type**
   - A derived run saves its settings' type: their bundle, with every definition in it, and the wire version. A file alone
@@ -2184,7 +2185,7 @@ checked against the code on 3 Dec 2026.
     newest layers is added on top of the order kept for the track; an undo, a withdrawal or a pin orders that track anew.
     The version, the tracks touched and the puts' revision are read under one lock, and a revision (`PutsRevision`) holds for
     the model it was read from alone: an entry made meanwhile, or a model put in another's place, loses no put.
-  - A put keeps the clock each run below counts, as a store keeps 256 runs open.
+  - A put keeps the clock each run below counts, as a store keeps a bounded part of the runs open (CORE-291).
   - 📋 What still grows with the runs, in memory alone: a close makes the clock names of all runs anew (`ClockNames::of`), and a put
     looks at each layer below on its tracks.
   - Where: `eventfull_store/src/read/project_index/read_on.rs`, `kept_timeline.rs`, `store.rs` (`layer_clock_key`),
@@ -2192,6 +2193,35 @@ checked against the code on 3 Dec 2026.
   - Tested: `kept_timeline.rs` (puts beside a question, a model replaced), `rounds_tests.rs` (bytes read and layers made at 50
     and 400 runs), `project_index/read_on_tests.rs` (random histories and damage against a whole read),
     `eventfull_store_ops/src/layers.rs` (random entries against layers made from nothing), `eventfull_core/tests/it/layers.rs`.
+- ✅ **CORE-291 opened-runs-by-bytes**
+  - A store keeps opened runs by the bytes they hold, `StoreOptions::opened_runs_bytes_max` (256 MiB), no longer 256 of them: the
+    least recently used is closed first, and one run past the bound is kept alone. `Store::kept_runs` tells runs, bytes and openings.
+  - The count is of lists, not of the allocator: within 30 % of the heap in the test. Left out: the chunk cache, the index the runs
+    of a file share, the bytes of runs held in memory, and a cache another thread is using at that moment.
+  - What is known of closed runs is kept apart from their files, in `StoreOptions::run_facts_bytes_max` (128 MiB): definitions per
+    run and stamp, and per project state the tracks' outlines (owners, extents, what was read). What came first stays, so a walk
+    over more runs than fit does not empty it. `Timeline::stale` and a `Catalogue` asked again open no run while it has room.
+  - `Timeline::track` gives a track with its runs open: asked again it opens none where all fit, else each of its runs once.
+  - A run opened again under the same stamp leaves the tracks kept of it. One with another stamp takes them, and its facts, along.
+  - A reader keeps no descriptor of a stream file. Runs of one project file share one open file of it: `OpenFiles` gives the file
+    a reader still holds, where it is the one at the path, before it opens another.
+  - The rows of index pages that several runs share are held once per file, no longer once per run.
+  - Measured, 900 runs of 450 passes, asked `stale`, every track, the catalogue. Before (256 kept) each round opened 1310, 450 and
+    854 runs, in 160 to 217, 136 to 205 and 118 to 186 ms. After: 900 openings in the first question, none later, 2 to 6, under 1
+    and 8 to 16 ms; 107 MB held. With room for 50 runs: 450 openings for the tracks, none for the other two, 43 MB.
+  - Measured, 240 runs in a file of 40 pieces: 63 MB held before the shared rows, 19 MB after.
+  - Where: `eventfull_store/src/opened_runs.rs`, `outline.rs`, `held_bytes.rs`, `kept_timeline.rs`, `sources.rs` (`OpenFiles`),
+    `read/shared_pages.rs` (`SharedPages::rows`).
+  - Tested: `eventfull_store/tests/it/kept_runs.rs` (openings counted, both bounds, descriptors, a changed run, runs in memory, the
+    count against the heap; its ignored tests measure), `opened_runs.rs`.
+- 📋 **CORE-293 first-question-cost**
+  - The first question over a project opens every run (CORE-291). One opening costs about 7 us per track of the run and 10 us
+    per piece of the file for 13 tracks: each reader files every piece's definitions and pages for itself.
+  - Runs times pieces is the cost that grows. To do: let the file's index give a run the pieces that hold anything of it.
+  - The records of all runs asked for stay in memory for good (`Inner::records`), in no bound.
+- 🐛 **CORE-294 open-past-one-piece-slow**
+  - `Store::open` of 600 closed runs of 48 tracks and one (62 MB, one piece) takes 1.8 s, of 800 such runs (113 MB, past one
+    piece of 64 MiB) 20 s, again at each opening. Seen with `tests/it/kept_runs.rs`'s `passes`; where it goes is not known.
 - ✅ **CORE-290 project-needs**
   - A project states what whoever reads it must understand beside eventfull: needs, short names a host gives, as `fine-clocks`
     for runs whose clocks tick in 1 fs, which an older build of the host would show a million times too long.

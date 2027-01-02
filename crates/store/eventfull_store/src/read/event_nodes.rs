@@ -21,6 +21,13 @@ pub(crate) struct NodesKept {
     runs: Vec<Range<u64>>,
 }
 
+impl NodesKept {
+    /// About how many bytes the nodes take; the directory counts itself.
+    pub(super) fn held_bytes(&self) -> usize {
+        crate::held_bytes::shared::<LeafNodes>(self.nodes.held_bytes()) + crate::held_bytes::of_list(&self.runs)
+    }
+}
+
 impl<P: PieceSources> ChainReader<P> {
     /// The leaf nodes of events track `track`'s item tree that lie within the chunks of its paged directory `dir`,
     /// whose groups `open` opens; none for a directory a chunk failed. They are read the first time and kept with

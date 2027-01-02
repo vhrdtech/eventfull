@@ -21,6 +21,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Transport::set_slow_play` says what a host's player does below real time; until it is called, slow speeds are refused (TL-397).
 - `eventfull_player` shows the picture below real time without sound; `Player::place` is its exact playhead (TL-397).
 - `ViewState::drive_by_moment` takes a host's playhead between two ticks (TL-397).
+- `StoreOptions::opened_runs_bytes_max` bounds the runs a store keeps open by their bytes, 256 MiB by default (CORE-291).
+- `StoreOptions::run_facts_bytes_max` bounds what a store knows of closed runs apart from their files, 128 MiB by default (CORE-291).
+- `Store::kept_runs` tells the opened runs kept, their bytes, and how often a run was opened (CORE-291).
 - `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w0.0` (SRC-2).
 - `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
 - `eventfull_home`: `LocalSource` answers a window from an open store, `Answerer` gives the pages (SRC-4).
@@ -228,6 +231,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Speed::times` is gone: `whole` gives whole speeds, `lossy` a factor, `Display` the text (TL-397).
 - **Breaking:** `Speed::magnitude` is gone: `ratio` gives the exact size without the direction (TL-397).
 - **Breaking:** `Command::PlaySlower`; exhaustive matches add it (TL-397).
+- **Breaking:** `RUN_READERS_MAX` is gone: bytes bound the opened runs; a full `StoreOptions` literal adds two fields (CORE-291).
+- The runs of one project file share its index page rows and one open file, which takes less memory (CORE-291).
 - Closing and showing a run reads only what that run wrote, however many runs the project holds (CORE-289).
 - After an entry only the layers of the tracks it touched are made again, so a timeline comes quickly (CORE-289).
 - **Breaking:** `ProjectState::puts` is `Puts`, a map to read by put; only the model changes it (CORE-289).
@@ -318,6 +323,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Pieces left without the project's track are refused as `StateNotHeld`, and no open begins a new project in them (CORE-292).
 - A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
 - `ViewState::set_span` takes a femtosecond width far from the window's anchor (TL-201).
+- `Timeline::stale` and a catalogue no longer open every run again when a project has more than 256 (CORE-291).
+- Opening an unchanged run again no longer drops the kept tracks that read it (CORE-291).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).

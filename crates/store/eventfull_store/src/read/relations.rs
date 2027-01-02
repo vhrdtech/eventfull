@@ -65,6 +65,11 @@ impl<K> Default for BoundsKept<K> {
 }
 
 impl<K: Ord> BoundsKept<K> {
+    /// About how many bytes the bounds take.
+    pub(crate) fn held_bytes(&self) -> usize {
+        crate::held_bytes::of_map(&self.0)
+    }
+
     pub(crate) fn get(&self, key: &K) -> Option<(u64, u64)> {
         self.0.get(key).copied()
     }

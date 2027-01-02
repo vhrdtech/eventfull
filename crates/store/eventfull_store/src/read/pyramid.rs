@@ -195,6 +195,11 @@ pub(crate) const fn level_shift(j: usize) -> u32 {
 }
 
 impl Pyramid {
+    /// About how many bytes its blocks take.
+    pub(super) fn held_bytes(&self) -> usize {
+        self.levels.iter().map(|l| crate::held_bytes::of_segments(&l.segments)).sum()
+    }
+
     /// Merge leaf node `n`, after every node added so far, into its blocks; a node crossing a level-0 block's edge is
     /// left out.
     pub(crate) fn add(&mut self, n: &LeafNode) {
