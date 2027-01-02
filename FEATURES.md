@@ -155,6 +155,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-27 sub-ns-timebase**
   - Each track counts ticks of its own exact-rate `Clock` (CORE-62), 1 ps included; a run defines several
     (`RunWriter::add_clock`).
+  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62).
   - A view that ends past a clock's last tick (2 h 34 min at 1 fs) reads up to that tick (`ClockMap::pieces`, `image`).
   - Open: tracks across epochs (`EpochChain`, `WideTick`) for captures past an i64 of ticks (about 106 days at 1 ps).
 - 🚧 **CORE-28 clock-domains**
@@ -385,8 +386,10 @@ checked against the code on 3 Dec 2026.
     `EpochChain`, `AxisAnchor`; no_std, wasm32.
   - One-way maps (`ClockMap::one_way`) map several source ranges onto one and convert forward only; `ClockMap::pieces`
     gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
+  - `Moment`: an exact point between ticks, a tick and a fraction. `MapSegment::map_moment`, `ClockMap::convert_moment` and
+    their way back refuse what the map lacks and tell where they rounded; `ExactTicks` is the difference of two.
   - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
-  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
+  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `moments.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.

@@ -59,8 +59,8 @@ impl Clocks {
     /// The group of `clock`, and the time of its tick `tick` as the group compares it.
     pub(super) fn place(&self, clock: ClockNum, tick: i64) -> (ClockNum, Moment) {
         match self.places.get(&clock) {
-            Some(place) => (place.group, place.path.iter().fold(Moment::at(tick), |at, map| through(map, at))),
-            None => (clock, Moment::at(tick)),
+            Some(place) => (place.group, place.path.iter().fold(Moment::at(Tick(tick)), |at, map| through(map, at))),
+            None => (clock, Moment::at(Tick(tick))),
         }
     }
 
@@ -92,13 +92,13 @@ impl Clocks {
 fn through(map: &ClockMap, at: Moment) -> Moment {
     let segments = map.segments();
     // a segment starts at a whole tick, so a part of one more changes nothing
-    let after = segments.partition_point(|s| s.a0().0 <= at.whole());
+    let after = segments.partition_point(|s| s.a0() <= at.floor());
     let Some(segment) = segments.get(after.saturating_sub(1)) else {
         return at;
     };
-    let mapped = at.along(segment);
+    let mapped = at.along_clamped(segment);
     match segments.get(after) {
-        Some(next) => mapped.min(Moment::at(next.b0().0)),
+        Some(next) => mapped.min(Moment::at(next.b0())),
         None => mapped,
     }
 }

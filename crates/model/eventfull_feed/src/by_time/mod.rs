@@ -324,7 +324,7 @@ impl<R> ByTime<R> {
         let clock = t.definition.clock;
         let (group, at) = match tick {
             Some(tick) => self.clocks.place(clock, tick),
-            None => (self.clocks.place(clock, 0).0, Moment::at(i64::MIN)),
+            None => (self.clocks.place(clock, 0).0, Moment::at(Tick(i64::MIN))),
         };
         t.place = Some((group, at));
         self.order.entry(group).or_default().insert((at, number));

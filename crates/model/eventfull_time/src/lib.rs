@@ -10,6 +10,8 @@
 //!   outward. A one-way map may map several source ranges onto one (an edit timeline's replay) and converts forward
 //!   only; a query on its target clock takes its [MapPiece]s. [Mapped::order] orders two points within their bounds.
 //!   [MapFit] fits a map to pairs of ticks seen on both clocks, such as a capture's frames and their arrival.
+//! - A [Moment] is an exact point between two ticks: where a tick of a fast clock lies on a slow one. [ExactTicks] is the
+//!   difference of two. A conversion of one tells where it had to round.
 //! - An [EpochChain] joins clocks of one counter by exact offsets, read through an `i128` [WideTick], for captures
 //!   longer than an `i64` covers at their tick.
 //! - An [AxisAnchor] gives a view f64 seconds from a tick of its reference clock, and an [Affine] per map segment.
@@ -40,6 +42,7 @@ mod axis;
 mod clock;
 mod date;
 mod epoch;
+mod fraction;
 mod map;
 mod moment;
 mod period;
@@ -56,7 +59,7 @@ pub use exact_units::{Ratio64, Rounding};
 pub use map::{
     ClockMap, ComposeError, ConvertError, FitError, MapError, MapFit, MapPath, MapPiece, MapSegment, Mapped, Refit, SpanImage, TimeOrder,
 };
-pub use moment::Moment;
+pub use moment::{ExactError, ExactTicks, FractionError, MappedMoment, Moment};
 pub use period::{Period, SampleRate, SeriesTiming};
 pub use text::PushArgs;
 pub use tick::{At, ClockSpan, Tick, TickSpan, Ticks, TimeError};

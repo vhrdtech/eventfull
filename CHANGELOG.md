@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Moment`, an exact point between two ticks, and `ExactTicks`, the exact difference of two (CORE-62, CORE-27).
+- `MapSegment::map_moment`, `unmap_moment`, `ClockMap::convert_moment` and `convert_moment_back` convert one and tell where they rounded (CORE-62).
+- **Breaking:** `ConvertError::OneWay`; an exhaustive match adds it (CORE-62).
 - `NotedFiles::of_writer` and `NotedFiles::bytes_read` count what a store opened to write reads (CORE-289).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
