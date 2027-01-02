@@ -1672,7 +1672,8 @@ impl Store {
     ///
     /// Where the disk refuses what runs have in memory only, the error is [StoreError::CloseWaits] and the store stays open: those
     /// runs take no more data and read on, every other run goes on. Call again once there is room
-    /// ([RunWriter::close](crate::RunWriter::close)), or give the data up ([Self::close_losing_unwritten]).
+    /// ([RunWriter::close](crate::RunWriter::close)), or give the data up ([Self::close_losing_unwritten]). The store stays open too
+    /// where a run with such data can't be closed for another reason: the error is that one, and the run takes data still.
     pub fn close(&self) -> Result<(), StoreError> {
         self.close_told().map(drop)
     }

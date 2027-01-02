@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use eventfull_core::{NotOnDisk, RunId};
 use eventfull_store::{
-    CloseAs, CloseWaits, EventsChain, FileOp, HoleWhy, KeepHoleWhy, Loses, OpLog, RunClosed, RunOptions, Store, StoreError, StoreWriter,
+    CloseAs, CloseWaits, EventsChain, FileOp, HoleWhy, InputOptions, KeepHoleWhy, LineageOptions, Loses, OpLog, RunClosed, RunOptions,
+    Store, StoreError, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
@@ -296,6 +297,70 @@ fn a_drop_tries_what_is_kept_once_more() {
         assert!(lost.contains(&2500) && lost.contains(&(ITEMS - 1)), "the rest is named");
         assert_eq!((5000..5100).all(|n| !lost.contains(&n)), has_room);
         assert_eq!(reasons(&open(root.path()), run), why(NotOnDisk::WriterStopped));
+    }
+}
+
+/// A source whose file is away, as the run that read it is to count late items in it.
+struct LostInput {
+    _root: tempfile::TempDir,
+    path: PathBuf,
+    _source: W,
+}
+
+impl LostInput {
+    /// Read by the run of `w` past its final items, then moved away.
+    fn of(w: &mut W<StoreWriter>) -> Self {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut source = crate::live::writer(root.path(), 1, crate::live::options(4, 4));
+        let past = InputOptions { past_stable: true };
+        let cache = crate::live::cache();
+        let mut input = w.w.open_input(&source.input_source(), crate::live::track_id(), past, &cache).expect("open");
+        let mut push = |ticks: &[i64]| ticks.iter().for_each(|t| source.push(1, Tick(*t), Tick(*t), 0, b"x").expect("push"));
+        push(&[10, 20, 30]);
+        assert_eq!(input.read(100).expect("read").len(), 3);
+        w.w.checkpoint().expect("a checkpoint of items that are not final");
+        push(&[40]);
+        assert_eq!(input.read(100).expect("read").len(), 1);
+        // the chunk they are in is sealed now, and a close counts in it what came late
+        push(&[50, 60, 70, 80, 90]);
+        source.w.project.flush().expect("flushed");
+        let path = common::project_path(root.path());
+        std::fs::rename(&path, path.with_extension("away")).expect("moved away");
+        Self { _root: root, path, _source: source }
+    }
+
+    fn is_back(&self) {
+        std::fs::rename(self.path.with_extension("away"), &self.path).expect("the input is back");
+    }
+}
+
+/// A store with a run whose close can't begin, as an input it read does not read any more: it stays open with the window in memory,
+/// and closes once the input is back. Giving up writes the window all the same.
+#[test]
+fn a_run_that_cannot_begin_its_close_keeps_its_window() {
+    for gives_up in [false, true] {
+        let full = Full::new();
+        full.log.give_room(None);
+        let lineage = Some(LineageOptions::deterministic());
+        let mut w = full.run_with(RunOptions { lineage, ..RunOptions::deterministic() });
+        let input = LostInput::of(&mut w);
+        w.events.get_mut(&1).expect("the handle").seal().expect("sealed");
+        w.events.clear();
+        let run = w.id();
+        let refused = full.store.close().expect_err("the input does not read");
+        assert!(!matches!(refused, StoreError::CloseWaits(_)), "{refused:?}");
+        assert_eq!(full.store.close_waits(), None);
+        assert!(all_or_named(&full.store).is_empty());
+        assert!(now(&full.store, run).in_memory.get() > 4 * MIB, "the window is in memory still");
+        if gives_up {
+            full.store.close_losing_unwritten().expect_err("the run is not closed");
+        } else {
+            input.is_back();
+            full.store.close().expect("closed");
+            assert_eq!(full.store.run_state(run).expect("the run").closes, 1);
+        }
+        drop(w);
+        assert!(full.opened_anew().1.is_empty());
     }
 }
 

@@ -117,8 +117,7 @@ impl Shared {
     pub(crate) fn begin_to_end(&self, how: Ending<'_>) -> Result<Vec<RunId>, StoreError> {
         let mut ending = self.ending.held(ENDING_HELD);
         if ending.is_none() {
-            let late = self.backfill.held("no panic holds the backfill slot").as_ref().map(|late| late.id);
-            let has_folders = self.project.has_folders(self.id) || late.is_some_and(|late| self.project.has_folders(late));
+            let has_folders = self.runs_written().into_iter().any(|run| self.project.has_folders(run));
             if self.check_open().is_err() || !has_folders {
                 return Ok(Vec::new());
             }
@@ -127,6 +126,12 @@ impl Shared {
         let begun = ending.as_ref().expect("begun above");
         self.wait_to_close(begun);
         Ok(self.runs_of(begun))
+    }
+
+    /// The run, and that of its late items, while no close is begun.
+    pub(crate) fn runs_written(&self) -> Vec<RunId> {
+        let late = self.backfill.held("no panic holds the backfill slot").as_ref().map(|late| late.id);
+        std::iter::once(self.id).chain(late).collect()
     }
 
     /// Whether the run is closed for good; waits for a close under way.

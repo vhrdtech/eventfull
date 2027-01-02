@@ -97,17 +97,31 @@ impl ProjectInner {
 
     /// Write the windows of every run that is still written, for the project's close: those runs are begun to close, and what kept
     /// stretches name goes first, whichever run it is of. Runs without a window are left as they are.
+    ///
+    /// # Errors
+    ///
+    /// The project is to stay open, as [OnRefused::Wait] asks: the disk refused, or a run with a window can't begin its close, as where
+    /// an input it read does not read any more. [OnRefused::Lose] writes the window of such a run as it is, without its open items.
     pub(crate) fn write_all_windows(&self, on_refused: OnRefused) -> Result<(), StoreError> {
         let mut runs = Vec::new();
+        let mut failed = FirstError::default();
         for shared in self.writers_held() {
-            // one that can't begin is told of as the project's close ends it
-            runs.extend(super::closed_or_aborted(|how| shared.begin_to_end(how)).unwrap_or_default());
+            let begun = failed.of(super::closed_or_aborted(|how| shared.begin_to_end(how)));
+            match begun {
+                Some(begun) => runs.extend(begun),
+                None if on_refused == OnRefused::Lose => runs.extend(shared.runs_written()),
+                None => {}
+            }
         }
-        match self.try_windows(&runs) {
-            Some(why) if on_refused == OnRefused::Wait => Err(self.waits_to_write(&runs, &why).into()),
-            // what is left is let go of as each run ends
-            _ => Ok(()),
+        let refused = self.try_windows(&runs);
+        if on_refused == OnRefused::Lose {
+            // what is left is let go of as each run ends, which tells why one can't
+            return Ok(());
         }
+        if let Some(why) = refused {
+            return Err(self.waits_to_write(&runs, &why).into());
+        }
+        failed.take().map_or(Ok(()), Err)
     }
 
     /// What closes that wait have left to write now; None where none waits.

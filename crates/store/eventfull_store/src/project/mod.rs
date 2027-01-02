@@ -971,7 +971,7 @@ impl ProjectFile {
     ///
     /// Where the disk refuses what runs have in memory only, the error is [StoreError::CloseWaits] and the project stays open: call
     /// again once there is room ([RunWriter::close](crate::RunWriter::close)), or give the data up
-    /// ([Self::close_losing_unwritten]).
+    /// ([Self::close_losing_unwritten]). So it does where a run with such data can't be closed for another reason, which the error is.
     pub fn close(&self) -> Result<(), StoreError> {
         self.close_told().map(drop)
     }
