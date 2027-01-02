@@ -1638,8 +1638,19 @@ fn fine_clocks(
         let described = readers.described(store, facts.run).ok()?;
         described.clocks.values().find(|k| k.key() == key).cloned()
     };
-    let made = of.iter().filter_map(|(key, map)| FineClock::new(&clock_of(*key, readers)?, Arc::clone(map)));
-    *fine = Arc::new(made.collect());
+    let mut made = Vec::with_capacity(of.len());
+    let mut all_read = true;
+    for (key, map) in of.iter() {
+        match clock_of(*key, readers) {
+            Some(clock) => made.extend(FineClock::new(&clock, Arc::clone(map))),
+            None => all_read = false,
+        }
+    }
+    *fine = Arc::new(made);
+    if !all_read {
+        // a run still on another PC: its clock is asked for again at the next layout
+        of.clear();
+    }
 }
 
 /// The exact place of the sample or item start of the track of `ask` nearest its place on the view's clock; none when the track's clock
