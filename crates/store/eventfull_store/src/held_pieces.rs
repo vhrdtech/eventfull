@@ -9,15 +9,17 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use ww_tape::ByteSource;
 use ww_tape::sink::{MemError, MemPiece, MemPieces, MemSink};
+use ww_tape_fs::FsError;
 
 use crate::error::{StoreError, fs_err, io};
 use crate::project::compact::sync_folder;
 use crate::sink::{Doing, noted_file};
+use crate::syncs::SyncLane;
 
 /// Bytes of a piece appended to its file at once.
 const WRITE_BYTES: u64 = 1 << 20;
@@ -40,6 +42,10 @@ struct Inner {
     aside: AtomicU64,
     /// No chunk comes any more ([HeldPieces::end])
     has_ended: AtomicBool,
+    /// One past the newest piece that was made a file, or moved to one; 0 for none
+    newest_file: AtomicU64,
+    /// Where the syncs of the folder's files go; none where who writes does them
+    syncs: OnceLock<SyncLane>,
 }
 
 impl HeldPieces {
@@ -50,6 +56,21 @@ impl HeldPieces {
 
     pub(crate) fn takes_new(&self) -> bool {
         self.0.takes_new.load(Ordering::Acquire)
+    }
+
+    /// The files of the folder are synced through `lane` from now on.
+    pub(crate) fn sync_through(&self, lane: SyncLane) {
+        // a chain has one writer, which says it once
+        _ = self.0.syncs.set(lane);
+    }
+
+    pub(crate) fn syncs(&self) -> Option<&SyncLane> {
+        self.0.syncs.get()
+    }
+
+    /// Wait until the files of the folder are synced as far as their writer asked for it.
+    pub(crate) fn wait_synced(&self) -> Result<(), FsError> {
+        self.syncs().map_or(Ok(()), SyncLane::wait)
     }
 
     /// Piece `seq`, written still or closed; None where it is not here.
@@ -89,6 +110,17 @@ impl HeldPieces {
     /// one that a stop cut short.
     pub(crate) fn end(&self) {
         self.0.has_ended.store(true, Ordering::Release);
+    }
+
+    /// Piece `seq` is a file of the folder.
+    pub(crate) fn is_file(&self, seq: u64) {
+        self.0.newest_file.fetch_max(seq + 1, Ordering::AcqRel);
+    }
+
+    /// The newest piece that was made a file, or moved to one. It is there still while pieces are here: its writer deletes it only
+    /// once it writes a newer one.
+    pub(crate) fn newest_file(&self) -> Option<u64> {
+        self.0.newest_file.load(Ordering::Acquire).checked_sub(1)
     }
 
     fn is_aside(&self, seq: u64) -> bool {
@@ -144,6 +176,7 @@ impl HeldPieces {
             return Ok(false);
         };
         let bytes = put_file(&piece, dir, seq)?;
+        self.is_file(seq);
         self.remove(seq)?;
         self.0.written.fetch_add(bytes, Ordering::AcqRel);
         Ok(true)
@@ -227,11 +260,6 @@ pub(crate) fn parts(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
     }
     found.sort();
     Ok(found)
-}
-
-/// The number of the newest piece file in folder `dir`; None without one.
-pub(crate) fn newest_file(dir: &Path) -> Result<Option<u64>, StoreError> {
-    Ok(ww_tape_fs::chain::piece_files(dir).map_err(fs_err)?.last().map(|f| f.seq))
 }
 
 /// Take away what moves that a stop cut short left in folder `dir`; no writer of it is at work.

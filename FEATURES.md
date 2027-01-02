@@ -2290,6 +2290,23 @@ checked against the code on 3 Dec 2026.
   - A file goes in this order: what the judges made and named is synced, then the `Dropped` entry with their marks, then the
     close that names the piece, then the file is deleted on a thread of its own. Before the first piece that stays, the entry names it.
   - A stop at any moment loses nothing that no entry names. The next open to write deletes what an entry names and a stop left.
+  - The thread that writes samples syncs and deletes nothing, and waits for no lock held across either. It writes its piece files itself,
+    so a killed process loses no sealed chunk of a track on the disk. Threads beside it do the rest, in the order above: one syncs the
+    files and folders, one writes the entries of drops and of numbers in memory, one moves and deletes pieces.
+  - The writer waits in these cases, each counted with its longest wait in `KeepNow::waits`:
+    - 512 MiB or 32 pieces of a track are written and not synced (`UNSYNCED_MAX`, `KeepNow::unsynced`).
+    - Data past the window waits to go, and 512 MiB, or a window's bytes where that is less, came since (`KeepNow::behind`).
+    - The item numbers said to be in memory are used up. They are said 256 pieces ahead, and anew once half of them is used.
+    - The system holds a write back for 10 ms or more, as the disk is slower than the data (`WriterWaits::throttled`).
+  - It also waits, not counted, at the first chunk under a new or changed rule, until entries say where the rule starts, and at a close.
+    With `deterministic` options it waits for each job, so the same calls make the same bytes.
+  - An error of a thread beside it fails the writer's next call or its close.
+  - What a power failure can take with the window on the disk, at most: 512 MiB are 2.7 s at 200 MB/s and 27 s at 20 MB/s, and 32 pieces
+    of 1 MiB, those of a small window, 34 s at 1 MB/s. Each piece is synced as soon as it is closed, so it is less unless the disk is behind.
+  - A power failure may take pieces not synced yet and leave later ones. What is missing is lost, by its item numbers, and the later
+    pieces are read. The next writer goes on behind them. A file left without a readable start keeps its bytes as `.lost`.
+  - Open: a timeline read shows no hole for such a piece; the counts and `ChainReader::damage` tell it.
+  - Open: `Store::keep_now` and other reads of the project's state wait while a drop's entry is written and synced.
   - A delete that fails (a reader has the file open on Windows) is told by `Store::keep_now` (`Undeleted`) and tried again while the
     project is open. One that failed until the end is tried when the run is written again. Each file is told until it is gone.
     Only the file of the piece's own name is deleted, never a copy with a label. A run written again takes its deletes back first.
@@ -2406,6 +2423,8 @@ checked against the code on 3 Dec 2026.
     window at most. At 100 MS/s with a large window that is 12 KB/s, 44 MB an hour.
   - Bounded: `Store::overview_bytes` stays near a 32nd of the window, 64 KiB to 64 MiB. Past that share new nodes stand for
     twice as much each time; nodes written stay as they are. A call reads 4 MiB at most and says when more is to come.
+  - Small overview values are joined from memory, 192 KiB a track at most, so a drop costs the same however long the run is.
+  - Open: a node is written about three times, in the entry, its slot and a value: half of a project file whose windows are in memory.
   - What a close gives up leaves an overview too. What a crash took from memory has none: nothing read it before.
   - Open: no overview of late items, of banks of digital signals and of series of bits.
   - Open: a compact keeps values of overviews that nothing names any more, at most as many bytes again.
@@ -2420,10 +2439,12 @@ checked against the code on 3 Dec 2026.
     `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`, `keep_around.rs`; the folder: `stream_place.rs`,
     `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`; the window in memory:
     `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`; its close: `close_waits.rs`, `project/close_windows.rs`,
-    `write/ending.rs`; the overview:
+    `write/ending.rs`; the threads beside the writer: `beside.rs`, `syncs.rs`, `project/keep_beside.rs`, and a power failure's pieces
+    `project/torn_pieces.rs`; the overview:
     `eventfull_core/src/keep_overview.rs`, `eventfull_store/src/project/overview_make.rs`, `overview.rs`.
   - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_moves.rs`: moves read, followed and copied;
-    `keep_close.rs`: a full disk at the close, tried again, given up, killed in between;
+    `keep_no_wait.rs`: which thread syncs and deletes, a disk whose sync blocks, the bounds, errors, power failures;
+    `src/rounds_tests.rs`: a drop reads no overview back; `keep_close.rs`: a full disk at the close, tried again, given up, killed in between;
     `keep_kills.rs`: a stop after each operation on the files, with the window on the disk and in memory, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
     the overview: `eventfull_store/tests/it/overview.rs`, `eventfull_gpu/tests/it/overview.rs`;

@@ -16,6 +16,7 @@ use crate::piece_place::{PiecePlace, PieceSink, Place};
 use crate::spill_file::{SpillFile, SpillSink};
 use crate::staged::{FileTape, Staging};
 use crate::sync::RwLock;
+use crate::syncs::SyncLane;
 
 /// Why a piece's sink failed: its file's, or its memory tape's.
 #[derive(Debug)]
@@ -480,7 +481,7 @@ impl FileTapes {
             Some(held) => WriteFile::held(tape, held)?,
             None => WriteFile::new(tape, self.marks),
         };
-        Ok(RunSink::File(file))
+        Ok(RunSink::File(file.in_folder(self.held_pieces())))
     }
 
     /// The file `sink` of piece `key`, just opened to go on; its changes held where an open stages them.
@@ -495,13 +496,24 @@ impl FileTapes {
     /// The file of piece `key` as an open's own writer left it before, to go on.
     fn again(&self, key: u64) -> Option<RunSink> {
         let tape = self.staging.as_ref()?.again(key)?;
-        Some(RunSink::File(WriteFile::new(tape, self.marks)))
+        Some(RunSink::File(WriteFile::new(tape, self.marks).in_folder(self.held_pieces())))
     }
 
     /// A new file for piece `key`, `whole` where it is to hold every piece.
     fn create(&mut self, key: u64, whole: bool) -> Result<RunSink, FsError> {
+        let made = self.make(key, whole)?;
+        if let Some(held) = self.held_pieces() {
+            held.is_file(key);
+        }
+        Ok(made)
+    }
+
+    fn make(&mut self, key: u64, whole: bool) -> Result<RunSink, FsError> {
         if !whole {
             self.files.set_next_label(self.label.as_deref())?;
+        }
+        if let Some(lane) = self.held_pieces().and_then(HeldPieces::syncs).cloned() {
+            return self.begin(key, &lane);
         }
         let path = self.files.path_of(key);
         // a file there already is refused by the create
@@ -517,7 +529,22 @@ impl FileTapes {
                 self.files.create(&key)?
             })
         };
-        Ok(RunSink::File(WriteFile::new(tape, self.marks)))
+        Ok(RunSink::File(WriteFile::new(tape, self.marks).in_folder(self.held_pieces())))
+    }
+
+    /// A new file for piece `key` of a track's folder, which `lane` brings to the disk.
+    fn begin(&self, key: u64, lane: &SyncLane) -> Result<RunSink, FsError> {
+        let path = self.files.path_of(key);
+        noted_file(&path, Doing::Begin)?;
+        let failed = |error: std::io::Error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => FsError::Exists(path.clone()),
+            _ => FsError::Io { what: "making the file", path: path.clone(), error },
+        };
+        std::fs::File::create_new(&path).map_err(failed)?;
+        let sink = FileSink::reopen(&path)?.ok_or_else(|| failed(std::io::ErrorKind::NotFound.into()))?;
+        let mut file = WriteFile::new(FileTape::Own(sink), self.marks).in_folder(self.held_pieces());
+        lane.made(&path, file.file_to_sync()?)?;
+        Ok(RunSink::File(file))
     }
 
     /// The closed file of piece `key`.
@@ -650,6 +677,8 @@ impl PieceStore for RunTapes {
     fn remove(&mut self, key: &u64) -> Result<bool, SinkError> {
         match self {
             Self::Files(FileTapes { track_folder: Some(TrackTapes { dir, held }), .. }) => {
+                // the close that names it is on the disk first
+                held.wait_synced().map_err(SinkError::File)?;
                 let was_held = held.remove(*key).map_err(store_err)?;
                 let path = dir.join(ww_tape_fs::piece_name(*key));
                 // one that went while it was in memory has no file
@@ -687,6 +716,8 @@ impl PieceStore for RunTapes {
 #[cfg_attr(not(feature = "fakes"), expect(dead_code, reason = "a test's log alone reads it"))]
 pub(crate) enum Doing<'a> {
     Create,
+    /// A new file, its name synced later
+    Begin,
     Append(&'a [u8]),
     Truncate(u64),
     Sync,

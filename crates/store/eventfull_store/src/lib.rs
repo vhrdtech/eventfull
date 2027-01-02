@@ -17,6 +17,7 @@ mod attach;
 pub mod attachments;
 mod bank;
 mod bank_cursor;
+mod beside;
 pub mod catalogue;
 mod chain;
 pub mod check;
@@ -102,6 +103,7 @@ pub mod store;
 pub mod straighten;
 mod stream_place;
 mod sync;
+mod syncs;
 mod threads;
 pub mod through;
 pub mod timeline;
@@ -147,7 +149,9 @@ pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
-pub use judge::{JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept, Undeleted, Unwritten};
+pub use judge::{
+    JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept, Undeleted, Unwritten, Waited, WriterWaits,
+};
 pub use keep_around::{AroundFlags, AroundItem, AroundItems, AroundJudge, AroundNow, JOINED_MAX};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use kept::KeptSpanOf;
@@ -167,7 +171,7 @@ pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use needs::{KnownNeeds, NeedsRefused};
 #[cfg(feature = "fakes")]
-pub use op_log::{FileOp, Loses, OpLog};
+pub use op_log::{FileOp, HeldDisk, Loses, OpLog};
 pub use open_series::OpenSeries;
 pub use opened_runs::{KeptRuns, OPENED_RUNS_BYTES_DEFAULT, RUN_FACTS_BYTES_DEFAULT};
 pub use opener::{Came, OpenedRun, RunOpener};

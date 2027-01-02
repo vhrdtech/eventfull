@@ -181,6 +181,8 @@ impl ProjectInner {
         }
         if let Some(files) = self.files_dir() {
             for m in &made {
+                let folder = self.own_chains().get((m.run, m.track.0)).and_then(super::own_chains::OwnChain::folder);
+                folder.map_or(Ok(()), |f| f.held.wait_synced()).map_err(crate::error::fs_err)?;
                 let place = crate::stream_place::find_stream(&**self.through(), &files, m.run, m.track)?;
                 let newest = place.newest(&**self.through());
                 // a track of the project file has neither

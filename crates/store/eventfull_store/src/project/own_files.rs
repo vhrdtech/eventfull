@@ -11,6 +11,9 @@
 //! 4. The close of its chain's next piece names the holes, synced.
 //! 5. The files are deleted, oldest first ([super::piece_deleter]).
 //!
+//! None of it runs on the thread that writes the track, but in a project of deterministic options, where that thread waits for each step:
+//! 1 to 3 are [super::keep_beside]'s, the sync of 4 is [crate::syncs]'s.
+//!
 //! What an entry names reads as let go of though its file is there still: the next open to write deletes it.
 
 use std::ops::{Deref, DerefMut};

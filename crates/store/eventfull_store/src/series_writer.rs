@@ -118,7 +118,7 @@ enum OwnOf {
     /// Kept in memory only, beside the project file ([SeriesChain::Memory])
     Beside,
     /// Pieces that go alone, in memory or a folder ([SeriesChain::Pieces])
-    Pieces(PiecesWriter),
+    Pieces(Box<PiecesWriter>),
 }
 
 impl OwnOf {
@@ -222,7 +222,7 @@ impl SeriesTrack {
         shared.live.add_series(eventfull_core::TrackId(t.id), t.open.frames());
         let (chain, of) = match place {
             Retaken::Own(chain) => (*chain, OwnOf::File),
-            Retaken::Pieces(own) => (own.0, OwnOf::Pieces(own.1)),
+            Retaken::Pieces(own) => (own.0, OwnOf::Pieces(Box::new(own.1))),
             Retaken::Out(out) => {
                 t.out = Some(*out);
                 return Ok(Box::new(t));
@@ -259,6 +259,7 @@ impl SeriesTrack {
     fn before_own_chunk(&mut self, shared: &Shared, ticks: Option<(i64, i64)>) -> Result<(), StoreError> {
         let next = self.start_at(self.next_index);
         let own = self.own.as_mut().expect("called for a series with its own chain");
+        let items = (self.next_index, self.next_index + self.open.open_frames());
         let of_rules = match (own.of.pieces(), ticks) {
             (Some(p), Some(ticks)) => p.cut_due(&mut own.chain, ticks),
             _ => false,
@@ -266,7 +267,7 @@ impl SeriesTrack {
         if of_rules || own.chain.cut_due(Some(own.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
             match own.of.pieces() {
-                Some(p) => p.cut(&mut own.chain, self.next_index)?,
+                Some(p) => p.cut(&mut own.chain, items)?,
                 None => own.chain.cut()?,
             }
             shared.sync_stream(&mut own.chain)?;
@@ -274,7 +275,7 @@ impl SeriesTrack {
         }
         shared.sync_stream(&mut own.chain)?;
         match (own.of.pieces(), ticks) {
-            (Some(p), Some((first, _))) => p.before_chunk(&own.chain, (self.next_index, self.next_index + self.open.open_frames()), first),
+            (Some(p), Some((first, _))) => p.before_chunk(&own.chain, items, first),
             _ => Ok(()),
         }
     }
@@ -493,7 +494,7 @@ impl SeriesTrack {
         own.summaries.restart(&mut own.chain.out()?, None)?;
         own.chain.sync(describe)?;
         own.chain.declare()?;
-        if let OwnOf::Pieces(p) = &own.of {
+        if let OwnOf::Pieces(p) = &mut own.of {
             p.before_close(&mut own.chain)?;
         }
         let pieces = own.chain.close(close)?;
@@ -621,7 +622,7 @@ impl SeriesWriter {
         let own_chain = if place == Place::Pieces {
             let sends = Sends::Series { summaries: def_summaries(def) };
             let (chain, pieces, _) = shared.add_pieces_track(def, note, sends)?;
-            Some((chain, OwnOf::Pieces(pieces)))
+            Some((chain, OwnOf::Pieces(Box::new(pieces))))
         } else if place == Place::Own {
             // its definition put at once: a reader knows the series before its first chunk, its open frames with it
             Some((shared.add_stream_track(def, note)?.0, OwnOf::File))

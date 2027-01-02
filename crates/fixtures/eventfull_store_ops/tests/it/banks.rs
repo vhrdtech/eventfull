@@ -83,6 +83,12 @@ fn a_stop_takes_a_quiet_bank_from_memory() {
             BankOp::Kill,
         ],
         vec![level(0, 1), BankOp::Reopen { skip: 0, compact: false }, BankOp::Quiet { chunks: 8 }],
+        vec![
+            level(0, 1),
+            BankOp::Quiet { chunks: 9 },
+            BankOp::Reopen { skip: 0, compact: false },
+            BankOp::Quiet { chunks: 8 },
+        ],
     ];
     for ops in cases {
         check_banks(&ops).unwrap_or_else(|e| panic!("{ops:?}: {e:?}"));

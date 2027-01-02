@@ -1252,7 +1252,7 @@ impl<P: PieceSources> ChainReader<P> {
         gaps.filter_map(move |(at, (a, b))| Some((at, *a, (end_by(*a).unwrap_or(front), self.starts_of(*b, track)?.next_item.get()))))
     }
 
-    /// [Self::holes], each with the start of its last item; where no head says it, the start of the chunk after it.
+    /// [Self::holes] without what is lost, each with the start of its last item; where no head says it, the start of the chunk after it.
     pub(crate) fn holes_with_ticks(&self, track: TrackId) -> Result<Vec<(core::ops::Range<u64>, i64)>, StoreError> {
         let chunks = self.chunks(track)?;
         let of = |(first, end): (u64, u64)| {
@@ -1261,7 +1261,8 @@ impl<P: PieceSources> ChainReader<P> {
             let tick = said.map(|s| s.from_tick).or_else(|| next.map(|c| c.first_tick));
             (first..end, tick.unwrap_or(i64::MAX))
         };
-        Ok(self.holes(track).ranges().map(of).collect())
+        let lost = self.rule_holes.lost_of(track);
+        Ok(self.holes(track).ranges().flat_map(|range| lost.left_of(range)).map(of).collect())
     }
 
     /// Where the items of track `track` go on from in the head of piece `piece`; None where it names none before.

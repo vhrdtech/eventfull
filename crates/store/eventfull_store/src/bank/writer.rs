@@ -75,10 +75,10 @@ impl Pieces {
         Self { own: Own { chain, summaries: LevelsSummaries::default() }, of }
     }
 
-    /// Cut the piece being written, its summaries ended; the next change is number `next`.
-    fn cut(&mut self, id: u64, check: u32, next: u64) -> Result<(), StoreError> {
+    /// Cut the piece being written, its summaries ended, before the chunk of the changes `next` up to `end`.
+    fn cut(&mut self, id: u64, check: u32, changes: (u64, u64)) -> Result<(), StoreError> {
         self.own.end_summaries(id, check)?;
-        self.of.cut(&mut self.own.chain, next)
+        self.of.cut(&mut self.own.chain, changes)
     }
 
     /// Write the chunk of `columns`, its first change number `first`, after a cut where one is due; the summaries that are due
@@ -92,14 +92,14 @@ impl Pieces {
     ) -> Result<Vec<LevelsSummary>, StoreError> {
         let chain = &mut self.own.chain;
         let head = columns.head(ww_tape::TrackId::new(id), chain.track(), ItemNum::new(first));
+        let end = first + u64::from(head.count);
         // it says what the signals are up to its end, a change there or not
         let ticks = (head.first_tick, last_said(head.kind, head.last_tick, head.latest_end));
         let of_rules = self.of.cut_due(chain, ticks);
         if of_rules || chain.cut_due(Some(chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
-            self.cut(id, shape.check(), first)?;
+            self.cut(id, shape.check(), (first, end))?;
         }
         shared.sync_stream(&mut self.own.chain)?;
-        let end = first + u64::from(head.count);
         self.of.before_chunk(&self.own.chain, (first, end), ticks.0)?;
         let due = if self.of.is_in_files() {
             self.own.write_chunk(shape, &head, columns)?
@@ -518,7 +518,7 @@ impl BankTrack {
             To::Shared(_) => return Ok(None),
             To::Pieces(_) if gate.as_ref().is_some_and(|g| matches!(**g, Gate::Moved(_))) => return Ok(None),
             To::Pieces(own) => {
-                let Pieces { mut own, of } = *own;
+                let Pieces { mut own, mut of } = *own;
                 if own.chain.close_cut_due() {
                     own.end_summaries(self.id, check)?;
                     own.chain.cut()?;

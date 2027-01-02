@@ -9,6 +9,7 @@
 //! is the file's as long as the lock is held ([WriteFile]). Of a folder of piece files the newest is held, the one an open
 //! starts from; the resume reads the few blocks it needs of the closed ones before it as it comes to them.
 
+use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,12 +19,14 @@ use ww_tape_fs::{FileSource, FsError};
 
 use crate::file_hold::Hold;
 use crate::files::FileSystem;
+use crate::held_pieces::HeldPieces;
 use crate::marks::Marks;
 use crate::read::project_index;
 use crate::read_times::ReadEnd;
 use crate::sources::{OPEN_FILES_MAX, OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::staged::{FileTape, StagedRead};
 use crate::sync::Mutex;
+use crate::syncs::SyncLane;
 use crate::verdicts::PieceId;
 
 /// The file held for an open, and as it was when it was read.
@@ -212,13 +215,53 @@ pub(crate) struct WriteFile {
     /// Where the bytes end that were there at the open and no cut took: they never change under the writer's lock
     unchanged_to: u64,
     read_to: ReadEnd,
+    /// The pieces of the folder it is in, where a track has one to itself: they say where its syncs go
+    folder: Option<HeldPieces>,
+    /// The file opened once more, for the thread that syncs it
+    to_sync: Option<Arc<File>>,
+    /// Bytes written since its last sync
+    unsynced: u64,
 }
 
 impl WriteFile {
+    /// Synced where `folder` says, if it says so by then.
+    pub(crate) fn in_folder(self, folder: Option<&HeldPieces>) -> Self {
+        Self { folder: folder.cloned(), ..self }
+    }
+
+    /// Where the file is synced by another thread: nothing of it is held back by an open, and its folder says so.
+    fn syncs(&self) -> Option<SyncLane> {
+        let lane = self.folder.as_ref().and_then(HeldPieces::syncs).cloned();
+        lane.filter(|_| self.sink.is_settled())
+    }
+
+    /// The file, for the thread that syncs it.
+    pub(crate) fn file_to_sync(&mut self) -> Result<Arc<File>, FsError> {
+        if let Some(file) = &self.to_sync {
+            return Ok(Arc::clone(file));
+        }
+        let path = self.sink.path();
+        let opened = File::options().append(true).open(path);
+        let opened = opened.map_err(|error| FsError::Io {
+            what: "opening the file to sync it",
+            path: path.to_path_buf(),
+            error,
+        })?;
+        Ok(Arc::clone(self.to_sync.insert(Arc::new(opened))))
+    }
+
     /// `sink`, nothing held for it.
     pub(crate) fn new(sink: FileTape, marks: Marks) -> Self {
         let read_to = ReadEnd::new(sink.path(), marks);
-        Self { sink, held: None, unchanged_to: 0, read_to }
+        Self {
+            sink,
+            held: None,
+            unchanged_to: 0,
+            read_to,
+            folder: None,
+            to_sync: None,
+            unsynced: 0,
+        }
     }
 
     /// `sink`, just locked: read through `held` when that holds it.
@@ -252,15 +295,24 @@ impl TapeSink for WriteFile {
     type Error = FsError;
 
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), FsError> {
-        self.sink.write_all(bytes)
+        let Some(lane) = self.syncs() else {
+            return self.sink.write_all(bytes);
+        };
+        self.unsynced += bytes.len() as u64;
+        lane.write(|| self.sink.write_all(bytes))
     }
 
     fn sync(&mut self) -> Result<(), FsError> {
-        self.sink.sync()
+        let Some(lane) = self.syncs() else {
+            return self.sink.sync();
+        };
+        let file = self.file_to_sync()?;
+        lane.sync(self.sink.path(), file, std::mem::take(&mut self.unsynced))
     }
 
     fn close(&mut self) -> Result<(), FsError> {
-        self.sink.close()
+        // a piece file's close does nothing beyond the sync before it
+        if self.syncs().is_some() { Ok(()) } else { self.sink.close() }
     }
 
     fn size(&self) -> Result<u64, FsError> {
@@ -276,6 +328,9 @@ impl TapeSink for WriteFile {
     }
 
     fn truncate(&mut self, len: u64) -> Result<(), FsError> {
+        if let Some(lane) = self.syncs() {
+            lane.wait()?;
+        }
         // before the cut: one that fails halfway may have taken the bytes
         self.unchanged_to = self.unchanged_to.min(self.sink.base().saturating_add(len));
         self.sink.truncate(len)

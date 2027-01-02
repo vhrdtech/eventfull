@@ -79,6 +79,11 @@ impl RuleHoles {
         }
     }
 
+    /// Of the items of `track` those that missing pieces held, and no one let go of.
+    pub(super) fn lost_of(&self, track: TrackId) -> Gone {
+        self.0.get(&track).into_iter().flat_map(|h| &h.lost).map(|(_, items)| *items).collect()
+    }
+
     /// The items that pieces held which are missing, and no one let go of.
     pub(super) fn lost(&self) -> impl Iterator<Item = Damage> + '_ {
         let of = |(piece, (first, end)): &(usize, (u64, u64))| Damage::new(*piece, 0, 0).with_ordinals(*first, *end);

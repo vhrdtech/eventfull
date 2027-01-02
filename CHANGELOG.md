@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- **Breaking:** `KeepNow` has `unsynced`, `behind` and `waits`, what the writer waited for (`WriterWaits`); literals add them (CORE-277).
+- **Breaking:** `OpLog` tells the thread of each operation and holds syncs back; `FileOp` and `Loses` have new variants (CORE-277).
 - **Breaking:** `StoreError::TrimUnopened`, for a trim refused as the pieces left would not open; exhaustive matches need it (CORE-292).
 - `Refused::PieceHeadAboveMax`: a project file whose first block says it is longer than any head (CORE-139).
 - Play goes slower than real time, down to 1 ns of data per second, at an exact ratio (TL-397).
@@ -228,6 +230,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Under a keep rule the thread that writes samples syncs and deletes nothing; others do, within bounds (CORE-277).
+- After a power failure, up to 32 pieces or 512 MiB of a track may be lost, named by item numbers (CORE-277).
 - **Breaking:** `Speed::times` is gone: `whole` gives whole speeds, `lossy` a factor, `Display` the text (TL-397).
 - **Breaking:** `Speed::magnitude` is gone: `ratio` gives the exact size without the direction (TL-397).
 - **Breaking:** `Command::PlaySlower`; exhaustive matches add it (TL-397).
@@ -318,6 +322,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A drop under a keep rule no longer takes longer the longer the run is (CORE-277).
+- A missing piece file reads as lost after a reopen to write, no longer as let go of (CORE-277).
+- Pieces behind one that a power failure tore are read, and the run goes on behind them (CORE-277).
 - A store that follows a folder looks at its path once per piece file, not at every block (CORE-295).
 - A project past one piece of 64 MiB opens in time linear in its tracks: ww_tape a3cf787d (CORE-294).
 - A folder of many pieces and runs opens faster: each piece's index is read once, not once per run (CORE-295).

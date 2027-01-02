@@ -1,12 +1,13 @@
 //! A run more costs what a run costs, however many the project holds: counted in bytes read and layers made (CORE-289).
+//! A drop more costs what a drop costs, however many a run made (CORE-277).
 
 use std::sync::Arc;
 
 use eventfull_time::{ClockKey, Tick, TickSpan};
 
-use crate::store::tests::live_writer;
-use crate::{Aborted, CloseAs, NotedFiles, RunOptions, Store, StoreOptions};
-use eventfull_core::ClockSpan;
+use crate::store::tests::{live_writer, live_writer_in};
+use crate::{Aborted, CloseAs, EventsChain, NotedFiles, RunOptions, Store, StoreOptions};
+use eventfull_core::{ClockSpan, KeepRule, KeepWindow};
 
 /// What the rounds at some number of runs cost, the most of any.
 #[derive(Debug, Clone, Copy, Default)]
@@ -70,4 +71,27 @@ fn a_round_costs_the_same_at_50_and_at_400_runs() {
     assert!(many.close <= few.close + (4 << 10), "a close at 50 runs {few:?}, at 400 {many:?}");
     assert!(many.put <= few.put + few.put / 4 + (4 << 10), "a put at 50 runs {few:?}, at 400 {many:?}");
     assert_eq!((few.layers, many.layers), (1, 1), "a put on top is one layer more");
+}
+
+/// Small overviews are joined from memory. Each was read back before, past all that the project file had got since it was opened: a
+/// drop took longer the longer the run.
+#[test]
+fn a_drop_reads_no_overview_back() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
+    let (writer, track) = live_writer_in(&store, RunOptions::deterministic(), EventsChain::Pieces);
+    let key = (writer.id(), track.borrow().id());
+    let window = KeepWindow { age: Some(exact_units::Nanos::new(32_000)), bytes: None };
+    let budget = exact_units::Bytes::new(1 << 20);
+    store.set_keep_rule(None, key, KeepRule::new(window, budget, budget)).expect("a rule");
+    // a piece each hundred items
+    for n in 0..20_000 {
+        for tick in (n * 1000..(n + 1) * 1000).step_by(10) {
+            track.borrow_mut().push(Tick(tick), Tick(tick), 0, &[1; 16]).expect("pushed");
+        }
+        track.borrow_mut().seal().expect("sealed");
+    }
+    let (asked, read) = store.project().inner().own_chains().get((key.0, key.1.0)).expect("its chain").small_read;
+    assert!(asked > 50, "small values were joined several times: {asked} of them");
+    assert_eq!(read, 0, "of {asked} small values none is read from the file");
 }

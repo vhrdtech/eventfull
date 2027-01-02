@@ -11,7 +11,8 @@
 //!
 //! A push is put in a class, outside its time: `say` (the project file was synced to say how far the memory goes), `drop`
 //! (a `Dropped` entry was made), `say+drop`, `cut` (a new piece and neither), `chunk` (a chunk written and nothing else),
-//! `copy` (the samples went into the open chunk). `say` and `drop` are told by the store's state. A chunk is written every
+//! `copy` (the samples went into the open chunk). `say` and `drop` are told by the store's state: another
+//! thread makes those entries, so the class says what came during the push, not what the push did. A chunk is written every
 //! eighth push. With the window on the disk a cut makes the next piece file; in memory it is every fourth chunk, as the piece
 //! files of a trial showed (4 MiB pieces).
 
@@ -478,6 +479,17 @@ pub(crate) fn record(p: &Params) -> Result<(), Failed> {
     }
     println!("# judge named {named}, {gone} of them after a part was gone");
     println!("# rss peak {} MiB, written {:.1} GB", memory("VmHWM:") >> 20, written() as f64 / 1e9);
+    if let Some(now) = store.keep_now(at) {
+        let w = now.waits;
+        for (what, of) in [
+            ("syncs", w.syncs),
+            ("numbers", w.numbers),
+            ("drops", w.drops),
+            ("a slow disk", w.throttled),
+        ] {
+            println!("# writer waited for {what}: {} times, longest {:.1} ms", of.times, of.longest.get() as f64 / 1e6);
+        }
+    }
     drop(series);
     let from = Instant::now();
     w.close(CloseAs::Closed)?;

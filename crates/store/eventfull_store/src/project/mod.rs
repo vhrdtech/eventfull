@@ -37,6 +37,7 @@ use ww_tape::{
 use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::attachments::AttachmentLimits;
+use crate::beside::AfterError;
 use crate::close_waits::OnRefused;
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
@@ -378,8 +379,12 @@ pub(crate) struct ProjectInner {
     memory_tracks: Mutex<memory_tracks::MemoryTracks>,
     /// The tracks with a folder of piece files each, whose keep rules let go of them; none of a memory project, whose ring has them
     own_files: Mutex<own_files::OwnFiles>,
+    /// Lets go of what their rules let go of, and says how far they are in memory
+    pub(crate) keeper: keep_beside::Keeper,
+    /// Syncs their files
+    pub(crate) syncer: Arc<crate::syncs::Syncer>,
     /// Deletes those pieces
-    pub(crate) deleter: piece_deleter::Deleter,
+    pub(crate) deleter: Arc<piece_deleter::Deleter>,
     /// The runs' describe items the mux holds for later pieces
     held_items: Mutex<held::HeldItems>,
     /// How the projects this one rests on or references are found; None resolves none
@@ -1288,7 +1293,9 @@ impl ProjectInner {
             hook: Mutex::new(marks.lock("project.hook"), None),
             path_watches: crate::paths::Watches::new(marks),
             own_files: Mutex::new(marks.lock("project.own_files"), own_files::OwnFiles::new()),
-            deleter: piece_deleter::Deleter::new(marks),
+            keeper: keep_beside::Keeper::new("eventfull-keep", AfterError::GoOn, marks),
+            syncer: Arc::new(crate::syncs::Syncer::new("eventfull-sync", AfterError::StopLane, marks)),
+            deleter: Arc::new(piece_deleter::Deleter::new(marks)),
             memory_tracks: Mutex::new(
                 marks.lock("project.memory_tracks"),
                 memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall),
@@ -1505,7 +1512,9 @@ impl ProjectInner {
             hook: Mutex::new(marks.lock("project.hook"), None),
             path_watches: crate::paths::Watches::new(marks),
             own_files: Mutex::new(marks.lock("project.own_files"), own_files::OwnFiles::new()),
-            deleter: piece_deleter::Deleter::new(marks),
+            keeper: keep_beside::Keeper::new("eventfull-keep", AfterError::GoOn, marks),
+            syncer: Arc::new(crate::syncs::Syncer::new("eventfull-sync", AfterError::StopLane, marks)),
+            deleter: Arc::new(piece_deleter::Deleter::new(marks)),
             memory_tracks: Mutex::new(
                 marks.lock("project.memory_tracks"),
                 memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall),
@@ -3146,6 +3155,7 @@ pub mod hook;
 pub(crate) mod judge_marks;
 pub(crate) mod judges;
 pub(crate) mod keep_apply;
+pub(crate) mod keep_beside;
 pub(crate) mod keep_window;
 mod lost_in_memory;
 mod lost_places;
@@ -3177,6 +3187,7 @@ pub(crate) mod shared_bound;
 pub(crate) mod spill;
 pub(crate) mod stream_tracks;
 pub(crate) mod told_logs;
+mod torn_pieces;
 mod unsaved;
 pub use run_file::RunFile;
 #[cfg(test)]

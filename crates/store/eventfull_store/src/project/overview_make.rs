@@ -493,9 +493,36 @@ impl ProjectInner {
     }
 
     /// The small values of the overview of the track `key`, read once they are to be joined.
+    ///
+    /// Those written in this open are still in memory: a value read from a file being written costs a walk over its newest blocks,
+    /// which are more the longer the run.
     pub(super) fn small_values(&self, key: OwnKey) -> Small {
         let of = self.with_run(key.0, |r| small_values(&r.keep, TrackId(key.1))).unwrap_or_default();
-        Small(of.into_iter().map(|(p, at)| (p, self.overview_nodes(at).ok())).collect())
+        if of.is_empty() {
+            return Small::default();
+        }
+        let here = self.own_chains().get(key).map(|c| c.small_values.clone()).unwrap_or_default();
+        #[cfg(test)]
+        if let Some(c) = self.own_chains().get_mut(key) {
+            c.small_read.0 += of.len() as u64;
+            c.small_read.1 += of.iter().filter(|(_, at)| !here.contains_key(at)).count() as u64;
+        }
+        let nodes = |at: HeadRef| here.get(&at).cloned().or_else(|| self.overview_nodes(at).ok());
+        Small(of.into_iter().map(|(p, at)| (p, nodes(at))).collect())
+    }
+
+    /// Keep the small values `new` of the track `key` in memory until they are joined; those that are not among the parts `keep`
+    /// any more go, and those joined now, `replaced`.
+    fn keep_small(&self, key: OwnKey, new: Vec<(HeadRef, OverviewNodesOwned)>, (keep, replaced): (Option<&KeepState>, &[u64])) {
+        let mut own = self.own_chains();
+        let Some(c) = own.get_mut(key) else { return };
+        let parts = keep.and_then(|k| k.overviews.get(&TrackId(key.1)));
+        let is_there = |at: &HeadRef| {
+            let mut all = parts.into_iter().flat_map(|parts| parts.values());
+            all.any(|p| matches!(&p.held, OverviewHeldOwned::Value(v) if v == at) && !replaced.contains(&p.first))
+        };
+        c.small_values.retain(|at, _| is_there(at));
+        c.small_values.extend(new);
     }
 
     /// Write the overview of `made` that is too long for an entry, and give what the entry is to say of it; none without one. The
@@ -512,16 +539,24 @@ impl ProjectInner {
             return Ok(None);
         };
         let mut change = OverviewChangeOwned { parts: Vec::new(), replaced };
+        let mut new = Vec::new();
         for (items, span, nodes) in parts {
             let held = if nodes.bytes() <= OVERVIEW_HERE_BYTES_MAX {
                 OverviewHeldOwned::Here(nodes)
             } else {
                 let bytes = nodes.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+                let is_small = (bytes.len() as u64) < SMALL_VALUE_BYTES;
                 let value = crate::head::Pending::of(mux, tracks.heads, bytes)?;
                 let at: HeadRef = value.put(self.options.wall_now().0)?;
+                if is_small {
+                    new.push((at, nodes));
+                }
                 OverviewHeldOwned::Value(at)
             };
             change.parts.push(OverviewPartOwned { first: items.start, end: items.end, span, held });
+        }
+        if !new.is_empty() || !change.replaced.is_empty() {
+            self.keep_small(key, new, (keep, &change.replaced));
         }
         Ok(Some(change))
     }

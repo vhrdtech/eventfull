@@ -298,6 +298,14 @@ pub(crate) enum FileTape {
 }
 
 impl FileTape {
+    /// Whether a write goes to the file itself.
+    pub(crate) fn is_settled(&self) -> bool {
+        match self {
+            Self::Own(_) => true,
+            Self::Staged { file, .. } => file.bytes().is_settled,
+        }
+    }
+
     /// The name of the file.
     pub(crate) fn path(&self) -> &Path {
         match self {
