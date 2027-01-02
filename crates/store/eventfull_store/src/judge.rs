@@ -11,6 +11,7 @@ use eventfull_time::{At, ClockKey, Tick, TickSpan};
 use exact_units::{Bytes, Rounding};
 
 use crate::error::{Refused, RunRefused, StoreError};
+use crate::hidden::Hidden;
 use crate::keep_around::AroundNow;
 use crate::keep_hole::KeepHole;
 use crate::project::judge_marks::Output;
@@ -29,7 +30,7 @@ pub const JUDGE_OUTPUTS_MAX: usize = 4096;
 /// its name begins again and passes it. So a fault in a reader lets no data go unseen.
 #[derive(Debug)]
 pub struct Judge {
-    store: Weak<Inner>,
+    store: Hidden<Weak<Inner>>,
     at: (RunId, TrackId),
     name: String,
     handle: u64,
@@ -278,7 +279,7 @@ impl Store {
         };
         let (handle, mark) = self.inner.project.inner().add_judge(at, name)?;
         Ok(Judge {
-            store: Arc::downgrade(&self.inner),
+            store: Arc::downgrade(&self.inner).into(),
             at,
             name: name.to_owned(),
             handle,

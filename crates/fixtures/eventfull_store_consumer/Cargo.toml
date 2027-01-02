@@ -1,0 +1,17 @@
+[package]
+name = "eventfull_store_consumer"
+description = "Tests only: what an application does with a store, compiled and documented at the compiler's default depth of proofs"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_store = { workspace = true }
+
+[lints]
+workspace = true

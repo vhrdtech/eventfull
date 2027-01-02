@@ -16,13 +16,14 @@ use ww_tape::{InputError, WriteError};
 
 use crate::chain::Chain;
 use crate::error::StoreError;
+use crate::hidden::Hidden;
 use crate::project::ProjectInner;
 use crate::project::own_chains::{Items, OwnKey, OwnTold};
 use crate::project::piece_deleter::Job;
 
 pub(crate) struct PiecesWriter {
     key: OwnKey,
-    project: Arc<ProjectInner>,
+    project: Hidden<Arc<ProjectInner>>,
     told: Arc<OwnTold>,
     /// The folder its pieces are files in; None in memory
     folder: Option<PathBuf>,
@@ -40,7 +41,7 @@ impl PiecesWriter {
     pub(crate) fn new(project: Arc<ProjectInner>, key: OwnKey, told: Arc<OwnTold>, piece_bytes: u64) -> Self {
         Self {
             key,
-            project,
+            project: project.into(),
             told,
             folder: None,
             seen: 0,

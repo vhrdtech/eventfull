@@ -3975,6 +3975,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_store_consumer"
+version = "0.133.0"
+dependencies = [
+ "eventfull_store",
+]
+
+[[package]]
 name = "eventfull_store_ops"
 version = "0.133.0"
 dependencies = [

@@ -19,6 +19,7 @@ use exact_units::{Exact, Nanos, Rounding};
 
 use crate::clock_graph::Route;
 use crate::error::{Refused, RunRefused, StoreError};
+use crate::hidden::Hidden;
 use crate::judge::{Judge, KeepAsk};
 use crate::project::judges::NoJudge;
 use crate::read::chunk::ParsedChunk;
@@ -63,7 +64,7 @@ pub struct AroundNow {
 #[derive(Debug)]
 pub struct AroundJudge {
     /// The store it was asked of: it knows the decoders' runs, also where the track's run is unsaved
-    store: Weak<Inner>,
+    store: Hidden<Weak<Inner>>,
     at: (RunId, TrackId),
     name: String,
     /// None on a track with as many judges as it may have: stretches are named all the same, but nothing waits for them
@@ -514,7 +515,7 @@ impl Store {
             });
         }
         Ok(AroundJudge {
-            store: Arc::downgrade(&self.inner),
+            store: Arc::downgrade(&self.inner).into(),
             at: (run, track),
             name,
             judge,

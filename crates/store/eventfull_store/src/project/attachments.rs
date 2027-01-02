@@ -30,6 +30,7 @@ use super::{Home, ProjectInner, WhenFull, Written, pieces_through, project_track
 use crate::attachments::AttachmentLimits;
 use crate::describe::store_key;
 use crate::error::{Refused, StoreError};
+use crate::hidden::Hidden;
 use crate::live::FolderPieces;
 use crate::marks::Marks;
 use crate::read::read_err;
@@ -333,7 +334,7 @@ impl OpenValue {
 
 /// Bytes being put in parts ([crate::BlobWriter]). Dropped, its parts stay in the file and nothing names them.
 pub(super) struct BlobPut {
-    project: Arc<ProjectInner>,
+    project: Hidden<Arc<ProjectInner>>,
     value: OpenValue,
     /// Its number among those under way
     number: u64,
@@ -454,7 +455,7 @@ impl ProjectInner {
         let value = self.open_value(&mux, &mut w, BLOB_PUTS_MAX)?;
         // noted under the lock: a trim from here on sees it
         let number = self.puts.begin(value.lane, value.id.0.get());
-        Ok(BlobPut { project: Arc::clone(self), value, number })
+        Ok(BlobPut { project: Arc::clone(self).into(), value, number })
     }
 
     /// Store `bytes` as an attachment, once: see [Store::put_attachment](crate::Store::put_attachment).

@@ -35,6 +35,7 @@ use crate::error::{Refused, StoreError};
 use crate::files::away::whole;
 use crate::files::{FileSystem, LinkError, ReadView, StoreFiles};
 use crate::follow::{ProjectFollower, Refreshed};
+use crate::hidden::Hidden;
 use crate::input::RunLineage;
 use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, LiveRun, LiveTrack, RunSnapshot};
 use crate::marks::Marks;
@@ -312,7 +313,7 @@ pub(crate) struct Inner {
 
 /// A store of runs, see the [module docs](self).
 pub struct Store {
-    pub(crate) inner: Arc<Inner>,
+    pub(crate) inner: Hidden<Arc<Inner>>,
     /// The thread following the project file, in a store open to read with [Follow::Watched]
     pub(crate) watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -389,7 +390,7 @@ impl Store {
         let marks = options.0.project.marks;
         let inner = Inner::new(project, runs, (None, verdicts), options);
         Self {
-            inner: Arc::new(inner),
+            inner: Arc::new(inner).into(),
             watcher: Mutex::new(marks.lock("store.watcher"), None),
         }
     }
@@ -511,7 +512,7 @@ impl Store {
             None => None,
         };
         let watcher = Mutex::new(inner.marks().lock("store.watcher"), watcher);
-        Ok(Self { inner, watcher })
+        Ok(Self { inner: inner.into(), watcher })
     }
 
     /// Read on in a store open to read: what the writing process added since the last look is taken, and the
@@ -1019,7 +1020,12 @@ impl Store {
         }
         self.inner.hub.raise();
         self.inner.others.wake_if(|w| w.run == id, |_| None);
-        StoreWriter { writer, inner: Arc::clone(&self.inner), claims, closed: false }
+        StoreWriter {
+            writer,
+            inner: Arc::clone(&self.inner).into(),
+            claims,
+            closed: false,
+        }
     }
 
     /// Show run `run` over `tracks`, over `range` or over everything it holds when none, as the newest layer of each:
@@ -1337,7 +1343,7 @@ impl Store {
             signal: self.inner.hub.subscribe(),
             slot: Arc::new(WaitSlot::new(self.inner.marks())),
             waiting: None,
-            inner: Arc::downgrade(&self.inner),
+            inner: Arc::downgrade(&self.inner).into(),
             tracks: BTreeMap::new(),
             runs: BTreeMap::new(),
             covered: BTreeMap::new(),
@@ -2380,7 +2386,7 @@ impl Registry for StoreRegistry {
 /// The writer of a run of the store, see [Store::begin_run]: a [RunWriter] (through `Deref`) the store follows.
 pub struct StoreWriter {
     pub(crate) writer: RunWriter,
-    pub(crate) inner: Arc<Inner>,
+    pub(crate) inner: Hidden<Arc<Inner>>,
     /// The run's id and its backfill runs' that may come
     claims: Vec<RunId>,
     /// Closed, as asked or aborted: a drop before ends the item waits on the run
@@ -2895,7 +2901,7 @@ pub struct Subscription {
     slot: Arc<WaitSlot>,
     /// Where its item wait is kept, and what it waits for
     waiting: Option<(Waiting, (RunId, TrackId, u64, Count))>,
-    inner: Weak<Inner>,
+    inner: Hidden<Weak<Inner>>,
     tracks: BTreeMap<(RunId, TrackId), u64>,
     runs: BTreeMap<RunId, bool>,
     /// How often the writer of each run being written had moved a covered tick or added a definition

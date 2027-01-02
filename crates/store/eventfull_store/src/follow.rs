@@ -72,6 +72,7 @@ use crate::file_hold::Hold;
 use crate::files::away::whole;
 use crate::files::{FileId, ReadView, StoreFiles};
 use crate::folder_watch::FolderWatch;
+use crate::hidden::Hidden;
 use crate::keep_hole::Gone;
 use crate::live::{ChunkList, ChunkLoc, FolderPieces, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
 use crate::livelog::{LIVE_LOG_TRACK, LogReader};
@@ -794,7 +795,7 @@ pub(crate) struct ProjectFollower {
     /// How often a wait looks again at least
     poll: Duration,
     chain: ChainWalk,
-    project: Arc<ProjectInner>,
+    project: Hidden<Arc<ProjectInner>>,
     /// The project's owner: of its pieces, and of the tracks defined with no owner
     owner: OwnerId,
     verdicts: Arc<VerdictTable>,
@@ -945,7 +946,7 @@ impl ProjectFollower {
             files: crate::layout::files_dir(path),
             poll,
             chain,
-            project,
+            project: project.into(),
             owner,
             verdicts,
             entries: Described::of(TrackOwner::Entries),

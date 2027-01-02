@@ -24,13 +24,14 @@ use super::held::HeldClocks;
 use super::{Home, ProjectInner};
 use crate::describe::track_def_id;
 use crate::error::{CodecError, KeyedRefused, Refused, RunRefused, StoreError};
+use crate::hidden::Hidden;
 use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::LogOut;
 use crate::sink::{RunTapes, SinkError};
 
 /// A run's place in its project: the project, the run's owner id and the mux's numbers of its clocks.
 pub(crate) struct ProjectRun {
-    project: Arc<ProjectInner>,
+    project: Hidden<Arc<ProjectInner>>,
     run: RunId,
     owner: OwnerId,
     /// The most bytes of a summary block of level 0 of the run's series, not of its grids
@@ -71,7 +72,7 @@ pub(crate) struct TrackOut {
     home: PieceHome,
     run: RunId,
     /// The project, told of each placement when it is kept in memory
-    project: Arc<ProjectInner>,
+    project: Hidden<Arc<ProjectInner>>,
 }
 
 /// What a track of a run sends into the project file.
@@ -218,7 +219,7 @@ impl ProjectRun {
             owner: run.to_tape(),
             summary_blocks,
             records,
-            project,
+            project: project.into(),
             run,
             clocks: BTreeMap::new(),
             kept_clocks: BTreeMap::new(),
@@ -260,7 +261,7 @@ impl ProjectRun {
             owner: run.to_tape(),
             summary_blocks,
             records,
-            project,
+            project: project.into(),
             run,
             clocks: BTreeMap::new(),
             kept_clocks: BTreeMap::new(),
@@ -546,7 +547,7 @@ impl ProjectRun {
             to,
             home: self.home.clone(),
             run: self.run,
-            project: Arc::clone(&self.project),
+            project: Arc::clone(&self.project).into(),
         }
     }
 
@@ -751,7 +752,7 @@ impl TrackOut {
         let ring = project.ring().ok_or(StoreError::Refused(Refused::ProjectClosed))?;
         let home = PieceHome::Memory(MemoryHome { tapes: ring.tapes.clone(), gone: Arc::default() });
         drop(ring);
-        Ok(Self { to, home, run, project: Arc::clone(project) })
+        Ok(Self { to, home, run, project: Arc::clone(project).into() })
     }
 
     pub(super) fn to_mut(&mut self) -> &mut To {

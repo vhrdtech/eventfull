@@ -769,6 +769,9 @@ eventfull_samples = { layer = "fixtures", desc = "Seeded sample runs of eventful
     "eventfull_store",
     "eventfull_time",
 ] }
+eventfull_store_consumer = { layer = "fixtures", desc = "Tests only: what an application does with a store, compiled and documented at the compiler's default depth of proofs", deps = [
+    "eventfull_store",
+] }
 eventfull_store_ops = { layer = "fixtures", desc = "Tests only: operations on a store as data, a naive model of what they leave, and a check of a memory store and a file store against it", deps = [
     "eventfull_core",
     "eventfull_store",
