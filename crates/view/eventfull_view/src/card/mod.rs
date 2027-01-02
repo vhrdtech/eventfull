@@ -14,7 +14,7 @@ mod group;
 mod pair;
 mod text;
 
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Moment, Tick, TickSpan};
 
 use crate::colour::LaneColour;
 
@@ -117,7 +117,7 @@ pub struct QuickCard<'a> {
     /// When it starts and ends; an instant has no duration.
     pub time: Option<TickSpan>,
     /// The cursor, which the start's distance is measured from.
-    pub cursor: Option<Tick>,
+    pub cursor: Option<Moment>,
     /// The last item of the same kind, which the start's distance is measured from.
     pub last: Option<LastOfKind<'a>>,
     /// A text, wrapped to at most [CARD_TEXT_LINES_MAX] lines in the fields' place.
@@ -140,7 +140,7 @@ pub enum CardLine<'a> {
         /// The item's start.
         start: Tick,
         /// The cursor.
-        cursor: Option<Tick>,
+        cursor: Option<Moment>,
         /// The last item of its kind.
         last: Option<LastOfKind<'a>>,
     },
@@ -201,7 +201,7 @@ mod tests {
             title: "0x123",
             key,
             time: Some(time),
-            cursor: Some(Tick(40)),
+            cursor: Some(Moment::at(Tick(40))),
             last,
             text: None,
             fields: [Some(field("speed")), Some(field("torque")), Some(field("data"))],
@@ -210,7 +210,7 @@ mod tests {
         let head = [
             CardLine::Title(Mark::Category(1), "0x123", key),
             CardLine::Time(time),
-            CardLine::Distance { start: Tick(100), cursor: Some(Tick(40)), last },
+            CardLine::Distance { start: Tick(100), cursor: Some(Moment::at(Tick(40))), last },
         ];
         let fields = ["speed", "torque", "data"].map(|n| CardLine::Field(field(n)));
         let foot = [CardLine::Foot(foot)];
@@ -234,10 +234,10 @@ mod tests {
         let at = TickSpan::new(Tick(5), Tick(5)).expect("an instant");
         let timed = QuickCard { time: Some(at), ..bare };
         assert_eq!(timed.lines().collect::<Vec<_>>(), [title, CardLine::Time(at)], "nothing to measure from");
-        let untimed = QuickCard { cursor: Some(Tick(3)), ..bare };
+        let untimed = QuickCard { cursor: Some(Moment::at(Tick(3))), ..bare };
         assert_eq!(untimed.lines().collect::<Vec<_>>(), [title], "nothing to measure");
-        let far = QuickCard { cursor: Some(Tick(3)), ..timed };
-        let distance = CardLine::Distance { start: Tick(5), cursor: Some(Tick(3)), last: None };
+        let far = QuickCard { cursor: Some(Moment::at(Tick(3))), ..timed };
+        let distance = CardLine::Distance { start: Tick(5), cursor: Some(Moment::at(Tick(3))), last: None };
         assert_eq!(far.lines().last(), Some(distance), "from the cursor alone");
     }
 

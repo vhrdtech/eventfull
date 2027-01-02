@@ -59,6 +59,7 @@ mod overview;
 mod packets;
 mod placement;
 mod range_reads;
+mod readout;
 mod reorder;
 mod rows;
 mod ruler;

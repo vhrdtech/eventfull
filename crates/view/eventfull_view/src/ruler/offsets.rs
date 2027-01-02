@@ -4,8 +4,10 @@
 //! the whole periods up to the window's far end, so it changes once a period as the window pans and is none near the
 //! reference. A label is under a period, or before it by less than the window: exact in two decimals.
 
-use super::{APPROX, Grid, Instant, RulerStyle, Run, Rung, duration_of};
-use crate::exact::pow10;
+use eventfull_time::Moment;
+
+use super::{APPROX, Grid, Instant, RulerStyle, Run, Rung, duration_of, exact_digits};
+use crate::exact::{between_digits, div_round, point_digits, pow10};
 
 /// The fewest steps a period holds.
 const PERIOD_STEPS: i128 = 100;
@@ -87,6 +89,33 @@ impl<'a> Offsets<'a> {
             (0, _) => "±0".to_owned(),
             _ => duration_of(units, self.g.per_s()).distance().to_string(),
         })
+    }
+
+    /// As [Self::past] for the exact place `m`, from `from` where the reference lies between ticks: where either does,
+    /// to the digits a point of `point` seconds tells apart, "~" before one that had to be rounded.
+    pub(super) fn past_at(&self, from: Option<Instant>, m: Moment, rung: Option<Rung>, point: f64) -> Option<String> {
+        if from.is_none() && m.tick().is_some() {
+            return self.past(self.g.tick(m.floor()), rung);
+        }
+        let placed = self.g.moment(m)?;
+        let fine = placed.grid;
+        let scale = fine.per_s() / self.g.per_s();
+        let from = match from {
+            Some(from) => from,
+            None => fine.from_units(self.g.units(self.ref_at)?.checked_mul(scale)?),
+        };
+        let shared = rung.map_or(0, |r| self.shared(r));
+        let units = fine.units(fine.sub(placed.at, from))? - shared.checked_mul(scale)?;
+        if units == 0 {
+            return Some(if shared == 0 { "0" } else { "±0" }.to_owned());
+        }
+        let exact = exact_digits((units % fine.per_s()).abs(), fine.per_s());
+        let digits = between_digits((exact, self.g.tick_digits()), point_digits(Some(point)), self.g.digits());
+        let step = fine.per_s() / pow10(digits);
+        let (n, whole) = div_round(units.abs(), step);
+        let text = duration_of(if units < 0 { -n } else { n }, pow10(digits)).distance().to_string();
+        let mark = if whole || text.starts_with(APPROX) { "" } else { "~" };
+        Some(format!("{mark}{text}"))
     }
 
     /// The label of `t`, a step of `rung`: [Self::past], with every decimal where two are too few.

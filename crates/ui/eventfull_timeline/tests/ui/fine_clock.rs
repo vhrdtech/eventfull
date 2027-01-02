@@ -3,12 +3,16 @@
 
 use egui::{Key, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::hosts::write_edges;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, ExactTicks, FloatSecs, Moment, MomentDef, Tick, Ticks};
 use eventfull_timeline::widget::JUMP_REACH_PX;
+use eventfull_timeline::window::bar::BarParts;
 use eventfull_view::jump::STOP_GAP_PX;
+use eventfull_view::ruler::THIN_SPACE;
+use eventfull_view::shape::SelectTool;
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{MomentSpan, Selection, ViewState, Window};
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrap};
@@ -180,4 +184,41 @@ fn a_selection_between_two_edges_is_exact() {
         let items: Vec<u64> = h.state().view.selection().items().iter().map(|i| i.ordinal).collect();
         assert_eq!(items, [0, 1], "the third edge lies outside");
     }
+}
+
+/// The readout bar and a jump's tip say the exact place, between two ticks of the view's clock.
+#[test]
+fn the_bar_and_a_jump_s_tip_say_exact_places() {
+    let e = &BOTH[0];
+    let (mut h, track) = e.shown();
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let s = h.state_mut();
+    s.view.set_cursor_moment(Some(e.place(0)));
+    s.view.select(Selection::range_only_moments(MomentSpan::between(e.place(0), e.place(1))));
+    let bar = BarParts::of(&h.state().view, &[], SelectTool::default());
+    let said: Vec<String> = bar
+        .fields()
+        .map(|f| format!("{} {}", f.label, f.value.replace([THIN_SPACE, '\u{2007}'], "")))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "cursor 00:00:00.000004321200",
+            "selection 00:00:00.000004321200 → 00:00:00.000004321500",
+            "Δ 300 ps · 3.33 GHz",
+        ]
+    );
+    let body = lane(&h, track);
+    let right = pos2(body.right() - JUMP_REACH_PX / 2.0, body.center().y);
+    let r = button(&mut h, right, "Next ", true);
+    h.hover_at(r.center());
+    let tip = (0..100)
+        .find_map(|_| {
+            h.step();
+            let all = h.query_all(By::new().predicate(|_| true));
+            let texts = all.filter_map(|n| n.accesskit_node().label().or(n.accesskit_node().value()));
+            texts.map(|t| t.replace(THIN_SPACE, "")).find(|t| t.contains(" at 0"))
+        })
+        .expect("a tip");
+    assert_eq!(tip, "Next start or end at 0:00:00.000004321500 (])");
 }

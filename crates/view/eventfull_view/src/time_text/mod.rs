@@ -6,7 +6,7 @@
 
 mod length;
 
-pub(crate) use length::{Fineness, HeldLength, long_time, seconds_per};
+pub(crate) use length::{Extent, Fineness, HeldLength, long_time, seconds_per};
 pub use length::{HeldExtent, TimeText, duration, duration_exact, duration_of, duration_on};
 
 use std::fmt::{self, Write as _};
@@ -14,7 +14,7 @@ use std::fmt::{self, Write as _};
 use eventfull_time::{Clock, ClockOrigin, FloatSecs, Moment};
 
 use crate::digits::StackText;
-use crate::exact::{DIGITS_MAX, Grid, Instant, civil_from_days, group3, pow10};
+use crate::exact::{Grid, Instant, civil_from_days, point_digits, pow10};
 use crate::ruler::{APPROX, MINUS, THIN_SPACE, exact_digits};
 
 /// Seconds in a minute, an hour and a day.
@@ -47,11 +47,7 @@ pub fn clock_time(clock: &Clock, t: impl Into<Moment>, point: Option<FloatSecs>)
             return write!(f, "{mark}tick {}", t.floor().0);
         };
         let calendar = clock.origin() == ClockOrigin::UnixEpoch;
-        let wanted = point.map(FloatSecs::get).filter(|p| p.is_finite() && *p > 0.0).map(|p| {
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=18 first")]
-            let places = (-p.log10()).ceil().clamp(0.0, 18.0) as u32;
-            group3(places)
-        });
+        let wanted = point_digits(point.map(FloatSecs::get));
         let least = CLOCK_DIGITS.min(g.digits());
         let Some(tick) = t.tick() else {
             return write_between(f, (t, &g), wanted, least, calendar);
@@ -65,29 +61,12 @@ pub fn clock_time(clock: &Clock, t: impl Into<Moment>, point: Option<FloatSecs>)
 
 /// A point between two ticks: `wanted` digits at least `least`, and no more than it takes to write it exactly.
 fn write_between(f: &mut fmt::Formatter<'_>, (t, g): (Moment, &Grid), wanted: Option<u32>, least: u32, calendar: bool) -> fmt::Result {
-    let Some(g) = g.refined(DIGITS_MAX) else {
+    let Some(p) = g.moment(t) else {
         return write!(f, "{APPROX}tick {}", t.floor().0);
     };
-    let (num, den) = t.fraction();
-    let (rate_num, rate_den) = g.rate();
-    let per_tick = rate_den * (g.per_s() / rate_num);
-    // a fraction too fine for its product with a tick's units loses its last bits, far below an attosecond
-    let mut shift = 0;
-    while (num >> shift).checked_mul(per_tick.unsigned_abs()).is_none() {
-        shift += 1;
-    }
-    let (num, den) = (num >> shift, (den >> shift).max(1));
-    let product = num * per_tick.unsigned_abs();
-    let (Ok(whole), Ok(rest), Ok(den)) = (i128::try_from(product / den), i128::try_from(product % den), i128::try_from(den)) else {
-        return write!(f, "{APPROX}tick {}", t.floor().0);
-    };
-    let at = g.add(g.tick(t.floor()), g.from_units(whole));
-    let finite = |d: u32| rest == 0 && at.sub % (g.per_s() / pow10(d)) == 0;
-    let exact = (0..=DIGITS_MAX).step_by(3).find(|d| finite(*d));
-    let most = exact.unwrap_or((g.tick_digits() + 3).min(DIGITS_MAX));
-    let digits = wanted.unwrap_or(most).min(exact.unwrap_or(DIGITS_MAX).max(g.tick_digits())).max(least);
-    let shown = Rounded::of((at, rest), (&g, den), digits, calendar);
-    if !shown.exact || shift > 0 {
+    let digits = p.digits(wanted, least);
+    let shown = Rounded::of((p.at, p.rest), (&p.grid, p.den), digits, calendar);
+    if !shown.exact || p.cut {
         f.write_char(APPROX)?;
     }
     write_time(f, &shown, digits, calendar)

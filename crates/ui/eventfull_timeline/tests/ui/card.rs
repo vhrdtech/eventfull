@@ -57,7 +57,7 @@ fn full() -> QuickCard<'static> {
         title: "0x123",
         key: Some(KeyValue { value: "8", unit: "B", tone: Tone::Plain }),
         time: TickSpan::new(Tick(10 * MS), Tick(12 * MS)),
-        cursor: Some(Tick(9 * MS)),
+        cursor: Some(eventfull_time::Moment::at(Tick(9 * MS))),
         last: Some(LastOfKind { kind: "0x123", at: Tick(5 * MS) }),
         text: None,
         fields: [

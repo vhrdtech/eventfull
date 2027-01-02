@@ -6,7 +6,7 @@
 //! then a whole number of units, so ticks, labels and offsets are exact. `K` is at most [DIGITS_MAX]; a clock whose
 //! `U` would pass `i128` gets no grid.
 
-use eventfull_time::{Clock, FloatSecs, Tick};
+use eventfull_time::{Clock, FloatSecs, Moment, Tick};
 pub use eventfull_time::{civil_from_days, days_from_civil};
 
 /// The most fraction digits the ruler shows: attoseconds.
@@ -71,6 +71,48 @@ pub fn group3(k: u32) -> u32 {
     k.div_ceil(3) * 3
 }
 
+/// A [Moment] on a grid of attoseconds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Placed {
+    /// The grid `at` counts on.
+    pub(crate) grid: Grid,
+    /// The instant at or below the moment.
+    pub(crate) at: Instant,
+    /// `rest / den` of a unit of `grid` lies past `at`.
+    pub(crate) rest: i128,
+    pub(crate) den: i128,
+    /// The fraction lost its last bits.
+    pub(crate) cut: bool,
+}
+
+impl Placed {
+    /// The fraction digits that write it; none where no count of them does.
+    pub(crate) fn exact_digits(&self) -> Option<u32> {
+        let finite = |d: &u32| self.rest == 0 && self.at.sub % (self.grid.per_s / pow10(*d)) == 0;
+        (0..=DIGITS_MAX).step_by(3).find(finite)
+    }
+
+    /// The fraction digits a text of it has where a point of the screen tells `wanted` apart, at least `least`: as many
+    /// as that, no more than write it exactly; without a `wanted`, all that write it, or three past the tick's.
+    pub(crate) fn digits(&self, wanted: Option<u32>, least: u32) -> u32 {
+        between_digits((self.exact_digits(), self.grid.tick_digits()), wanted, least)
+    }
+}
+
+/// [Placed::digits] of a number whose exact digits are `exact`, on a clock whose tick takes `tick`.
+pub(crate) fn between_digits((exact, tick): (Option<u32>, u32), wanted: Option<u32>, least: u32) -> u32 {
+    let most = exact.unwrap_or((tick + 3).min(DIGITS_MAX));
+    wanted.unwrap_or(most).min(exact.unwrap_or(DIGITS_MAX).max(tick)).max(least)
+}
+
+/// The fraction digits that tell two points `point` seconds apart, by threes; none without a positive `point`.
+pub(crate) fn point_digits(point: Option<f64>) -> Option<u32> {
+    let p = point.filter(|p| p.is_finite() && *p > 0.0)?;
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=18 first")]
+    let places = (-p.log10()).ceil().clamp(0.0, f64::from(DIGITS_MAX)) as u32;
+    Some(group3(places))
+}
+
 impl Grid {
     /// The grid of `clock`; `None` where its unit passes `i128`, and for a clock that counts places.
     pub fn of(clock: &Clock) -> Option<Self> {
@@ -121,6 +163,23 @@ impl Grid {
         } else {
             self
         }
+    }
+
+    /// `m` on this grid refined to attoseconds; `None` past `i128`.
+    pub(crate) fn moment(&self, m: Moment) -> Option<Placed> {
+        let grid = self.refined(DIGITS_MAX)?;
+        let (num, den) = m.fraction();
+        let per_tick = grid.den * (grid.per_s / grid.num);
+        // a fraction too fine for its product with a tick's units loses its last bits, far below an attosecond
+        let mut shift = 0;
+        while (num >> shift).checked_mul(per_tick.unsigned_abs()).is_none() {
+            shift += 1;
+        }
+        let (num, den) = (num >> shift, (den >> shift).max(1));
+        let product = num * per_tick.unsigned_abs();
+        let (whole, rest) = (i128::try_from(product / den).ok()?, i128::try_from(product % den).ok()?);
+        let at = grid.add(grid.tick(m.floor()), grid.from_units(whole));
+        Some(Placed { grid, at, rest, den: i128::try_from(den).ok()?, cut: shift > 0 })
     }
 
     /// The fraction digits that write a tick of the clock.

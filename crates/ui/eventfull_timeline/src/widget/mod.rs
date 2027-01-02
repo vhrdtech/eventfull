@@ -1926,7 +1926,7 @@ impl Timeline {
             let card = ItemsCard {
                 clock: own.map_or(clock, |o| &o.clock),
                 // the view's cursor has no tick on a clock without a map
-                cursor: view.cursor().filter(|_| own.is_none()),
+                cursor: view.cursor_moment().filter(|_| own.is_none()),
                 point: Some(point),
                 count: a.ordinals.end - a.ordinals.start,
                 group: h.group.as_ref(),

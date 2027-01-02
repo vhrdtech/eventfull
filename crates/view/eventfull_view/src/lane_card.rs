@@ -4,7 +4,7 @@
 //! and most under a point where many samples share it. A layout writes the texts; the widget adds what it alone knows:
 //! the track's name, its colours and the cursor.
 
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Moment, Tick, TickSpan};
 
 use crate::colour::{Axis, LaneColour, LaneHue};
 use crate::time_text::TimeText;
@@ -28,7 +28,7 @@ pub struct LaneCard {
     /// At the time's right: what a point covers, or how wide a cell or a window is.
     pub beside: Option<String>,
     /// The cursor, which the time's distance is measured from.
-    pub cursor: Option<Tick>,
+    pub cursor: Option<Moment>,
     /// How far the value is from the one at the cursor, with its sign and unit.
     pub since_cursor: Option<String>,
     /// The rows shown.
@@ -169,7 +169,7 @@ impl LaneCard {
 
     /// The card with the cursor at `cursor`.
     #[must_use]
-    pub fn from_cursor(mut self, cursor: Option<Tick>) -> Self {
+    pub fn from_cursor(mut self, cursor: Option<Moment>) -> Self {
         self.cursor = cursor;
         self
     }

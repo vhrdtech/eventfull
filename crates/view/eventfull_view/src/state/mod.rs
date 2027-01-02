@@ -23,11 +23,14 @@ use crate::spans::Spans;
 use crate::stretches::LaneEdges;
 use crate::sweep::Sweep;
 use crate::through::{OffMap, Seen, Through};
-use crate::time_text::{HeldExtent, HeldLength, WIDTH_DIGITS};
+use crate::time_text::{Extent, HeldExtent, HeldLength, WIDTH_DIGITS};
 use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Speed, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
 mod stretches;
+
+/// The points a window is taken to be long where a text has no screen to ask ([ViewState::readout_point]).
+const READOUT_POINTS: f64 = 1000.0;
 
 /// Points the time under the pointer may stand from it after a zoom over folds ([ViewState::zoom_about_px]).
 pub const ZOOM_HOLD_PX: f64 = 0.5;
@@ -698,13 +701,24 @@ impl ViewState {
             return Err(WindowError::SpanOutside);
         }
         let w = self.settled();
-        let about = self.follow_about().unwrap_or_else(|| {
-            self.cursor
-                .and_then(|c| offset_of(w.anchor(), &self.clock, c.moment()))
-                .filter(|s| (w.start().get()..=w.end().get()).contains(&s.get()))
-                .unwrap_or_else(|| w.center())
-        });
-        self.jump(w.zoomed(about, w.span().get() / span.get())?)
+        let cursor = self
+            .cursor
+            .and_then(|c| Some((c.moment(), offset_of(w.anchor(), &self.clock, c.moment())?)))
+            .filter(|(_, s)| (w.start().get()..=w.end().get()).contains(&s.get()));
+        let follow = self.follow_about();
+        let about = follow.or_else(|| cursor.map(|(_, s)| s)).unwrap_or_else(|| w.center());
+        // counted from near the place that stays, so a span far finer than the anchor's distance is still a window
+        let tick = match cursor.filter(|_| follow.is_none()) {
+            Some((m, _)) => m.floor(),
+            None => w.tick_at(&self.clock, about, Rounding::Floor)?,
+        };
+        let (near, at) = w.anchored_at(&self.clock, (tick, about), span)?;
+        // the cursor's offset from the new anchor, from its exact place
+        let about = match cursor.filter(|_| follow.is_none()) {
+            Some((m, _)) => offset_of(near.anchor(), &self.clock, m).ok_or(WindowError::Overflow)?,
+            None => at,
+        };
+        self.jump(near.zoomed(about, w.span().get() / span.get())?)
     }
 
     /// Whether the view shows a window `span` long: inside the settings' limits and the reference clock's range.
@@ -1534,15 +1548,31 @@ impl ViewState {
         self.held_width
     }
 
+    /// The time a point of the screen covers, as far as a view without a screen knows: a thousandth of the window, which
+    /// a lane of about that many points tells apart. The readout bar's digits go by it.
+    pub(crate) fn readout_point(&self) -> f64 {
+        self.window.span().get() / READOUT_POINTS
+    }
+
+    /// The length of `span` as the readouts take it: a range of whole ticks down to the clock's tick; one that ends
+    /// between ticks to what [Self::readout_point] tells apart. None past `i128`.
+    pub(crate) fn extent_of(&self, g: &Grid, span: MomentSpan) -> Option<Extent> {
+        match span.whole() {
+            Some(s) => {
+                let units = g.units(g.sub(g.tick(s.end()), g.tick(s.start())))?;
+                Some(Extent { units, per_s: g.per_s(), decimals: g.digits(), rounded: false })
+            }
+            None => Extent::of(g, span.length().ok()?, Some(self.readout_point())),
+        }
+    }
+
     /// Takes the selected range into its readouts; without a range they start anew.
     fn measure_extent(&mut self) {
-        let grid = Grid::of(&self.clock);
-        let units = |g: &Grid, s: TickSpan| g.units(g.sub(g.tick(s.end()), g.tick(s.start())));
-        let Some((g, units)) = grid.zip(self.selection.range()).and_then(|(g, s)| Some((g, units(&g, s)?))) else {
-            self.held_extent = HeldExtent::default();
-            return;
-        };
-        self.held_extent.measure(units, g.per_s(), g.digits());
+        let extent = Grid::of(&self.clock).zip(self.selection.range_moments()).and_then(|(g, s)| self.extent_of(&g, s));
+        match extent {
+            Some(e) => self.held_extent.measure_exact(e),
+            None => self.held_extent = HeldExtent::default(),
+        }
     }
 
     /// Takes the window's width into its readout.

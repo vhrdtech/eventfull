@@ -45,7 +45,7 @@ impl Timeline {
     fn cursor_thing(&self, ui: &Ui, theme: &Theme, (p, ruler): (Pos2, Rect), drawn: Drawn<'_>) -> Option<Thing> {
         let Drawn { a, view, window: w, .. } = drawn;
         let flag = w.ruler.cursor.as_ref()?;
-        let at = view.cursor()?;
+        let at = view.cursor_moment()?;
         let k = w.ruler.scale as f32;
         let text = ui.painter().layout_no_wrap(flag.text.clone(), theme.tick_bold_font(), theme.colors.ink).size();
         let mark = if flag.looping { FLAG_LOOP as f32 * k } else { 0.0 };
@@ -72,18 +72,18 @@ impl Timeline {
         let mut card = ThingCard {
             lead: Lead::Swatch(theme.colors.accent),
             title: "Cursor".to_owned(),
-            time: Some(instant(&on, at)),
+            time: Some(on.moment(at)),
             foot: Some(("drag", "moves it".to_owned())),
             ..ThingCard::default()
         };
         if let Some(speed) = view.transport().playing() {
             card.title = "Playhead".to_owned();
             card.key = Some((format!("{}\u{d7}", speed.times()), Tone::Plain));
-            if let Some(from) = view.played_from() {
-                card.facts.push(Fact::new("started at", instant(&on, from).when));
+            if let Some(from) = view.played_from_moment() {
+                card.facts.push(Fact::new("started at", on.moment(from).when));
             }
-            if let Some(span) = view.loop_span() {
-                card.facts.push(Fact::new("loops", on.stretch(span).when));
+            if let Some(span) = view.loop_span().and(view.loop_moments()) {
+                card.facts.push(Fact::new("loops", on.stretch_moments(span).when));
             }
             card.foot = self.transport_keys.then(|| ("Space", "pauses".to_owned()));
         }
@@ -142,7 +142,7 @@ fn selection_thing(theme: &Theme, (p, ruler): (Pos2, Rect), drawn: Drawn<'_>) ->
         return None;
     }
     let selection = view.selection();
-    let WhenText { when, lasts } = card_clock(drawn).stretch(selection.range()?);
+    let WhenText { when, lasts } = card_clock(drawn).stretch_moments(selection.range_moments()?);
     let items = selection.items().len() as u64;
     let mut facts = Vec::new();
     if items > 0 {
@@ -191,7 +191,7 @@ fn markers_thing(ui: &Ui, theme: &Theme, p: Pos2, drawn: Drawn<'_>) -> Option<Th
                 .zip(from.as_deref())
                 .map(|(b, from)| eventfull_view::no_data::Near { name: from, at: b.tick });
             let [after, _] = on.neighbours(m.tick, (last, None));
-            let [cursor, _] = on.distances(m.tick, view.cursor(), None);
+            let [cursor, _] = on.distances(m.tick, view.cursor_moment(), None);
             ThingCard {
                 title: name(m),
                 key: Some((m.number.to_string(), Tone::Plain)),
