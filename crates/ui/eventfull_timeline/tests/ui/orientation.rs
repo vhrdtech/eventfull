@@ -5,7 +5,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::{Actor, ActorId, PathEditOwned, PutPathOwned, TrackId};
-use eventfull_orientation::{FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
+use eventfull_orientation::{AngleOrder, FormOwned, OrientationOwned, SourceOwned, TrackOrientationsOwned, Turn, path_of};
 use eventfull_samples::SampleError;
 use eventfull_samples::attitude::{AttitudeTracks, LATE_ITEMS, items, turn_at, write_attitude, write_attitude_late};
 use eventfull_samples::store::SampleStore;
@@ -142,6 +142,41 @@ fn the_menu_makes_four_numbers_an_orientation_and_an_undo_takes_it_back() {
     settle(&mut h, 8);
     assert_eq!(kept(&h, track), None);
     assert!(icons(&h, track).is_none(), "lines again: no icon fits");
+}
+
+/// The place of the one node called `label`, top first.
+fn top_of(h: &Harness<'_, State>, label: &str) -> f32 {
+    h.get_by_label(label).rect().top()
+}
+
+#[test]
+fn a_mounting_off_right_angles_is_told_by_its_angles_until_a_right_one_is_picked() {
+    const ANGLES: &str = "roll 10.0\u{b0}, pitch \u{2212}5.0\u{b0}, yaw 30.0\u{b0}";
+    let (mut h, tracks) = tumble(|s, t| {
+        s.layout.lane_mut(t.quaternion).form = LaneForm::Icons;
+        let [w, x, y, z] = [3, 0, 1, 2].map(SourceOwned::channel);
+        let mounting = Turn::of_angles(AngleOrder::ROLL_PITCH_YAW, [10.0, -5.0, 30.0].map(f64::to_radians));
+        let of = OrientationOwned {
+            mounting: Some(mounting),
+            ..OrientationOwned::of(FormOwned::Quaternion { w, x, y, z })
+        };
+        let edit = TrackOrientationsOwned::one(of).put(t.quaternion, None).expect("an edit");
+        s.sample.store.edit_paths(vec![edit]).expect("kept");
+    });
+    open_menu(&mut h, tracks.quaternion);
+    assert!(h.query_by_label(ANGLES).is_some(), "the angles in words");
+    assert!(top_of(&h, ANGLES) < top_of(&h, "To nose"), "above the rows, which stay");
+    // a name of an axis stands in each row: the one in the row of the nose
+    let row = h.get_by_label("To nose").rect().center().y;
+    let nearest = |a: &f32, b: &f32| (a - row).abs().total_cmp(&(b - row).abs());
+    let at = h.get_all_by_label("\u{2212}X").map(|n| n.rect().center().y).min_by(nearest).expect("a row");
+    h.get_all_by_label("\u{2212}X").find(|n| n.rect().center().y == at).expect("in the row").click();
+    settle(&mut h, 8);
+    let mounting = kept(&h, tracks.quaternion).expect("kept").orientations[0].mounting.expect("turned");
+    let nose = mounting.back().turned([1.0, 0.0, 0.0]);
+    assert!((nose[0] + 1.0).abs() < 1e-9, "the sensor's -X to the nose: {nose:?}");
+    assert!(h.query_by_label_contains("roll 10").is_none(), "a right angle is marked in its row");
+    assert!(h.query_by_label("Mounting").is_none());
 }
 
 const PERSON: Actor = Actor { id: ActorId(7), session: 1 };

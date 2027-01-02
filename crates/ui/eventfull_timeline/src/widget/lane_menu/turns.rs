@@ -32,8 +32,9 @@ const BY_NAMES: &str = "The names of its numbers say an orientation by themselve
 const LIST_PX: f32 = 280.0;
 /// The height of a control, in points.
 const CONTROL_PX: f32 = 24.0;
-/// How near two directions are one.
-const NEAR: f64 = 1e-6;
+/// What the angles of a mounting off right angles mean.
+const ANGLES_ABOUT: &str = "How the sensor is turned in the thing: roll about the nose, then pitch about the left side, plus is nose \
+                            down, then yaw about the top, plus is to the left. A pick below puts a right angle in its place.";
 /// The parts of a quaternion, in the order of its sources.
 const LETTERS: [&str; 4] = ["w", "x", "y", "z"];
 
@@ -80,14 +81,6 @@ fn vector(d: AxisDirection) -> Option<[f64; 3]> {
     })
 }
 
-/// The direction along an axis that `v` is; none for one between them.
-fn direction(v: [f64; 3]) -> Option<AxisDirection> {
-    AxisDirection::ALL.into_iter().find(|d| {
-        let near = |of: [f64; 3]| of.iter().zip(v).all(|(a, b)| (a - b).abs() < NEAR);
-        vector(*d).is_some_and(near)
-    })
-}
-
 fn sign_name(d: AxisDirection) -> &'static str {
     match d {
         AxisDirection::PlusX => "X",
@@ -109,7 +102,19 @@ fn same_axis(a: AxisDirection, b: AxisDirection) -> bool {
 /// Which of the sensor's axes point to the thing's nose and to its top, where they lie along axes.
 fn mounted(of: &OrientationOwned) -> (Option<AxisDirection>, Option<AxisDirection>) {
     let to_sensor = of.mounting.unwrap_or(Turn::NONE).back();
-    (direction(to_sensor.turned([1.0, 0.0, 0.0])), direction(to_sensor.turned([0.0, 0.0, 1.0])))
+    (
+        AxisDirection::along(to_sensor.turned([1.0, 0.0, 0.0])),
+        AxisDirection::along(to_sensor.turned([0.0, 0.0, 1.0])),
+    )
+}
+
+/// The angles of a mounting that the rows of [sits] cannot mark, as one of its axes lies between the thing's.
+fn angles_between(of: &OrientationOwned) -> Option<String> {
+    let mounting = of.mounting?;
+    match mounted(of) {
+        (Some(_), Some(_)) => None,
+        _ => Some(mounting.words()),
+    }
 }
 
 /// The mounting whose nose and top are these axes of the sensor; none where the two are no pair.
@@ -432,8 +437,12 @@ fn turned(ui: &mut Ui, off: Option<&'static str>, of: &mut OrientationOwned) {
     }
 }
 
-/// The rows of how the sensor sits in the thing: which of its axes points to the nose, and which to the top.
+/// The rows of how the sensor sits in the thing: which of its axes points to the nose, and which to the top. Its angles stand
+/// above them where it sits at no right angle, as no pick is marked then.
 fn sits(ui: &mut Ui, off: Option<&'static str>, of: &mut OrientationOwned) {
+    if let Some(angles) = angles_between(of) {
+        Row::new("Mounting").show(ui, |ui| ui.add(Label::new(&angles).truncate()).on_hover_text(format!("{angles}\n{ANGLES_ABOUT}")));
+    }
     let (nose, top) = mounted(of);
     let picks =
         AxisDirection::ALL.map(|d| (Some(d), sign_name(d), format!("The sensor's {} points to the thing's nose.", sign_name(d)), None));
@@ -457,7 +466,29 @@ fn sits(ui: &mut Ui, off: Option<&'static str>, of: &mut OrientationOwned) {
 
 #[cfg(test)]
 mod tests {
+    use eventfull_orientation::AngleOrder;
+
     use super::*;
+
+    #[test]
+    fn only_a_mounting_off_right_angles_is_told_by_its_angles() {
+        for m in Turn::right_angled() {
+            assert_eq!(angles_between(&with_mounting(m)), None, "{m:?}: its rows are marked");
+        }
+        let turn = |degrees: [f64; 3]| Turn::of_angles(AngleOrder::ROLL_PITCH_YAW, degrees.map(f64::to_radians));
+        assert_eq!(
+            angles_between(&with_mounting(turn([0.0, 0.0, 90.01]))),
+            None,
+            "measured, and as good as a right angle"
+        );
+        let told = |degrees| angles_between(&with_mounting(turn(degrees))).expect("told");
+        assert_eq!(told([10.0, -5.0, 30.0]), "roll 10.0\u{b0}, pitch \u{2212}5.0\u{b0}, yaw 30.0\u{b0}");
+        assert_eq!(
+            told([0.0, 0.0, 30.0]),
+            "roll 0.0\u{b0}, pitch 0.0\u{b0}, yaw 30.0\u{b0}",
+            "its top is marked, its nose not"
+        );
+    }
 
     #[test]
     fn each_pair_of_nose_and_top_is_one_mounting() {
