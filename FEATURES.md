@@ -155,6 +155,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-27 sub-ns-timebase**
   - Each track counts ticks of its own exact-rate `Clock` (CORE-62), 1 ps included; a run defines several
     (`RunWriter::add_clock`).
+  - A view that ends past a clock's last tick (2 h 34 min at 1 fs) reads up to that tick (`ClockMap::pieces`, `image`).
   - Open: tracks across epochs (`EpochChain`, `WideTick`) for captures past an i64 of ticks (about 106 days at 1 ps).
 - 🚧 **CORE-28 clock-domains**
   - Clocks, maps with error bounds and manual map segments relate clock domains (CORE-62, CORE-125); `Tracks::has_path`
