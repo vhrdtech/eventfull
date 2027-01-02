@@ -64,6 +64,7 @@ mod op_log;
 mod open_series;
 mod opener;
 pub mod origin;
+mod overview;
 pub(crate) mod parts;
 pub mod paths;
 mod piece_place;
@@ -154,6 +155,7 @@ pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use op_log::{FileOp, Loses, OpLog};
 pub use open_series::OpenSeries;
 pub use opener::{Came, OpenedRun, RunOpener};
+pub use overview::{OverviewRead, OverviewSpan};
 pub use parts::RUN_READERS_MAX;
 pub use paths::{
     PathChange, PathEntry, PathPage, PathReads, PathStep, PathTrail, PathType, PathTypeRefused, PathValueType, PathWatch, RootTypes,

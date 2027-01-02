@@ -426,6 +426,15 @@ impl NoDataCard<'static> {
         Self { time: Some(mark.span), rows, ..Self::new(lead, title, text) }
     }
 
+    /// The card with what is left of the hole's data ([GoneOverview::said](crate::gone::GoneOverview::said)) after its reason.
+    #[must_use]
+    pub fn with_overview(self, said: Option<&str>) -> Self {
+        match said {
+            Some(said) => Self { text: format!("{} {said}", self.text), ..self },
+            None => self,
+        }
+    }
+
     /// The card of a hole `mark` whose data went unseen, naming the `judges` that were behind; any other as it is.
     #[must_use]
     pub fn with_judges(self, mark: &HoleMark, judges: &[String]) -> Self {

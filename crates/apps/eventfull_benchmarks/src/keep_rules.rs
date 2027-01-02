@@ -61,7 +61,14 @@ impl Model {
 
     fn drop(&mut self, n: u64) -> Result<(), Failed> {
         let (rule, why) = (self.rule, DropWhyOwned::PastWindow(self.window));
-        self.apply(&CallOwned::Dropped(DroppedOwned { run: RUN, track: TRACK, rule, spans: vec![hole(n)?], why }))?;
+        self.apply(&CallOwned::Dropped(DroppedOwned {
+            run: RUN,
+            track: TRACK,
+            rule,
+            spans: vec![hole(n)?],
+            why,
+            overview: None,
+        }))?;
         Ok(())
     }
 

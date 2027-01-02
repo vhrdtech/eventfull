@@ -225,6 +225,22 @@ fn keep_calls() -> [CallOwned; 7] {
                 wait_max: Bytes::new(1 << 20),
                 judges: vec!["uds".into(), "nrc".into()],
             }),
+            overview: Some(OverviewChangeOwned {
+                parts: vec![OverviewPartOwned {
+                    first: 1,
+                    end: 4,
+                    span: span(5, 9),
+                    held: OverviewHeldOwned::Here(OverviewNodesOwned {
+                        numbers: 1,
+                        starts: vec![5],
+                        counts: vec![3],
+                        mins: vec![(-1.0_f64).to_bits()],
+                        maxs: vec![2.0_f64.to_bits()],
+                        means: vec![0.5_f32.to_bits()],
+                    }),
+                }],
+                replaced: Vec::new(),
+            }),
         }),
     ]
 }

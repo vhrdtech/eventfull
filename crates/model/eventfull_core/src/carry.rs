@@ -19,8 +19,9 @@ use crate::project::{Missing, Refusal};
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, HoleKey, ItemSlotOwned, ItemVersionOwned, KeptOwned,
-    MirrorsSlotOwned, NextSlot, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey,
-    RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
+    MirrorsSlotOwned, NextSlot, OverviewKey, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned,
+    RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
+    WithheldSlotOwned,
 };
 use crate::user::UserItemOwned;
 use eventfull_time::Tick;
@@ -196,9 +197,12 @@ impl ProjectModel {
                 SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
             }
             SlotKey::PathVersion(k) => SlotOwned::PathVersion(self.path_version_slot(k)?),
-            SlotKey::KeepRules(_) | SlotKey::KeptStretch(_) | SlotKey::Hole(_) | SlotKey::NotKept(_) | SlotKey::Judges(_) => {
-                self.keep_slot(key)?
-            }
+            SlotKey::KeepRules(_)
+            | SlotKey::KeptStretch(_)
+            | SlotKey::Hole(_)
+            | SlotKey::NotKept(_)
+            | SlotKey::Judges(_)
+            | SlotKey::Overview(_) => self.keep_slot(key)?,
             SlotKey::Put(_) | SlotKey::Unknown(_) => return None,
         })
     }
@@ -308,6 +312,7 @@ impl ProjectModel {
                 | SlotKey::NotKept(RunTrackKey { run, .. })
                 | SlotKey::Judges(RunTrackKey { run, .. })
                 | SlotKey::Hole(HoleKey { run, .. })
+                | SlotKey::Overview(OverviewKey { run, .. })
                 | SlotKey::KeptStretch(FactRef { run, .. }) => {
                     tracks.entry(run).or_default().push(key);
                 }
