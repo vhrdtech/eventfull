@@ -675,6 +675,12 @@ impl Check {
             let first: Vec<_> = left.iter().map(|l| (l.first(), l.last(), l.len())).collect();
             return Err(format!("{} and {} went, not read: {first:?}", went.len(), self.late.gone.len()));
         }
+        let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).ok_or("the whole tick line")?;
+        let overview = store.overview((self.run, self.track), every, std::num::NonZeroU32::MIN);
+        let counted: u64 = overview.spans().iter().map(|s| s.count).sum();
+        if all && (counted != self.main.gone.len() as u64 || overview.lacks_some || overview.has_more) {
+            return Err(format!("{} went, and the overview tells {counted}: {overview:?}", self.main.gone.len()));
+        }
         let told = got.holes.iter().filter(|h| matches!(h.why, HoleWhy::Dropped(_))).count();
         if !self.main.gone.is_empty() && told == 0 {
             return Err(format!("no hole told: {:?}", got.holes));

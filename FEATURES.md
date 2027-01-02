@@ -2247,7 +2247,17 @@ checked against the code on 3 Dec 2026.
   - Open: with `KeepOnDisk::KeptWhileRecording` the whole window lies on the disk. `Store::set_keep_rule` says so
     (`KeepRuleSet::writes_window`). `KeepOnDisk::Nothing` is refused in a project file (`NoKeepRule::NothingOnDisk`).
   - Open: a spill of a memory project copies such a track into the project file, which keeps all of it from then on.
-  - Open: the overview is not kept.
+  - What goes leaves a thin overview (`KeepRule::overview`, on by default): a node for each stretch, with how many items there were, or
+    the min, max and mean of each number of a sample. It is written by the entry that lets the data go, so an undo of the setting stops or starts it.
+  - It is never data: `Store::overview` alone answers it, as `OverviewRead`, a type no decoder, statistic or export takes. Every read
+    of those ticks answers the hole. It is saved beside the `Dropped` entry, core wire `w4.30`: a few nodes in the entry, more as a value.
+  - A node has 32 bytes for a number, 12 for items. One stands for up to 2^18 samples, or 2^12 items, and for a 64th of the
+    window at most. At 100 MS/s with a large window that is 12 KB/s, 44 MB an hour.
+  - Bounded: `Store::overview_bytes` stays near a 32nd of the window, 64 KiB to 64 MiB. Past that share new nodes stand for
+    twice as much each time; nodes written stay as they are. A call reads 4 MiB at most and says when more is to come.
+  - Open: no overview of late items, of banks of digital signals and of series of bits.
+  - Open: a compact keeps values of overviews that nothing names any more, at most as many bytes again.
+  - Open: an overview in a piece that a memory bound or a trim drops is lost (`OverviewRead::lacks_some`). One on another PC is untested.
   - Open: no rule for state tracks, keyed tracks and grids.
   - In a lane: TL-395. Open: no control of the timeline sets a rule.
   - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
@@ -2256,9 +2266,11 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
     `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`, `keep_around.rs`; the folder: `stream_place.rs`,
-    `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`.
+    `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`; the overview:
+    `eventfull_core/src/keep_overview.rs`, `eventfull_store/src/project/overview_make.rs`, `overview.rs`.
   - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_kills.rs`: a stop after each operation on the files, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
+    the overview: `eventfull_store/tests/it/overview.rs`;
     `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
     `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`, `keep_around.rs`; `WindowOp` (judges too)
     and `BankOp` under a rule.

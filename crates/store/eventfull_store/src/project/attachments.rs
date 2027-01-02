@@ -668,7 +668,7 @@ impl ProjectInner {
     }
 
     /// The project's pieces as they are now.
-    pub(super) fn pieces(&self) -> Result<ProjectPieces, StoreError> {
+    pub(crate) fn pieces(&self) -> Result<ProjectPieces, StoreError> {
         match &self.home {
             Home::File(path) => pieces_through(path, self.open_files()),
             Home::Pieces(folder) => pieces_through(folder.dir(), self.open_files()),
