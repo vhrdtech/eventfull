@@ -18,6 +18,7 @@ mod live;
 mod logic;
 mod models;
 mod overlay;
+mod overview;
 mod packets;
 mod pictures;
 mod rows;

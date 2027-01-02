@@ -192,6 +192,12 @@ fn check(store: &Store, what: &str) -> Option<(RunId, u64)> {
     for n in 0..end {
         assert!(items.contains(&n) != gone.contains(&n), "{what}: item {n} of {end}, there or gone: {gone:?}");
     }
+    let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    let overview = store.overview((run, rx_id()), every, std::num::NonZeroU32::MIN);
+    assert!(!overview.lacks_some && !overview.has_more, "{what}: the overview is whole");
+    let counted: u64 = overview.spans().iter().map(|s| s.count).sum();
+    // what a stop took from memory was read by nobody
+    assert_eq!(counted, by_rule.len() as u64, "{what}: the overview tells each item that a rule let go of");
     let keep = store.run_state(run)?.keep;
     if !keep.kept.is_empty() {
         let lost: Vec<u64> = by_rule.iter().copied().filter(|n| (KEPT.0..KEPT.1).contains(n)).collect();

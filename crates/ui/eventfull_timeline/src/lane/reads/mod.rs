@@ -36,11 +36,10 @@ use eventfull_store::{
     Store, StoreError, StoreSnapshot, StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, TrackState, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
-use eventfull_view::LaneMap;
-use eventfull_view::LateLeft;
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
-use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
+use eventfull_view::events::{CountScale, EventLane, EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
+use eventfull_view::gone::GoneReads;
 use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest};
 use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::inspect::overview::{GridMeanRead, RunFigures, grid_mean};
@@ -48,6 +47,7 @@ use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_ne
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::status::{StaleCause, StaleWhy, StoreFacts};
 use eventfull_view::unrecorded::Recorded;
+use eventfull_view::{LaneMap, LateLeft, TimeAxis};
 
 /// Why a lane could not be laid out.
 #[derive(Debug)]
@@ -826,6 +826,8 @@ pub(crate) struct Readers<'r> {
     timeline: Option<Timeline>,
     /// Series tracks, each over its layers or its run alone.
     series: BTreeMap<LaneTrack, Series>,
+    /// What each lane read of what keep rules left of its data that went.
+    gone: BTreeMap<LaneTrack, GoneReads>,
     /// How each lane's growing series track's range follows its samples, as the frame asks; the default for others.
     /// Kept across frames so a warm frame allocates nothing.
     follow: Vec<(LaneTrack, RangeRule)>,
@@ -885,6 +887,7 @@ impl<'r> Readers<'r> {
             events: BTreeMap::new(),
             timeline: None,
             series: BTreeMap::new(),
+            gone: BTreeMap::new(),
             follow: Vec::new(),
             followed: BTreeMap::new(),
             decoders: BTreeMap::new(),
@@ -1080,6 +1083,7 @@ impl<'r> Readers<'r> {
         let kept = |t: &LaneTrack| !tracks.contains(&t.track);
         self.events.retain(|t, _| kept(t));
         self.series.retain(|t, s| kept(t) || s.goes_on());
+        self.gone.retain(|t, _| kept(t));
         self.decoders.retain(|t, _| kept(t));
         self.digits.retain(|(t, _), _| kept(t));
         self.orientations.forget(tracks);
@@ -1518,6 +1522,24 @@ impl<'r> Readers<'r> {
         Ok(self.series_of(store, facts)?.track.extents())
     }
 
+    /// What the samples of `facts`' series track that a keep rule let go of lay between, as its lane last read it.
+    pub(crate) fn gone_extents(&self, facts: &TrackFacts) -> Option<Extents> {
+        self.series.get(&facts.lane()).map(|s| s.track.gone_extents())
+    }
+
+    /// Lays out what is left of the data that the holes of `facts`' events track let go of into `lane`, its heights on `scale`.
+    pub(crate) fn event_gone(
+        &mut self,
+        (store, facts): (&Store, &TrackFacts),
+        on: (&TimeAxis, &Clock, Option<LaneMap<'_>>),
+        scale: CountScale,
+        lane: &mut EventLane,
+    ) {
+        let Some(t) = self.events.get(&facts.lane()) else { return };
+        let reads = self.gone.entry(facts.lane()).or_default();
+        lane.mark_gone((store, reads), (facts.id, &t.holes), on, scale);
+    }
+
     /// [Self::series_extents] of every sample: reads on until its range is whole, so never on the thread that draws.
     pub(crate) fn whole_series_extents(&mut self, store: &Store, facts: &TrackFacts) -> Result<&Extents, LaneError> {
         while !self.series_of(store, facts)?.track.is_range_whole() {
@@ -1748,6 +1770,12 @@ impl<'r> Readers<'r> {
         lane: &mut SeriesLane,
     ) -> Result<(), LaneError> {
         self.series_of(store, facts)?;
+        // before the layout: the lane's range leaves room for what went
+        let mut gone = core::mem::take(&mut lane.gone);
+        let s = self.series.get_mut(&facts.lane()).ok_or(LaneError::NotReadable)?;
+        let reads = self.gone.entry(facts.lane()).or_default();
+        reads.lay(store, (facts.id, &s.merge.holes), (input.axis, input.clock, input.map), &mut gone);
+        s.track.show_gone(reads, &gone);
         let s = self.series.get(&facts.lane()).ok_or(LaneError::NotReadable)?;
         if s.merge.sources.is_empty() {
             let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
@@ -1762,6 +1790,7 @@ impl<'r> Readers<'r> {
             eventfull_view::series::layout_into(&chains, &s.track, input, lane)?;
         }
         lane.mark_holes(&s.merge.holes, input);
+        lane.mark_gone(gone, input);
         lane.range_waits = self.read_range_on_or_wait(facts)?;
         Ok(())
     }

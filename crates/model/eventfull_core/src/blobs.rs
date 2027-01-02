@@ -12,8 +12,8 @@ use crate::ids::{BlobRef, ContentHash};
 #[cfg(feature = "std")]
 use crate::{
     CallOwned, ClockRef, EntryRef, Missing, ProjectModel, Refusal, UserItemOwned, UserRefusal, WIRE_OF_HELD_IN_MEMORY, WIRE_OF_KEEP_AROUND,
-    WIRE_OF_KEEP_FOLDERS, WIRE_OF_KEEP_RULES, WIRE_OF_LARGE_BLOBS, WIRE_OF_OWNED_CLOCKS, WIRE_OF_PATHS, WIRE_OF_WITHHELD_PUTS,
-    WIRE_WITHOUT_BLOBS, WireVersion, entry::ItemEditOwned, model::Applied, paths::PathValueOwned, project::Limit,
+    WIRE_OF_KEEP_FOLDERS, WIRE_OF_KEEP_OVERVIEWS, WIRE_OF_KEEP_RULES, WIRE_OF_LARGE_BLOBS, WIRE_OF_OWNED_CLOCKS, WIRE_OF_PATHS,
+    WIRE_OF_WITHHELD_PUTS, WIRE_WITHOUT_BLOBS, WireVersion, entry::ItemEditOwned, model::Applied, paths::PathValueOwned, project::Limit,
 };
 
 /// Bytes of the longest blob a build before [WIRE_OF_LARGE_BLOBS](crate::WIRE_OF_LARGE_BLOBS) takes. No limit of the
@@ -164,7 +164,8 @@ impl ProjectModel {
 
     /// The wire version a file of this model states on its project track: the oldest whose reader loses nothing of it.
     /// [WIRE_OF_HELD_IN_MEMORY] with data held in memory only or lost there,
-    /// [WIRE_OF_KEEP_AROUND] with a rule that keeps around items, [WIRE_OF_KEEP_FOLDERS] with the marks of judges,
+    /// [WIRE_OF_KEEP_OVERVIEWS] with an overview of what a rule let go of, [WIRE_OF_KEEP_AROUND] with a rule that keeps around
+    /// items, [WIRE_OF_KEEP_FOLDERS] with the marks of judges,
     /// [WIRE_OF_KEEP_RULES] with a keep rule or what one left, [WIRE_OF_WITHHELD_PUTS] with a withheld put or a
     /// [ShowPuts](crate::ShowPuts), [WIRE_OF_PATHS] once it has a path or
     /// keeps a clock of places, [WIRE_OF_LARGE_BLOBS] with a blob that [needs it](StoredBlob::needs_large_blobs), [WIRE_OF_OWNED_CLOCKS] with another blob or a clock named by its run,
@@ -172,6 +173,9 @@ impl ProjectModel {
     pub fn wire(&self) -> WireVersion {
         if self.has_data_in_memory() || self.held_calls().any(CallOwned::is_of_memory) {
             return WIRE_OF_HELD_IN_MEMORY;
+        }
+        if self.has_overviews() || self.held_calls().any(CallOwned::has_overview) {
+            return WIRE_OF_KEEP_OVERVIEWS;
         }
         if self.has_rules_around() || self.held_calls().any(CallOwned::keeps_around) {
             return WIRE_OF_KEEP_AROUND;
@@ -240,11 +244,14 @@ impl CallOwned {
     /// or the run whose clock the call names, and so take another clock; one of [WIRE_OF_OWNED_CLOCKS] would lose paths, and
     /// blobs that [need more](StoredBlob::needs_large_blobs); one of [WIRE_OF_PATHS] would show withheld puts; one of
     /// [WIRE_OF_WITHHELD_PUTS] would take what a rule dropped for lost; one of [WIRE_OF_KEEP_RULES] would lose judges' marks; one of
-    /// [WIRE_OF_KEEP_FOLDERS] would keep nothing around items; one of [WIRE_OF_KEEP_AROUND] would
-    /// take what was in memory only for lost.
+    /// [WIRE_OF_KEEP_FOLDERS] would keep nothing around items; one of [WIRE_OF_KEEP_AROUND] would lose the overview of what is gone; one of
+    /// [WIRE_OF_KEEP_OVERVIEWS] would take what was in memory only for lost.
     pub fn wire(&self) -> WireVersion {
         if self.is_of_memory() {
             return WIRE_OF_HELD_IN_MEMORY;
+        }
+        if self.has_overview() {
+            return WIRE_OF_KEEP_OVERVIEWS;
         }
         if self.keeps_around() {
             return WIRE_OF_KEEP_AROUND;

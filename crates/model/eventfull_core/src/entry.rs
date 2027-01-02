@@ -318,7 +318,7 @@ pub enum Call<'i> {
     #[since = "w4.27"]
     JudgeMarks(JudgeMarks<'i>),
     /// Which data of a track is held in memory only, so that a crash leaves a hole that says so.
-    #[since = "w4.29"]
+    #[since = "w4.31"]
     HeldInMemory(HeldInMemory),
 }
 

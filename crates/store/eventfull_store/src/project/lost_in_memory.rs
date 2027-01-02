@@ -50,7 +50,7 @@ pub(super) fn say_lost(project: &ProjectInner, run: RunId, reader: &mut RunReade
         for (track, rule, spans) in lost {
             let gone = spans.chunks(DROPPED_SPANS_MAX).map(|spans| {
                 let why = DropWhyOwned::NotOnDisk(NotOnDisk::WriterStopped);
-                CallOwned::Dropped(DroppedOwned { run, track, rule, spans: spans.to_vec(), why })
+                CallOwned::Dropped(DroppedOwned { run, track, rule, spans: spans.to_vec(), why, overview: None })
             });
             for call in gone.chain([CallOwned::HeldInMemory(HeldInMemory { run, track, held: None })]) {
                 project.call_unchecked(&mux, &mut w, project.options.actor, call)?;

@@ -409,6 +409,11 @@ impl RunAt {
         self.held_extent().into_iter().chain(lost).reduce(TickSpan::hull)
     }
 
+    /// The span of the stretches keep rules let go of, on the track's clock; none where none went.
+    pub(crate) fn extent_dropped(&self) -> Option<TickSpan> {
+        self.dropped.iter().map(|(_, h)| h.span).reduce(TickSpan::hull)
+    }
+
     /// [Self::extent] without what was dropped.
     fn held_extent(&self) -> Option<TickSpan> {
         let series = self.series.as_ref().and_then(|s| s.extent);

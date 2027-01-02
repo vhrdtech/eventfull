@@ -286,11 +286,17 @@ fn a_close_on_a_full_disk_says_what_did_not_fit() {
     assert!(first > 2000 && lost.contains(&8999), "{first}");
     let why = |store: &Store| -> Vec<KeepHoleWhy> { store.dropped_by_rules(run, rx_id()).iter().map(|h| h.why).collect() };
     assert!(why(&store).iter().all(|w| *w == KeepHoleWhy::NotOnDisk(NotOnDisk::DiskRefused)));
+    let counted = |store: &Store| -> u64 {
+        let read = store.overview((run, rx_id()), TickSpan::new(Tick(0), Tick(i64::MAX)).expect("a span"), std::num::NonZeroU32::MIN);
+        read.spans().iter().map(|s| s.count).sum()
+    };
+    assert_eq!(counted(&store), lost.len() as u64, "what did not fit leaves its overview");
     assert_eq!(now(&store, run).in_memory, Bytes::new(0));
     drop(store);
     drop(log);
     let store = open(root.path());
     assert_eq!(gone(&store, 9000).1, lost, "opened anew, the same");
+    assert_eq!(counted(&store), lost.len() as u64, "opened anew, its overview too");
     store.close().expect("closed");
 }
 

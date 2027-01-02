@@ -88,7 +88,7 @@ impl RemoteStoreFile {
 
     /// [Self::wanted], with nobody told.
     fn want(&self, view: &FolderView, ranges: &[Range<u64>], told: u64) -> Vec<Range<u64>> {
-        let new = view.want(self.no, &self.file, ranges, || self.files.views.told() != told);
+        let new = view.want(self.no, &self.file, ranges, (&self.files.views, told));
         if new.is_empty() {
             return new;
         }

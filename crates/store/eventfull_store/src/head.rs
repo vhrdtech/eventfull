@@ -46,7 +46,7 @@ pub(crate) fn heads_track(clock: ClockNum) -> TrackSpec<'static> {
 }
 
 /// The identity of the heads track, as a bytes track's values are read by it.
-fn heads_id() -> ww_tape::TrackId {
+pub(crate) fn heads_id() -> ww_tape::TrackId {
     ww_tape::track_id(store_key(HEADS_TRACK), [])
 }
 
@@ -187,17 +187,25 @@ pub(crate) fn prepare(
     track: ww_tape::TrackNum,
     head: &TrackHeadOwned,
 ) -> Result<Pending, StoreError> {
-    let bytes = head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
-    let values = crate::project::project_values(mux, track, ww_tape::bytes_track::BytesOptions::default()).map_err(StoreError::Mux)?;
-    let at = HeadRef {
-        value: values.next_part().get(),
-        len: bytes.len() as u64,
-        hash: *blake3::hash(&bytes).as_bytes(),
-    };
-    Ok(Pending { bytes, values, at })
+    Pending::of(mux, track, head.to_ww_bytes_owned().map_err(StoreError::Encode)?)
 }
 
 impl Pending {
+    /// `bytes` as the next value of the heads track `track` of `mux`, as [prepare] has a head.
+    pub(crate) fn of(
+        mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>,
+        track: ww_tape::TrackNum,
+        bytes: Vec<u8>,
+    ) -> Result<Self, StoreError> {
+        let values = crate::project::project_values(mux, track, ww_tape::bytes_track::BytesOptions::default()).map_err(StoreError::Mux)?;
+        let at = HeadRef {
+            value: values.next_part().get(),
+            len: bytes.len() as u64,
+            hash: *blake3::hash(&bytes).as_bytes(),
+        };
+        Ok(Self { bytes, values, at })
+    }
+
     /// The head's reference once written: what a [PruneTrack](eventfull_core::Call::PruneTrack) entry names.
     pub(crate) fn head(&self) -> HeadRef {
         self.at
@@ -209,13 +217,23 @@ impl Pending {
     ///
     /// When the value written is not the one [Self::head] named: the heads track's writer gave another id, length or
     /// hash than it promised, and the entry would name another value.
-    pub(crate) fn write(mut self, mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>, wall: i64) -> Result<HeadRef, StoreError> {
+    pub(crate) fn write(self, mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>, wall: i64) -> Result<HeadRef, StoreError> {
+        let written = self.put(wall)?;
+        mux.sync().map_err(StoreError::Mux)?;
+        Ok(written)
+    }
+
+    /// Write the value, its wall time `wall`, for a caller that syncs it with its entry.
+    ///
+    /// # Panics
+    ///
+    /// As [Self::write].
+    pub(crate) fn put(mut self, wall: i64) -> Result<HeadRef, StoreError> {
         let id = self.values.begin(wall).map_err(StoreError::Mux)?;
         assert_eq!(id.0.get(), self.at.value, "the heads track gives the value the id it promised");
         self.values.write(&self.bytes).map_err(StoreError::Mux)?;
         let seal = self.values.finish().map_err(StoreError::Mux)?;
         drop(self.values);
-        mux.sync().map_err(StoreError::Mux)?;
         let written = HeadRef { value: seal.id.0.get(), len: seal.len, hash: seal.hash };
         assert_eq!(written, self.at, "the head is written as the hook was asked of it");
         Ok(written)

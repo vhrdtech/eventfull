@@ -915,6 +915,7 @@ fn bytes_left(end: u64) {
         rule: by,
         spans,
         why: DropWhyOwned::PastWindow(rule.window),
+        overview: None,
     };
     store.call(CallOwned::Dropped(gone)).expect("an entry");
     store.project().flush().expect("in the file");

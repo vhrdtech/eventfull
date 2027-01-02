@@ -2245,7 +2245,7 @@ checked against the code on 3 Dec 2026.
     Marks count in order. One whose output run was left without a close never counts, nor does a later one; the next judge of the
     name makes it again.
   - `HeldInMemory` names, up to an item number, what of a track is in memory only, by which rule. What a crash or a full disk took of
-    it is a hole with that reason (`DropWhy::NotOnDisk`). After a crash its end is the most there can have been. Core wire `w4.29`.
+    it is a hole with that reason (`DropWhy::NotOnDisk`). After a crash its end is the most there can have been. Core wire `w4.31`.
   - With `KeepOnDisk::KeptWhileRecording`, the default, the window of a track in a project file is in memory. A kept piece goes to
     the track's folder once it is closed: written beside under `.part`, synced, renamed, the folder synced, then let go in memory.
     With no recording to disk nothing is written, and what is kept stays in memory below `kept_max`.
@@ -2260,7 +2260,18 @@ checked against the code on 3 Dec 2026.
     that file from its first move on, so that a run can be taken up again.
   - After a stop the next open to write puts the holes. The run goes on behind the last number that can have been given out.
   - Open: a spill of a memory project copies such a track into the project file, which keeps all of it from then on.
-  - Open: the overview is not kept.
+  - What goes leaves a thin overview (`KeepRule::overview`, on by default): a node for each stretch, with how many items there were, or
+    the min, max and mean of each number of a sample. It is written by the entry that lets the data go, so an undo of the setting stops or starts it.
+  - It is never data: `Store::overview` alone answers it, as `OverviewRead`, a type no decoder, statistic or export takes. Every read
+    of those ticks answers the hole. It is saved beside the `Dropped` entry, core wire `w4.30`: a few nodes in the entry, more as a value.
+  - A node has 32 bytes for a number, 12 for items. One stands for up to 2^18 samples, or 2^12 items, and for a 64th of the
+    window at most. At 100 MS/s with a large window that is 12 KB/s, 44 MB an hour.
+  - Bounded: `Store::overview_bytes` stays near a 32nd of the window, 64 KiB to 64 MiB. Past that share new nodes stand for
+    twice as much each time; nodes written stay as they are. A call reads 4 MiB at most and says when more is to come.
+  - What a full disk refuses at a close leaves an overview too. What a crash took from memory has none: nothing read it before.
+  - Open: no overview of late items, of banks of digital signals and of series of bits.
+  - Open: a compact keeps values of overviews that nothing names any more, at most as many bytes again.
+  - Open: an overview in a piece that a memory bound or a trim drops is lost (`OverviewRead::lacks_some`). One on another PC is untested.
   - Open: no rule for state tracks, keyed tracks and grids.
   - In a lane: TL-395. Open: no control of the timeline sets a rule.
   - Whether a kept stretch holds data to drop is a search over all of the run's, up to 4096. The writer asks once a batch.
@@ -2270,10 +2281,12 @@ checked against the code on 3 Dec 2026.
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
     `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`, `keep_around.rs`; the folder: `stream_place.rs`,
     `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`; the window in memory:
-    `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`.
+    `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`; the overview:
+    `eventfull_core/src/keep_overview.rs`, `eventfull_store/src/project/overview_make.rs`, `overview.rs`.
   - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_moves.rs`: moves read, followed and copied, a full disk;
     `keep_kills.rs`: a stop after each operation on the files, with the window on the disk and in memory, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
+    the overview: `eventfull_store/tests/it/overview.rs`, `eventfull_gpu/tests/it/overview.rs`;
     `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
     `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`, `keep_around.rs`; `WindowOp` (judges too)
     and `BankOp` under a rule.
@@ -4320,6 +4333,9 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
   - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. A crossed hatch has its lines twice as far apart, so it covers no more than the others. The card gives the rule's limit and names the judges that were behind.
+  - Under the hatch of a hole lies what is left of its data, pale: of a series the band its samples lay in with the line of their mean, of items bars as high as a histogram's. The hole's word adds "overview only". The card says that the data is gone and only its overview is left, with how many of all items or samples were there and what the samples lay between.
+  - The lane's range leaves room for what went, also a range lanes share. It follows the window or the track as before; a range set by hand stays. Angles that wrap draw no mean. Where the hole says it, the lane leaves out the older count of items dropped.
+  - Open: lanes of states, icons, packets and of a number of each item draw no overview.
   - While the track is recorded a fine line stands where its window ends. Its card says that older data goes next.
   - A thin bar lies over each kept stretch, at the lane's near edge. Its card says who asked, for which item and why. A click goes to the item, or to the stretch where it is for none. A right click opens a menu: go to the item, let the stretch go.
   - The lane's head has a sign while a rule is in force, in the warning colour where something needs a look: a judge past half of its wait, data gone unseen, the recording stopped, kept data at its limit, stretches refused. Its card has the settings and the numbers of `Store::keep_now`, its menu keeps what just happened.
@@ -4327,8 +4343,8 @@ checked against the code on 3 Dec 2026.
   - Of several runs, or more than 256 tracks of one, each has an entry of its own, so as many undos.
   - Bars that lie closer than a point are drawn as one: the shapes are bounded by the lane's length, not by the stretches. A lane's rule and stretches are read four times a second at most.
   - Limits: a lane with other tracks laid over it shows what its own track keeps; a lane that shows another run for a while shows none. The sign has no room on a narrow head, whose card says it instead.
-  - Where: `eventfull_view/src/holes.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.
-  - Tested: `eventfull_view/tests/it/holes.rs`, the unit tests of `keep/`; `eventfull_gpu/tests/it/holes.rs`; `eventfull_timeline/tests/ui/keep.rs`; `eventfull_store/tests/it/kept.rs`.
+  - Where: `eventfull_view/src/holes.rs`, `gone.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.
+  - Tested: `eventfull_view/tests/it/holes.rs`, the unit tests of `keep/`; `eventfull_gpu/tests/it/holes.rs`, `overview.rs`; `eventfull_timeline/tests/ui/keep.rs`; `eventfull_store/tests/it/kept.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

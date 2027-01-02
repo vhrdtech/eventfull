@@ -45,6 +45,24 @@ impl TrackFolder {
         Ok(folder)
     }
 
+    /// Piece `seq` of `memory` alone, of the track with the folder `dir`; None where it is not there: its file is in the folder by
+    /// then, unless it went.
+    pub(crate) fn one(dir: &Path, memory: &HeldPieces, open: Arc<OpenFiles>, seq: u64) -> Result<Option<Self>, StoreError> {
+        let Some(piece) = memory.get(seq)? else { return Ok(None) };
+        let i = usize::try_from(seq).map_err(|_| StoreError::NoLongerHeld { piece: seq })?;
+        let mut folder = Self {
+            dir: dir.to_path_buf(),
+            open,
+            place: None,
+            held: Numbered::starting_at(0),
+            here: BTreeMap::new(),
+            memory: memory.clone(),
+        };
+        let path = dir.join(ww_tape_fs::piece_name(seq));
+        folder.hold(BTreeMap::from([(i, piece)]), BTreeMap::from([(i, path)]));
+        Ok(Some(folder))
+    }
+
     /// The pieces there now: those in memory, and all of them by number.
     fn look(&self) -> Result<(BTreeMap<usize, MemPiece>, BTreeMap<usize, PathBuf>), StoreError> {
         // memory first: one that moves meanwhile is among the files then

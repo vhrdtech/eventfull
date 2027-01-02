@@ -218,7 +218,7 @@ impl Keeping {
     }
 
     /// The age of `window` in the track's ticks, rounded up; None without one, and on a clock that counts no time.
-    fn age_ticks(&self, window: &KeepWindow) -> Option<i64> {
+    pub(crate) fn age_ticks(&self, window: &KeepWindow) -> Option<i64> {
         let age = window.age?;
         let seconds = exact_units::Exact::checked_new(i128::from(age.get()), 1_000_000_000)?;
         // an age past the ticks there are lets nothing go

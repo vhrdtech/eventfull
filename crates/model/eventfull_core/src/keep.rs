@@ -18,6 +18,9 @@ use shrink_wrap::prelude::*;
 
 use crate::entry::FactRef;
 use crate::ids::{ItemRef, RunId, TrackId};
+use crate::keep_overview::OverviewChange;
+#[cfg(feature = "std")]
+use crate::keep_overview::OverviewChangeOwned;
 use crate::user::ActorId;
 use eventfull_time::{Tick, TickSpan};
 
@@ -67,7 +70,8 @@ pub struct KeepRule {
     pub kept_max: Bytes<u64>,
     pub hung: OnHungJudge,
     pub full: OnKeptFull,
-    /// A thin overview of what goes stays: a few values for each stretch.
+    /// A thin overview of what goes stays ([OverviewPart](crate::OverviewPart)): a few values for each stretch. Turned off,
+    /// nothing more is made; what was made stays.
     pub overview: bool,
     pub disk: KeepOnDisk,
     /// What a decoder of the track calls an error or a warning keeps the data around it, as each of these asks: the
@@ -311,6 +315,10 @@ pub struct Dropped<'i> {
     /// its neighbour at the same number never overlap, and come in order of tick.
     pub spans: RefVec<'i, DroppedSpan>,
     pub why: DropWhy<'i>,
+    /// What stays of it where the rule asks for that ([KeepRule::overview]); none where nothing could be made.
+    #[default = None]
+    #[since = "w4.30"]
+    pub overview: Option<OverviewChange<'i>>,
 }
 
 /// One stretch gone: the items or samples numbered `first` up to `end`, not with it. Without an item the two are equal, the
@@ -338,7 +346,7 @@ pub enum DropWhy<'i> {
     /// It was kept, and went for newer stretches at [KeepRule::kept_max], given here.
     LetGo(Bytes<u64>),
     /// It was held in memory only ([HeldInMemory]) and never reached a file, kept or not.
-    #[since = "w4.29"]
+    #[since = "w4.31"]
     NotOnDisk(NotOnDisk),
 }
 
@@ -446,8 +454,11 @@ pub enum KeepRefusal {
     /// A margin of [KeepRule::around] is longer than `max`.
     #[since = "w4.28"]
     LongMargin { max: Nanos<u64> },
+    /// The overview of a [Dropped] is not one, or takes the place of a part that is not there.
+    #[since = "w4.30"]
+    BadOverview,
     /// No [HeldInMemory] in force says that the rule named holds items from `first` on in memory.
-    #[since = "w4.29"]
+    #[since = "w4.31"]
     NotInMemory { first: u64 },
 }
 

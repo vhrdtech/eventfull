@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
+- `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
+- `Dropped::overview` and `KeepRefusal::BadOverview`, core wire `w4.30`; literals and exhaustive matches add them (CORE-277).
+- A lane draws the overview of dropped data pale under its hole; word and card say so (TL-395).
+- `HoleMark::has_overview`, `EventLane::gone` and `SeriesLane::gone`; code that builds a `HoleMark` states it (TL-395).
 - **Breaking:** `Change::Project` has `tracks`, those its calls touched; code that builds or compares one states them (CORE-286).
 - **Breaking:** `Change` is no longer `Copy`: match on a reference or clone it (CORE-286).
 - `TouchedTracks` names up to `TOUCHED_TRACKS_MAX` tracks, else all; `ProjectModel::touched` gives those of an entry (CORE-286).
@@ -173,7 +178,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
 - **Breaking:** `KeepRule`, `RuleSince` and `SetKeepRule` are no longer `Copy` or `Hash`; literals add `around` (CORE-277).
 - **Breaking:** `OutputError` has the variant `Keep`; exhaustive matches add it (CORE-277).
-- `eventfull_core` is at wire `w4.29`; only a project with track data in memory alone, or a hole of it, states it (CORE-277).
+- `eventfull_core` is at wire `w4.31`; only a project with track data in memory alone, or a hole of it, states it (CORE-277).
 - **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).
 - **Breaking:** `Attached` and `Begin` have `wanted`; literals add an empty list, hosts pass `eventfull_feed::wanted` (FEED-11).
 - **Breaking:** `GapCause::NotRecorded`, `News::Levels` and `TrackShape::Levels` are new; exhaustive matches add them (FEED-11).
@@ -246,6 +251,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A run whose writer went without a close shows its tracks to readers that come later (CORE-19).
 - A follower goes on past pieces that a keep rule took from between others (CORE-277).
+- A series being written shows what its keep rule let go of first as a hole (CORE-277).
 - Each piece file that could not be deleted stays told in `Undeleted`, whatever other deletes do (CORE-277).
 - A labelled copy of a piece file is never deleted in the piece's place (CORE-277).
 - A run reopened right after its close no longer fails as its old piece files are deleted (CORE-277).

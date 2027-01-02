@@ -277,6 +277,8 @@ pub(crate) struct Inner {
     holds: Mutex<crate::parts::RunHolds>,
     /// What came of keeping data around what decoders marked, by the track kept ([crate::keep_around])
     pub(crate) around: Mutex<BTreeMap<(RunId, TrackId), crate::AroundNow>>,
+    /// Overviews of what keep rules let go of, as read ([crate::overview])
+    pub(crate) overviews: Mutex<crate::overview::OverviewsKept>,
     /// Decoded chunks of origin tracks, at most [StoreOptions::origin_cache_bytes_max] bytes
     origin_cache: Mutex<crate::origin::OriginCache>,
     /// The times of late items, by run and track ([crate::read::joined])
@@ -651,6 +653,7 @@ impl Inner {
             cursors: crate::readers::Cursors::new(marks),
             holds: Mutex::new(marks.lock("store.holds"), Default::default()),
             around: Mutex::new(marks.lock("store.around"), Default::default()),
+            overviews: Mutex::new(marks.lock("store.overviews"), crate::overview::OverviewsKept::default()),
             origin_cache: Mutex::new(marks.lock("store.origin_cache"), Default::default()),
             late: Mutex::new(marks.lock("store.late"), Default::default()),
             late_fills: crate::read::joined::LateFills::new(marks),

@@ -19,8 +19,9 @@ use crate::project::{Missing, Refusal};
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, HoleKey, ItemSlotOwned, ItemVersionOwned, KeptOwned,
-    MirrorsSlotOwned, NextSlot, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSegmentKey,
-    RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
+    MirrorsSlotOwned, NextSlot, OverviewKey, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned,
+    RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
+    WithheldSlotOwned,
 };
 use crate::user::UserItemOwned;
 use eventfull_time::Tick;
@@ -201,6 +202,7 @@ impl ProjectModel {
             | SlotKey::Hole(_)
             | SlotKey::NotKept(_)
             | SlotKey::Judges(_)
+            | SlotKey::Overview(_)
             | SlotKey::InMemory(_) => self.keep_slot(key)?,
             SlotKey::Put(_) | SlotKey::Unknown(_) => return None,
         })
@@ -312,6 +314,7 @@ impl ProjectModel {
                 | SlotKey::Judges(RunTrackKey { run, .. })
                 | SlotKey::InMemory(RunTrackKey { run, .. })
                 | SlotKey::Hole(HoleKey { run, .. })
+                | SlotKey::Overview(OverviewKey { run, .. })
                 | SlotKey::KeptStretch(FactRef { run, .. }) => {
                     tracks.entry(run).or_default().push(key);
                 }

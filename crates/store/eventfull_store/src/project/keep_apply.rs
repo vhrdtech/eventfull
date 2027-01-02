@@ -11,14 +11,16 @@ use std::sync::Arc;
 
 use eventfull_core::{
     CallOwned, DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, HeldInMemory, InMemory, JudgeMarksOwned,
-    KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRuleFrom, KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned,
-    NotKeptOwned, NotKeptWhy, NotOnDisk, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule, TrackId, UnjudgedOwned, UserRefusal,
+    KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepWindow, KeptNowOwned, KeptSpan,
+    KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, NotOnDisk, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule, TrackId,
+    UnjudgedOwned, UserRefusal,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
 use super::judge_marks::Output;
 use super::keep_window::Why;
+use super::overview_make::Small;
 use super::own_chains::{Items, OwnChain, OwnKey, ToWrite};
 use super::own_files::OwnGuard;
 use super::piece_deleter::Job;
@@ -261,21 +263,39 @@ impl ProjectInner {
     /// Let go of what the track `key` has in memory only, as the disk refused it.
     fn drop_unwritten(&self, key: OwnKey) -> Result<(), StoreError> {
         let (run, track) = (key.0, TrackId(key.1));
-        let left = self.own_chains().get(key).map_or(Ok(Vec::new()), OwnChain::in_memory_only)?;
+        let said = self.with_run(run, |r| {
+            let by = r.keep.in_memory.get(&track)?.rule;
+            let rules = r.keep.rules.get(&track).map_or(&[][..], Vec::as_slice);
+            Some((by, rules.iter().find(|r| r.by == by).map(|r| r.rule.clone())))
+        });
+        let (by, rule) = said.flatten().unzip();
+        // one turned off since asks for no overview
+        let rule = rule.flatten().unwrap_or_else(|| KeepRule {
+            overview: false,
+            ..KeepRule::new(KeepWindow { age: None, bytes: None }, Bytes::new(0), Bytes::new(0))
+        });
+        let (seqs, left) = self.own_chains().get(key).map_or(Ok(Default::default()), |c| c.in_memory_only(&rule))?;
+        let mut overviews = self.make_overviews(key, &left);
         let mux = self.mux()?;
         {
             let mut w = self.lock();
-            let said = w.model.state.runs.get(&run).and_then(|r| r.keep.in_memory.get(&track)).map(|h| h.rule);
-            let spans: Vec<DroppedSpan> = left.iter().filter_map(|(_, span)| span.clone()).collect();
-            for spans in spans.chunks(DROPPED_SPANS_MAX) {
-                let rule = said.ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
-                let why = DropWhyOwned::NotOnDisk(NotOnDisk::DiskRefused);
-                let entry = DroppedOwned { run, track, rule, spans: spans.to_vec(), why };
+            for pieces in left.chunks(DROPPED_SPANS_MAX) {
+                let by = by.ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
+                let made = pieces.iter().filter_map(|p| overviews.remove(&p.seq).flatten()).collect();
+                // the disk that refused the data may refuse a long overview too: the hole is told all the same
+                let overview = self.write_overview(&mux, &w.model, key, (made, Small::default())).ok().flatten();
+                let entry = DroppedOwned {
+                    run,
+                    track,
+                    rule: by,
+                    spans: pieces.iter().map(|p| p.gone).collect(),
+                    why: DropWhyOwned::NotOnDisk(NotOnDisk::DiskRefused),
+                    overview,
+                };
                 self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry))?;
             }
         }
         mux.sync().map_err(StoreError::Mux)?;
-        let seqs: Vec<u64> = left.iter().map(|(seq, _)| *seq).collect();
         self.own_chains().let_go(key, &seqs)
     }
 
@@ -352,8 +372,12 @@ impl ProjectInner {
         if in_files {
             self.sync_made(&mux, key)?;
         }
+        // read before the lock is held: it takes as long as the pieces are large
+        let to_go = self.own_chains().going(key, now);
+        let mut overviews = self.make_overviews(key, &to_go);
+        let mut small = self.small_values(key);
         let mut w = self.lock();
-        let going = self.own_chains().mark(key, now);
+        let going = self.own_chains().mark(key, now, |seq| overviews.contains_key(&seq));
         if going.is_empty() {
             return Ok(false);
         }
@@ -368,10 +392,19 @@ impl ProjectInner {
                 Why::LetGo => DropWhyOwned::LetGo(g.rule.rule.kept_max),
                 Why::Unjudged => DropWhyOwned::Unjudged(UnjudgedOwned { wait_max: g.rule.rule.wait_max, judges: g.behind.clone() }),
             };
-            let entry = DroppedOwned { run, track, rule: g.rule.by, spans: g.spans.clone(), why };
-            written = written
-                .and_then(|()| self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry)))
-                .map(drop);
+            let made = g.seqs.iter().filter_map(|seq| overviews.remove(seq).flatten()).collect();
+            written = written.and_then(|()| {
+                let overview = self.write_overview(&mux, &w.model, key, (made, std::mem::take(&mut small)))?;
+                let entry = DroppedOwned {
+                    run,
+                    track,
+                    rule: g.rule.by,
+                    spans: g.spans.clone(),
+                    why,
+                    overview,
+                };
+                self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry)).map(drop)
+            });
             if written.is_ok() {
                 told.extend(g.seqs);
                 if g.why == Why::Unjudged {

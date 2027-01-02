@@ -203,6 +203,15 @@ impl MemoryChain {
         Ok(chain)
     }
 
+    /// Piece `seq` of `tapes` alone, as [Self::new] finds it: none where it went.
+    pub(crate) fn one(tapes: MemTapes, place: ChainPlace, open: Arc<OpenFiles>, seq: u64) -> Result<Self, StoreError> {
+        let mut held = Numbered::starting_at(place_of(seq));
+        let piece = tapes.find(seq)?.ok_or(StoreError::NoLongerHeld { piece: seq })?;
+        let files = usize::from(matches!(piece, Found::Spilled(_)));
+        held.push(piece);
+        Ok(Self { tapes, open, place, held, files })
+    }
+
     /// The seqs of the pieces held, in order.
     pub fn seqs(&self) -> impl Iterator<Item = u64> + '_ {
         self.held.numbers().iter().map(|i| *i as u64)

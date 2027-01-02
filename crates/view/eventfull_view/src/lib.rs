@@ -86,6 +86,7 @@ mod exact;
 pub mod filter;
 pub mod frames;
 mod glide;
+pub mod gone;
 pub mod heatmap;
 pub mod histogram;
 pub mod holes;

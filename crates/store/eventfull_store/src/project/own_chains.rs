@@ -27,6 +27,7 @@ use super::judges::{JudgeMark, Judges, NoJudge};
 use super::keep_apply::{Going, dropped_span};
 use super::keep_window::{Goes, Held, Keeping, Past, Reached, Why};
 use super::memory::{InPiece, mem_err};
+use super::overview_make::ToGo;
 use super::own_copy::{Moving, SentAs};
 use super::run::TrackOut;
 use crate::error::{Refused, StoreError};
@@ -596,9 +597,30 @@ impl OwnChains {
         Some(Reached { newest: c.reached.newest.max(of), ..c.reached })
     }
 
-    /// Mark the pieces of the track `key` to go now, if any: what entries are to say of them, the pieces of one rule and reason
-    /// together.
-    pub(super) fn mark(&mut self, key: OwnKey, now: Tick) -> Vec<Going> {
+    /// The pieces of the track `key` that [Self::mark] would mark now, for what is made of them first.
+    pub(super) fn going(&mut self, key: OwnKey, now: Tick) -> Vec<ToGo> {
+        let (reached, judges) = (self.reached(key), self.judges_of(key));
+        let Some((reached, c)) = reached.zip(self.chains.get_mut(&key)) else {
+            return Vec::new();
+        };
+        let (home, is_late) = (c.home.clone(), c.late_of.is_some());
+        let going: Vec<_> = c.batch(reached, &judges, now).into_iter().map(|g| (*g.piece, g.rule.rule.clone())).collect();
+        let to_go = going.into_iter().filter_map(|(p, rule)| {
+            Some(ToGo {
+                seq: p.seq,
+                home: home.clone(),
+                gone: dropped_span(p.items?, p.bytes, p.next_start)?,
+                age: c.keeping.age_ticks(&rule.window),
+                rule,
+                is_late,
+            })
+        });
+        to_go.collect()
+    }
+
+    /// Mark the pieces of the track `key` to go now that `is_ready` says so of, if any: what entries are to say of them, the pieces
+    /// of one rule and reason together. Another goes with a later batch.
+    pub(super) fn mark(&mut self, key: OwnKey, now: Tick, is_ready: impl Fn(u64) -> bool) -> Vec<Going> {
         let (reached, judges) = (self.reached(key), self.judges_of(key));
         let in_files = self.chains.get(&key).is_some_and(|c| matches!(c.home, PieceHome::Folder(_)));
         let judges = if in_files { Arc::new(judges.as_synced()) } else { judges };
@@ -606,7 +628,7 @@ impl OwnChains {
             return Vec::new();
         };
         let mut going: Vec<Going> = Vec::new();
-        for g in c.batch(reached, &judges, now) {
+        for g in c.batch(reached, &judges, now).into_iter().filter(|g| is_ready(g.piece.seq)) {
             // a piece without items is in no batch
             let Some(span) = g.piece.items.and_then(|items| dropped_span(items, g.piece.bytes, g.piece.next_start)) else {
                 continue;
@@ -806,12 +828,25 @@ impl OwnChain {
         Ok((!to.seqs.is_empty()).then_some(to))
     }
 
-    /// The pieces in memory only, each with its number and the span an entry names for it; none for one without an item.
-    pub(super) fn in_memory_only(&self) -> Result<Vec<(u64, Option<DroppedSpan>)>, StoreError> {
-        let Some(to) = self.folder() else { return Ok(Vec::new()) };
+    /// The numbers of the pieces in memory only, and those of them with items as they go by `rule`, oldest first.
+    pub(super) fn in_memory_only(&self, rule: &KeepRule) -> Result<(Vec<u64>, Vec<ToGo>), StoreError> {
+        let Some(to) = self.folder() else {
+            return Ok((Vec::new(), Vec::new()));
+        };
         let here = to.held.seqs()?;
         let held = self.pieces.iter().filter(|p| here.binary_search(&p.seq).is_ok());
-        Ok(held.map(|p| (p.seq, p.items.and_then(|i| dropped_span(i, p.bytes, p.next_start)))).collect())
+        let held: Vec<OwnPiece> = held.copied().collect();
+        let to_go = held.iter().filter_map(|p| {
+            Some(ToGo {
+                seq: p.seq,
+                home: self.home.clone(),
+                gone: dropped_span(p.items?, p.bytes, p.next_start)?,
+                age: self.keeping.age_ticks(&rule.window),
+                rule: rule.clone(),
+                is_late: self.late_of.is_some(),
+            })
+        });
+        Ok((held.iter().map(|p| p.seq).collect(), to_go.collect()))
     }
 
     /// Whether a writer adds to it.
