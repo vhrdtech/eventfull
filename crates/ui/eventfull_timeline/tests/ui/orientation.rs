@@ -1,7 +1,7 @@
 //! Orientation in a lane's menu (TL-389): a series, a struct's items and three tracks drawn as one, the convention put and
 //! undone in the project, and why a track cannot be one.
 
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::{Actor, ActorId, PathEditOwned, PutPathOwned, TrackId};
@@ -12,6 +12,7 @@ use eventfull_samples::store::SampleStore;
 use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::surface::Body;
+use eventfull_timeline::widget::{LaneAction, LaneActionControl, LaneActionGroup};
 use eventfull_view::comments::Written;
 use eventfull_view::edit::{EditError, PathWriter};
 use eventfull_view::icons::{IconLane, IconRecorder, IconRect, IconShape, IconStyle, LaneForm, Rgba};
@@ -144,9 +145,81 @@ fn the_menu_makes_four_numbers_an_orientation_and_an_undo_takes_it_back() {
     assert!(icons(&h, track).is_none(), "lines again: no icon fits");
 }
 
+/// What a host offers for the orientation of a lane: a command, one that holds, one that cannot run, and a setting.
+fn offer(h: &mut Harness<'_, State>) {
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_lane_actions(Some(Box::new(|_| {
+        let entry = |id: &str| LaneAction {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            hover: format!("About {id}"),
+            group: LaneActionGroup::Orientation,
+            ..LaneAction::default()
+        };
+        let model = |id: &str, is_on| LaneAction {
+            menu: vec!["Model".to_owned()],
+            control: LaneActionControl::Choice,
+            checked: Some(is_on),
+            ..entry(id)
+        };
+        vec![
+            entry("Find from the data"),
+            LaneAction { checked: Some(true), ..entry("Shown large") },
+            LaneAction {
+                off: Some("No accelerometer beside it".to_owned()),
+                ..entry("Check against gravity")
+            },
+            model("Body", true),
+            model("Rover", false),
+        ]
+    })));
+    h.run_steps(2);
+}
+
+fn chosen<'h>(h: &'h Harness<'_, State>) -> Vec<&'h str> {
+    h.state().lane_actions.iter().map(|c| c.id.as_str()).collect()
+}
+
 /// The place of the one node called `label`, top first.
 fn top_of(h: &Harness<'_, State>, label: &str) -> f32 {
     h.get_by_label(label).rect().top()
+}
+
+#[test]
+fn a_hosts_entries_stand_in_the_group_under_the_convention() {
+    let (mut h, tracks) = tumble(|s, t| s.layout.lane_mut(t.items).form = LaneForm::Icons);
+    offer(&mut h);
+    open_menu(&mut h, tracks.items);
+    let is_on = |h: &Harness<'_, State>, label: &str| h.get_by_label(label).accesskit_node().toggled() == Some(Toggled::True);
+    assert!(is_on(&h, "Shown large"), "what holds is checked");
+    assert!(!is_on(&h, "Find from the data"));
+    assert!(is_on(&h, "Body") && !is_on(&h, "Rover"), "the setting's value");
+    assert!(top_of(&h, "Convention") < top_of(&h, "To top") && top_of(&h, "To top") < top_of(&h, "Find from the data"));
+    menu_click(&mut h, "Rover");
+    assert_eq!(chosen(&h), ["Rover"]);
+    assert!(h.query_by_label("Convention").is_some(), "a setting leaves the menu open");
+
+    assert!(h.get_by_label("Check against gravity").accesskit_node().is_disabled());
+    h.get_by_label("Check against gravity").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Check against gravity").hover();
+    h.run_steps(60);
+    assert!(h.query_by_label_contains("No accelerometer beside it").is_some(), "the reason on hover");
+    menu_click(&mut h, "Check against gravity");
+    menu_click(&mut h, "Find from the data");
+    assert_eq!(chosen(&h), ["Rover", "Find from the data"], "one that is off reports nothing");
+    assert!(h.query_by_label("Convention").is_none(), "a command closes the menu");
+    assert_eq!(kept(&h, tracks.items), None, "the timeline itself changed nothing");
+}
+
+#[test]
+fn a_hosts_entries_stand_on_a_lane_without_a_convention_too() {
+    let (mut h, tracks) = tumble(|_, _| ());
+    offer(&mut h);
+    open_menu(&mut h, tracks.quaternion);
+    assert!(h.query_by_label("Convention").is_none(), "four numbers without names say none");
+    menu_click(&mut h, "Find from the data");
+    assert_eq!(chosen(&h), ["Find from the data"]);
 }
 
 #[test]

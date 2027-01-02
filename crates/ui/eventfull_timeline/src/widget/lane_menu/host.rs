@@ -1,6 +1,7 @@
 //! The host's entries in a lane's menu (TL-176), or a view lane's own, as each asks to be drawn (TL-317): the settings
 //! of the analysis that computed the lane in a group of their own, analyses as tiles, choices and stops as one control a
-//! row, anything else as a plain line. An entry that does nothing now shows disabled, saying why.
+//! row, anything else as a plain line. Those for the orientation go to the lane menu's group of it. An entry that does
+//! nothing now shows disabled, saying why.
 
 use egui::containers::menu::SubMenu;
 use egui::{Button, Id, Ui};
@@ -27,6 +28,9 @@ pub enum LaneActionGroup {
     Analyse,
     /// The settings and commands of what computed the lane, under this title (`Spectrogram`), with the lane's state.
     Computed(String),
+    /// Orientation: what the host offers for what the track's numbers mean as an orientation (TL-389), under the rows of its
+    /// convention. They show on a lane without one too. It takes settings and plain lines; a tile belongs to Analyse.
+    Orientation,
 }
 
 /// How an entry of a lane's menu shows. In the selection's menu every entry is a plain one.
@@ -98,8 +102,11 @@ pub(super) fn groups(ui: &mut Ui, theme: &Theme, all: &[LaneAction], (holds, sta
     analyse(ui, theme, &rest, holds).or(chosen)
 }
 
-/// A computed lane's `own` entries: a row per setting, then its commands in a line.
-fn settings(ui: &mut Ui, theme: &Theme, own: &[&LaneAction]) -> Option<String> {
+/// The `own` entries of a group: a row per setting, then its commands in a line.
+pub(super) fn settings(ui: &mut Ui, theme: &Theme, own: &[&LaneAction]) -> Option<String> {
+    if own.is_empty() {
+        return None;
+    }
     let chosen = rows(ui, theme, own);
     ui.horizontal_wrapped(|ui| links(ui, theme, own)).inner.or(chosen)
 }
