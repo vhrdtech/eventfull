@@ -74,6 +74,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_marks_api` | The contract of a window with whoever answers it about a project: asks, pages, stamps, news, the messages of a link, every limit. no_std, builds for WASM. |
 | `eventfull_source` | A project as a window sees it, wherever it lies: the trait `ViewSource`, pages joined and checked, an app's own edits over the answers. Builds for WASM. |
+| `eventfull_home` | An open project that answers a window: asks to pages, the source of a window in the same program. Builds for WASM. |
 | `eventfull_source_testkit` | Tests only: what every `ViewSource` promises, as tests over a made-up project. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
 | `eventfull_query_mcp` | Those questions as MCP tools for agents, over any byte stream: replies of a bounded size, texts of a file marked as data. |
@@ -6546,6 +6547,12 @@ A window asks for what it shows, and gets the same answers whether the project l
   - The app writes by itself: `call` carries bytes only the app knows, and is off without a grant.
   - `Collect` joins pages and refuses any that is not what was asked for: another version, kind, row, hash or size.
   - Where: `eventfull_source/src/`. Tested: `eventfull_source/tests/it/`, and for each source `eventfull_source_testkit`.
+- 🚧 **SRC-4 home-answers**
+  - `Answerer` gives the pages of an answer about an open store. `LocalSource` is a `ViewSource` over them in one program.
+  - It starts no thread and reads no clock. A question is a `QuestionWork` that the app runs where it likes.
+  - 📋 `Home`: many windows over links, each with a grant that can be replaced while it is connected, and limits.
+  - 📋 The state of a project is copied once per version for its lists; the store could lend it instead.
+  - Where: `eventfull_home/src/`. Tested: `eventfull_home/tests/it/`.
 - 📋 **SRC-5 far-source**
   - A `ViewSource` over a link to another PC that answers, which may be late, break and connect again.
 

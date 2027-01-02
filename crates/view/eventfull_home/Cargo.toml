@@ -1,0 +1,31 @@
+[package]
+name = "eventfull_home"
+description = "An open project answering a window: the marks' asks as pages of one version with stamps, the source of a window in the same program"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+# the stamp of an answer
+blake3 = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_marks_api = { workspace = true, features = ["std"] }
+eventfull_query = { workspace = true }
+eventfull_source = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true }
+# questions come and answers go as JSON
+serde_json = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_source_testkit = { workspace = true }
+
+[lints]
+workspace = true

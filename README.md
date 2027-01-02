@@ -67,6 +67,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_store`](crates/store/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_dataset_view`](crates/view/eventfull_dataset_view) | view | What a table or a grid without time looks like, without egui: plots of any column against any other, maps and cuts, families, limits |
 | [`eventfull_export`](crates/view/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
+| [`eventfull_home`](crates/view/eventfull_home) | view | An open project answering a window: the marks' asks as pages of one version with stamps, the source of a window in the same program |
 | [`eventfull_query`](crates/view/eventfull_query) | view | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
 | [`eventfull_query_mcp`](crates/view/eventfull_query_mcp) | view | eventfull_query's questions as MCP tools over any byte stream, for agents |
 | [`eventfull_signal_view`](crates/view/eventfull_signal_view) | view | Digital signals as lanes, without egui: logic levels, buses with their values, scopes folded into a strip, jumps between changes |

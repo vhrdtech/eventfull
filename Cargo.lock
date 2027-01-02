@@ -3027,6 +3027,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_home"
+version = "0.133.0"
+dependencies = [
+ "blake3",
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_query",
+ "eventfull_source",
+ "eventfull_source_testkit",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "serde_json",
+ "shrink_wrap",
+]
+
+[[package]]
 name = "eventfull_image"
 version = "0.133.0"
 dependencies = [
