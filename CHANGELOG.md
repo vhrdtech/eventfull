@@ -14,7 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `StoreError::TrimUnopened`: why a trim removed nothing, as the pieces left would not open (CORE-292).
+- **Breaking:** `StoreError::TrimUnopened`, for a trim refused as the pieces left would not open; exhaustive matches need it (CORE-292).
 - `Refused::PieceHeadAboveMax`: a project file whose first block says it is longer than any head (CORE-139).
 - Play goes slower than real time, down to 1 ns of data per second, at an exact ratio (TL-397).
 - Shift+J (`transport.slower`) goes one step slower; the speed menu lists slow speeds, or why one is off (TL-397).
