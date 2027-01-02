@@ -28,6 +28,7 @@ use ww_tape::bitpack::GROUP;
 use ww_tape_summary::EventNode;
 
 use crate::error::StoreError;
+use crate::hidden::Hidden;
 use crate::read::{DamagedChunk, EventCount, EventItem, EventReads, EventSummary, ItemTimes, Ordinals, TimesBatch};
 use crate::store::{HeldRun, Inner, Store, StoreWriter};
 
@@ -53,7 +54,7 @@ pub use segments::JoinedSegments;
 pub struct JoinedRun {
     held: HeldRun,
     run: RunId,
-    store: Arc<Inner>,
+    store: Hidden<Arc<Inner>>,
 }
 
 impl core::fmt::Debug for JoinedRun {
@@ -100,7 +101,11 @@ impl Store {
     ///
     /// The run does not read, as with [Self::read_run].
     pub fn read_joined(&self, run: RunId) -> Result<JoinedRun, StoreError> {
-        Ok(JoinedRun { held: self.read_run(run)?, run, store: Arc::clone(&self.inner) })
+        Ok(JoinedRun {
+            held: self.read_run(run)?,
+            run,
+            store: Arc::clone(&self.inner).into(),
+        })
     }
 
     /// The late items of events track `track` of run `run`, those its backfill runs hold; None when it has none.

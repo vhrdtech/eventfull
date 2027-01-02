@@ -549,7 +549,7 @@ impl Store {
         let registry = crate::references::Registry::new(options, crate::Follow::OnRefresh);
         let inner = Inner::new(project, BTreeMap::new(), (None, verdicts), (options.clone(), registry));
         Self {
-            inner: Arc::new(inner),
+            inner: Arc::new(inner).into(),
             watcher: Mutex::new(options.project.marks.lock("store.watcher"), None),
         }
     }

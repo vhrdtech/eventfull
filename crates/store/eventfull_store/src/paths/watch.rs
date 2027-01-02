@@ -12,6 +12,7 @@ use std::time::Duration;
 use eventfull_core::{CallOwned, EntryRef, PathEditOwned, ProjectModel};
 
 use crate::Store;
+use crate::hidden::Hidden;
 use crate::marks::Marks;
 use crate::notify::Signal;
 use crate::store::Inner;
@@ -37,7 +38,7 @@ pub struct PathChange {
 pub struct PathWatch {
     signal: Arc<Signal>,
     kept: Arc<Kept>,
-    store: Weak<Inner>,
+    store: Hidden<Weak<Inner>>,
 }
 
 impl PathWatch {
@@ -98,7 +99,7 @@ impl Store {
         PathWatch {
             signal,
             kept: self.inner.project.inner().path_watches.add(folder),
-            store: Arc::downgrade(&self.inner),
+            store: Arc::downgrade(&self.inner).into(),
         }
     }
 }

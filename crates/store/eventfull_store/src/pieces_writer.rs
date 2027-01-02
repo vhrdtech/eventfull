@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use crate::chain::Chain;
 use crate::error::StoreError;
+use crate::hidden::Hidden;
 use crate::project::ProjectInner;
 use crate::project::own_chains::{Items, OwnKey, OwnTold};
 
 pub(crate) struct PiecesWriter {
     key: OwnKey,
-    project: Arc<ProjectInner>,
+    project: Hidden<Arc<ProjectInner>>,
     told: Arc<OwnTold>,
     /// The changes of the rules looked at
     seen: u64,
@@ -31,7 +32,7 @@ impl PiecesWriter {
     pub(crate) fn new(project: Arc<ProjectInner>, key: OwnKey, told: Arc<OwnTold>, piece_bytes: u64) -> Self {
         Self {
             key,
-            project,
+            project: project.into(),
             told,
             seen: 0,
             after: None,

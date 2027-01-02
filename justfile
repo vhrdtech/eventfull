@@ -38,10 +38,12 @@ test-against crate rev *also:
     just test-all
 
 # Unit tests, the egui_kittest UI tests and the fuzz corpus replayed, then the doctests (nextest does not run those),
+# the docs of a crate that uses a store (rustdoc proves its types Send and Sync, E0275 where that nests too deep),
 # then a short run of every fuzz target
 test-all:
     cargo nextest run --workspace --all-targets
     cargo test --workspace --doc
+    cargo doc --no-deps -p eventfull_store_consumer
     just fuzz-smoke
 
 # No other recipe builds the feature: `test`, `lint` and `coverage` pass while logweaver does not build on this eventfull.

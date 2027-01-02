@@ -27,6 +27,7 @@ use eventfull_time::{ClockKey, Tick};
 
 use crate::error::{Refused, StoreError};
 use crate::files::{Missed, ReadWait};
+use crate::hidden::Hidden;
 use crate::marks::Marks;
 use crate::parts::{Need, RunIndex, Stamp};
 use crate::read::{OpenStreams, RunReader};
@@ -90,7 +91,7 @@ pub struct RunOpener(Arc<Asker>);
 
 /// What the clones of a [RunOpener] share.
 struct Asker {
-    store: Weak<Inner>,
+    store: Hidden<Weak<Inner>>,
     pool: Arc<Pool>,
     state: Mutex<Asked>,
 }
@@ -890,7 +891,7 @@ impl Store {
     /// What opens the runs of the store for a part of the screen, see [RunOpener].
     pub fn run_opener(&self) -> RunOpener {
         RunOpener(Arc::new(Asker {
-            store: Arc::downgrade(&self.inner),
+            store: Arc::downgrade(&self.inner).into(),
             pool: Arc::clone(&self.inner.opens),
             state: Mutex::new(self.inner.marks().lock("store.opener"), Asked { work: WORK_MAX, ..Asked::default() }),
         }))

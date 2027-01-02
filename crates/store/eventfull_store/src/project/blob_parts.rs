@@ -25,6 +25,7 @@ use ww_tape_mux::MuxError;
 
 use super::attachments::{BlobPut, blob_track};
 use crate::attachments::AttachmentError;
+use crate::hidden::Hidden;
 use crate::read::read_err;
 use crate::sources::{PieceError, PieceSources, ProjectPiece, ProjectPieces};
 use crate::store::Inner;
@@ -42,7 +43,7 @@ pub(crate) type ValueFault = ValueError<PieceError, AttachmentError>;
 /// Bytes being put in parts, see [Store::blob_writer]. It outlives the borrow of the store, so parts may come call by call;
 /// once the project is closed each fails.
 pub struct BlobWriter {
-    inner: Arc<Inner>,
+    inner: Hidden<Arc<Inner>>,
     /// The bytes while they are fewer than one part: put whole at the end, so equal ones are not written again
     first: Vec<u8>,
     /// Once there are more
@@ -581,7 +582,7 @@ impl Store {
     /// Refused as [Store::put_attachment], at the first part.
     pub fn blob_writer(&self) -> BlobWriter {
         BlobWriter {
-            inner: Arc::clone(&self.inner),
+            inner: Arc::clone(&self.inner).into(),
             first: Vec::new(),
             put: None,
             written: 0,

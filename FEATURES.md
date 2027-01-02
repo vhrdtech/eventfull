@@ -2140,6 +2140,13 @@ checked against the code on 3 Dec 2026.
   - 📋 Menus, the inspector and exports of banks. `ef tracks` leaves a bank out; `ef run` names it and `ef track` counts it. The
     inspector lists no damaged chunks of it.
   - 📋 Summaries of a bank's own stream file used by `columns`, for runs of many thousand chunks.
+- ✅ **CORE-287 shallow-send-proof**
+  - An application holds a `Store`, its writers, readers and timeline in its own types, sends them to threads and documents them
+    at the default `recursion_limit` of 128. The compiler proves each of them `Send` and `Sync` through every private field.
+  - The objects a store shares lead to each other, so these proofs nested 92 to 123 levels deep. They end now where a type holds
+    the store, the project or a folder's runs behind a trait object that states both. The deepest takes 79 levels, a `Store` 7.
+  - Where: `eventfull_store/src/hidden.rs` (`Hidden`, `HiddenArc`).
+  - Tested: `crates/fixtures/eventfull_store_consumer/` (compiled and documented at the default limit, every handle at 96).
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
     is the permission to remove; no track has one by default. A memory project applies the window; a project file keeps a rule and

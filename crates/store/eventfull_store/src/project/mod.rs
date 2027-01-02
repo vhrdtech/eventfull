@@ -41,6 +41,7 @@ use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
 use crate::files::{FileSystem, StoreFiles, away};
 use crate::held_open::HeldOpen;
+use crate::hidden::Hidden;
 use crate::marks::Marks;
 use crate::read::project_index::{self, ProjectIndex};
 use crate::read::{ChainReader, ReadMode};
@@ -310,7 +311,7 @@ struct Written {
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
 pub struct ProjectFile {
-    inner: Arc<ProjectInner>,
+    inner: Hidden<Arc<ProjectInner>>,
 }
 
 /// Where a project's pieces are kept.
@@ -503,7 +504,7 @@ impl ProjectFile {
     /// [Create](eventfull_core::Call::Create) entry.
     pub fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
         Ok(Self {
-            inner: Arc::new(ProjectInner::create(path, options, None, None)?),
+            inner: Arc::new(ProjectInner::create(path, options, None, None)?).into(),
         })
     }
 
@@ -512,7 +513,7 @@ impl ProjectFile {
     /// `base` is written.
     pub fn create_on(path: &Path, options: ProjectOptions, base: &Self) -> Result<Self, StoreError> {
         Ok(Self {
-            inner: Arc::new(ProjectInner::create(path, options, Some(base.inner.id), Some(base.given()))?),
+            inner: Arc::new(ProjectInner::create(path, options, Some(base.inner.id), Some(base.given()))?).into(),
         })
     }
 
@@ -524,7 +525,7 @@ impl ProjectFile {
         resolver: Arc<dyn Resolve>,
     ) -> Result<Self, StoreError> {
         Ok(Self {
-            inner: Arc::new(ProjectInner::create(path, options, base, Some(resolver))?),
+            inner: Arc::new(ProjectInner::create(path, options, base, Some(resolver))?).into(),
         })
     }
 
@@ -598,7 +599,7 @@ impl ProjectFile {
             }
         }
         inner.holes.set(holes).expect("the holes of an open are set once, by the open");
-        Ok(Self { inner })
+        Ok(Self { inner: inner.into() })
     }
 
     /// The project at `path` of `files` open to read while another process may write it: no lock taken, nothing recovered or
@@ -611,7 +612,7 @@ impl ProjectFile {
         resolver: Option<Arc<dyn Resolve>>,
     ) -> Result<Self, StoreError> {
         Ok(Self {
-            inner: Arc::new(ProjectInner::reading(files, path, options, resolver)?),
+            inner: Arc::new(ProjectInner::reading(files, path, options, resolver)?).into(),
         })
     }
 
@@ -642,12 +643,16 @@ impl ProjectFile {
     /// in the process reads a run through [RunWriter::memory_chain](crate::RunWriter::memory_chain).
     pub fn memory(options: ProjectOptions, bound: MemoryBound) -> Result<Self, StoreError> {
         let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
-        Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound, id)?) })
+        Ok(Self {
+            inner: Arc::new(ProjectInner::memory(options, bound, id)?).into(),
+        })
     }
 
     /// [ProjectFile::memory] with the id `id`.
     pub(crate) fn memory_as(options: ProjectOptions, bound: MemoryBound, id: ProjectId) -> Result<Self, StoreError> {
-        Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound, id)?) })
+        Ok(Self {
+            inner: Arc::new(ProjectInner::memory(options, bound, id)?).into(),
+        })
     }
 
     /// A memory project made from the bytes of a project file, its unclosed runs recovered as [ProjectFile::open] does,
@@ -661,7 +666,7 @@ impl ProjectFile {
         let inner = Arc::new(ProjectInner::from_file_bytes(bytes, options, bound, resolver)?);
         let holes = resume::recover_unclosed(&inner, &inner.foreign_runs());
         inner.holes.set(holes).expect("the holes of an open are set once, by the open");
-        Ok(Self { inner })
+        Ok(Self { inner: inner.into() })
     }
 
     /// What the read of the file passed over: blocks that didn't read, and entries not applied after them. As of the

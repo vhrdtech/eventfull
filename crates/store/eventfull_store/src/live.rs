@@ -27,6 +27,7 @@ use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::files::StoreFiles;
 use crate::gone_pieces::GonePieces;
+use crate::hidden::HiddenArc;
 use crate::keep_hole::Gone;
 use crate::layout::open_piece;
 use crate::livelog::{LogWriter, Pending};
@@ -90,7 +91,7 @@ pub struct FolderPieces {
     files: Arc<dyn StoreFiles>,
     dir: PathBuf,
     names: Arc<Mutex<BTreeMap<u64, PathBuf>>>,
-    lives: Arc<Mutex<Vec<Weak<LiveRun>>>>,
+    lives: HiddenArc<Mutex<Vec<Weak<LiveRun>>>>,
     /// The pieces a trim took off whose files are still here: a delete failed ([crate::TrimLeft]).
     left: Arc<Mutex<Vec<u64>>>,
 }
@@ -102,7 +103,7 @@ impl FolderPieces {
             files,
             dir,
             names: Arc::new(Mutex::new(marks.lock("folder.names"), BTreeMap::new())),
-            lives: Arc::new(Mutex::new(marks.lock("folder.runs"), Vec::new())),
+            lives: HiddenArc::new(Mutex::new(marks.lock("folder.runs"), Vec::new())),
             left: Arc::new(Mutex::new(marks.lock("folder.left"), Vec::new())),
         }
     }

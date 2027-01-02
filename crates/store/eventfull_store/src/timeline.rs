@@ -55,6 +55,7 @@ use crate::clock_graph::ClockGraph;
 use crate::clock_names::ClockNames;
 use crate::error::{Refused, StoreError};
 use crate::files::away::{apart, whole};
+use crate::hidden::Hidden;
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::keep_hole::{Gone, KeepHole};
 use crate::kept_timeline::KeptTracks;
@@ -784,7 +785,7 @@ impl Cursor {
 
 /// Every track's layers merged on read, of one moment of the project; see the [module docs](self).
 pub struct Timeline {
-    inner: Arc<Inner>,
+    inner: Hidden<Arc<Inner>>,
     layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>,
     built: Mutex<BTreeMap<LaneTrack, Arc<TimelineTrack>>>,
     /// The runs this timeline opened: each is checked against its files once per timeline, not once per track
@@ -808,7 +809,7 @@ impl Timeline {
     pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
         let marks = inner.marks();
         Self {
-            inner,
+            inner: inner.into(),
             layers,
             built: Mutex::new(marks.lock("timeline.built"), Default::default()),
             opened: Mutex::new(marks.lock("timeline.opened"), Default::default()),
