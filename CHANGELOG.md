@@ -14,9 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w1.0` (SRC-2).
+- `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w0.0` (SRC-2).
 - `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
 - `eventfull_home`: `LocalSource` answers a window from an open store, `Answerer` gives the pages (SRC-4).
+- `Home` answers many windows over links, each with a `Grant` that can change while connected, within `HomeLimits` (SRC-4).
+- `FarSource`: a `ViewSource` over a link that may be late, break, repeat and reorder (SRC-5).
+- `ProjectFile::with_state` reads a project's state in place, without a copy (SRC-4).
+- `Store::has_overview`: whether an overview is left of items that a keep rule dropped (SRC-4).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
 - `Dropped::overview` and `KeepRefusal::BadOverview`, core wire `w4.30`; literals and exhaustive matches add them (CORE-277).

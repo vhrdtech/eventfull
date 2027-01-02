@@ -1,8 +1,9 @@
 //! Messages that between them have every kind of ask and answer.
 
 use eventfull_core::{
-    ActorDefOwned, ActorId, ActorKind, AnchorOwned, EntryRef, Eviction, FactRef, KeepWindow, OnOwned, Place, PlaceHint, ProducerOwned,
-    ProjectId, ProjectRef, RunId, RunRecordOwned, ShownHint, SizeClass, TrackHints, TrackId, TypeRefOwned, TypedItemOwned, UserItemOwned,
+    ActorDefOwned, ActorId, ActorKind, AnchorOwned, EntryRef, Eviction, FactRef, KeepWindow, NotOnDisk, OnOwned, Place, PlaceHint,
+    ProducerOwned, ProjectId, ProjectRef, RunId, RunRecordOwned, ShownHint, SizeClass, TrackHints, TrackId, TypeRefOwned, TypedItemOwned,
+    UserItemOwned,
 };
 use eventfull_marks_api::*;
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, ClockSpan, MapSegment, Rate, Resolution, Tick, TickSpan};
@@ -70,11 +71,7 @@ pub fn asks() -> Vec<AskOwned> {
 
 fn hello() -> HelloOwned {
     HelloOwned {
-        contracts: vec![ContractOwned {
-            name: NAME.into(),
-            wire: WireVersion::new(1, 0),
-            hash: Some([4; 32]),
-        }],
+        contracts: vec![ContractOwned { name: NAME.into(), wire: VERSION, hash: Some(API_HASH) }],
         message: limits::MESSAGE_MAX,
         on_the_way: limits::ON_THE_WAY_MAX,
         session: Some(AT.session),
@@ -157,6 +154,8 @@ fn holes() -> Vec<HoleRow> {
         DropKind::Unjudged(Bytes::new(1)),
         DropKind::KeptFull(Bytes::new(2)),
         DropKind::LetGo(Bytes::new(3)),
+        DropKind::NotOnDisk(NotOnDisk::WriterStopped),
+        DropKind::NotOnDisk(NotOnDisk::DiskRefused),
     ];
     let evicted = Eviction {
         span: span(1, 2),
@@ -174,7 +173,16 @@ fn holes() -> Vec<HoleRow> {
             HoleKind::Gap,
             HoleKind::Evicted(evicted),
         ])
-        .chain(whys.map(|why| HoleKind::Dropped(Dropped { first: 1, end: 2, bytes: Bytes::new(3), rule: Some(FACT), why })))
+        .chain(whys.map(|why| {
+            HoleKind::Dropped(Dropped {
+                first: 1,
+                end: 2,
+                bytes: Bytes::new(3),
+                rule: Some(FACT),
+                why,
+                has_overview: true,
+            })
+        }))
         .map(|why| HoleRow { layer: UNib32(0), run: UNib32(0), span: span(1, 2), why })
         .collect()
 }

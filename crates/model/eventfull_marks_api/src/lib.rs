@@ -52,5 +52,10 @@ pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
 /// The name of the contract in a [Hello].
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
-// SNAPSHOT_BUNDLE and SNAPSHOT_API_HASH: the contract as released, which a later one is tested against
-ww_api::own_snapshot!();
+/// The contract as its source says, made when the crate compiles.
+mod source {
+    ww_api::source_bundle!();
+}
+
+/// The hash of the contract's definition: two programs on the open line 0 talk only when they have the same one.
+pub const API_HASH: [u8; 8] = source::SOURCE_API_HASH;

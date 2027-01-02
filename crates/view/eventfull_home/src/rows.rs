@@ -2,9 +2,9 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use eventfull_core::{EntryRef, Layer, OnOwned, PlaceHint, ProjectId, RunId, RunRecordOwned, RunState, Shows, TrackId, UserItemOwned};
+use eventfull_core::{EntryRef, Layer, OnOwned, PlaceHint, ProjectId, RunId, RunRecordOwned, Shows, TrackId, UserItemOwned};
 use eventfull_marks_api::limits::SHOWS_MAX;
 use eventfull_marks_api::{
     BundleHeldOwned, BundleRowOwned, ClocksAskOwned, ClocksOfOwned, LaneKey, LanesOwned, MapFromOwned, MapRowOwned, OriginRowOwned,
@@ -18,7 +18,7 @@ use exact_units::{Bytes, Count};
 use ww_tape::{ClockNum, ItemsOwned, TrackNum};
 
 use crate::grant::{Grant, LanesGranted, RunsGranted, UserGranted};
-use crate::known::Facts;
+use crate::known::{Known, Layers, RunFacts, Runs, UserFacts, UserItems};
 use crate::pages::{List, Row, bundle, too_large};
 
 /// Why a list is not made.
@@ -26,6 +26,8 @@ use crate::pages::{List, Row, bundle, too_large};
 pub(crate) enum NoList {
     Refused(Refusal),
     Store(StoreError),
+    /// The project moved meanwhile: it is made anew
+    Moved,
 }
 
 impl From<StoreError> for NoList {
@@ -37,8 +39,11 @@ impl From<StoreError> for NoList {
 /// A store at one version.
 pub(crate) struct Lists<'a> {
     pub store: &'a Store,
+    pub known: &'a Mutex<Known>,
+    pub version: u64,
     pub tracks: Arc<Tracks>,
-    pub facts: Arc<Facts>,
+    /// Where each track shows, for a window that sees only what shows
+    pub shown: Option<Arc<Layers>>,
     pub grant: &'a Grant,
 }
 
@@ -67,6 +72,23 @@ fn banks_of(tracks: &Tracks, key: LaneKey) -> impl Iterator<Item = &BankFacts> {
 }
 
 impl Lists<'_> {
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().expect("no panic while it is held")
+    }
+
+    fn runs_known(&self) -> Result<Arc<Runs>, NoList> {
+        self.known().runs(self.store, self.version)?.ok_or(NoList::Moved)
+    }
+
+    fn user_known(&self) -> Result<Arc<UserFacts>, NoList> {
+        self.known().user(self.store, self.version)?.ok_or(NoList::Moved)
+    }
+
+    /// The layers of `track`, where the window sees only what shows.
+    fn shown(&self, track: TrackId) -> &[Layer] {
+        self.shown.as_ref().and_then(|s| s.get(&track)).map_or(&[], |l| l)
+    }
+
     /// Whether there is lane `key` for the window, a bank of digital signals too.
     pub fn has_lane(&self, key: LaneKey) -> bool {
         let is_there = self.tracks.get(lane_of(key)).is_some() || banks_of(&self.tracks, key).next().is_some();
@@ -75,7 +97,7 @@ impl Lists<'_> {
 
     /// Whether a layer shows what `key` names: a window that sees some lanes sees them as they show.
     fn shows_in(&self, key: LaneKey) -> bool {
-        let is_shown = |run| self.facts.layers.get(&key.track).is_some_and(|l| l.iter().any(|l| l.run == run));
+        let is_shown = |run| self.shown(key.track).iter().any(|l| l.run == run);
         key.project.is_none() && key.run.is_none_or(is_shown)
     }
 
@@ -88,21 +110,21 @@ impl Lists<'_> {
         self.tracks.banks().iter().filter(|b| self.grant.has(b.id))
     }
 
-    pub fn project(&self, list: &mut List) {
-        let state = &self.facts.state;
+    pub fn project(&self, list: &mut List) -> Result<(), NoList> {
+        let (all_runs, all_items) = self.store.project().with_state(|s| (s.runs.len(), s.items.len()));
         let lanes = self.facts_seen().count() + self.banks_seen().count();
         let runs = match (self.grant.runs, &self.grant.lanes) {
             (RunsGranted::None, _) | (_, LanesGranted::None) => None,
-            (_, LanesGranted::All) => Some(state.runs.len()),
+            (_, LanesGranted::All) => Some(all_runs),
             (_, LanesGranted::Only(tracks)) => {
-                let layers = tracks.iter().filter_map(|t| self.facts.layers.get(t));
-                Some(layers.flatten().map(|l| l.run).collect::<BTreeSet<_>>().len())
+                let layers = tracks.iter().flat_map(|t| self.shown(*t));
+                Some(layers.map(|l| l.run).collect::<BTreeSet<_>>().len())
             }
         };
         let user_items = match self.grant.user {
             UserGranted::None => None,
-            UserGranted::OfLanes => Some(self.user_seen().len()),
-            UserGranted::All => Some(state.items.len()),
+            UserGranted::OfLanes => Some(self.user_seen(&self.user_known()?.items).len()),
+            UserGranted::All => Some(all_items),
         };
         list.push(Row::Project(ProjectFacts {
             id: self.store.project().id(),
@@ -111,6 +133,7 @@ impl Lists<'_> {
             runs: runs.map(|n| Count::new(n as u64)),
             user_items: user_items.map(|n| Count::new(n as u64)),
         }));
+        Ok(())
     }
 
     pub fn clocks(&self, ask: &ClocksAskOwned, list: &mut List) -> Result<(), NoList> {
@@ -315,19 +338,19 @@ impl Lists<'_> {
     pub fn runs(&self, ask: &RunsAskOwned, list: &mut List) -> Result<(), NoList> {
         let snapshot = self.store.snapshot()?;
         let shows = self.shows(ask, &snapshot)?;
-        let state = &self.facts.state;
+        let known = self.runs_known()?;
         let mut runs: Vec<RunId> = match &ask.runs {
             RunsOfOwned::Shown => shows.keys().copied().collect(),
             RunsOfOwned::All if self.grant.is_narrow() => shows.keys().copied().collect(),
-            RunsOfOwned::All => state.runs.keys().chain(shows.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect(),
+            RunsOfOwned::All => known.keys().chain(shows.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect(),
             RunsOfOwned::Of(runs) => {
-                let is_there = |r: &&RunId| shows.contains_key(r) || (!self.grant.is_narrow() && state.runs.contains_key(r));
+                let is_there = |r: &&RunId| shows.contains_key(r) || (!self.grant.is_narrow() && known.contains_key(r));
                 runs.iter().filter(is_there).copied().collect()
             }
             RunsOfOwned::Unknown(_) => return Err(NoList::Refused(Refusal::NotKnown)),
         };
         // a run of a referenced project has no begin here: those come last
-        runs.sort_by_key(|r| (Reverse(state.runs.get(r).map(|s| s.began)), *r));
+        runs.sort_by_key(|r| (Reverse(known.get(r).map(|s| s.began)), *r));
         let from = match ask.after {
             None => 0,
             Some(after) => 1 + runs.iter().position(|r| *r == after).ok_or(NoList::Refused(Refusal::Malformed))?,
@@ -338,7 +361,7 @@ impl Lists<'_> {
                 break;
             }
             let shows = shows.get(&run).map_or(&[][..], |s| s);
-            if !list.push(Row::Run(self.run(run, shows, ask.with_records, &snapshot))) {
+            if !list.push(Row::Run(self.run((run, known.get(&run)), shows, ask.with_records, &snapshot))) {
                 break;
             }
         }
@@ -396,23 +419,19 @@ impl Lists<'_> {
         Ok(out)
     }
 
-    fn run(&self, id: RunId, shows: &[RunShows], with_record: bool, snapshot: &StoreSnapshot) -> RunRowOwned {
-        let of = self.facts.state.runs.get(&id);
+    fn run(&self, (id, of): (RunId, Option<&RunFacts>), shows: &[RunShows], with_record: bool, snapshot: &StoreSnapshot) -> RunRowOwned {
         let is_live = snapshot.runs.contains_key(&id) && !snapshot.closed.contains(&id);
         let stage = match of {
             _ if is_live => RunStage::Live,
-            Some(r) if r.recovered => RunStage::Recovered,
-            Some(r) if r.aborted => RunStage::Aborted,
+            Some(r) => r.stage,
             // one of a referenced project shows only closed
             None => RunStage::Closed,
-            Some(r) if r.is_closed() => RunStage::Closed,
-            Some(_) => RunStage::Left,
         };
         let (given, more) = shows.split_at(shows.len().min(SHOWS_MAX));
         let mut row = RunRowOwned {
             id,
             stage,
-            hidden: of.is_some_and(|r: &RunState| r.hidden),
+            hidden: of.is_some_and(|r| r.hidden),
             removed: of.is_some_and(|r| r.removed),
             shows: given.to_vec(),
             more_shows: Count::new(u32::try_from(more.len()).unwrap_or(u32::MAX)),
@@ -431,8 +450,9 @@ impl Lists<'_> {
             return Err(NoList::Refused(Refusal::NotKnown));
         }
         let project = self.store.project();
-        let items = &self.facts.items;
-        let seen = (self.grant.user == UserGranted::OfLanes).then(|| self.user_seen());
+        let known = self.user_known()?;
+        let items = &known.items;
+        let seen = (self.grant.user == UserGranted::OfLanes).then(|| self.user_seen(items));
         let mut actors = BTreeSet::new();
         let mut rows = 0;
         for (id, (item, changed)) in items.iter().filter(|(id, _)| ask.after.is_none_or(|after| **id > after)) {
@@ -456,7 +476,7 @@ impl Lists<'_> {
             };
             let row = smaller(row, Row::User, |r, len| r.item = UserHeldOwned::TooLarge(len));
             // who made it beside it, so that a list cut short has everyone it names
-            let by = by.filter(|by| actors.insert(*by)).and_then(|by| self.facts.actor(by));
+            let by = by.filter(|by| actors.insert(*by)).and_then(|by| known.actors.get(&by));
             if !list.push(Row::User(row)) || by.is_some_and(|by| !list.push(Row::Actor(by.clone()))) {
                 break;
             }
@@ -465,14 +485,13 @@ impl Lists<'_> {
     }
 
     /// The user items that are about granted lanes alone.
-    fn user_seen(&self) -> BTreeSet<EntryRef> {
-        let items = &self.facts.items;
+    fn user_seen(&self, items: &UserItems) -> BTreeSet<EntryRef> {
         let mut known: BTreeMap<EntryRef, bool> = BTreeMap::new();
-        items.keys().filter(|id| self.is_user_seen(**id, &mut known)).copied().collect()
+        items.keys().filter(|id| self.is_user_seen(**id, items, &mut known)).copied().collect()
     }
 
     /// Whether every place that item `id` names is granted, and every item that it is about is seen too.
-    fn is_user_seen(&self, id: EntryRef, known: &mut BTreeMap<EntryRef, bool>) -> bool {
+    fn is_user_seen(&self, id: EntryRef, items: &UserItems, known: &mut BTreeMap<EntryRef, bool>) -> bool {
         let mut way = vec![id];
         let mut seen = BTreeSet::new();
         // an item is seen when all on its way are: none of them is asked twice
@@ -487,7 +506,7 @@ impl Lists<'_> {
             if !seen.insert(next) {
                 continue;
             }
-            let Some((item, _)) = self.facts.items.get(&next) else {
+            let Some((item, _)) = items.get(&next) else {
                 break false;
             };
             let Some(others) = self.about(item) else { break false };
@@ -520,7 +539,7 @@ impl Lists<'_> {
     /// The definitions that the window's lanes name.
     fn bundles_seen(&self) -> BTreeSet<Vec<u8>> {
         let runs = self.facts_seen().map(|t| (t.id, t.run)).chain(self.banks_seen().map(|b| (b.id, b.run)));
-        let layers = self.facts.layers.iter().filter(|(t, _)| self.grant.has(**t));
+        let layers = self.shown.iter().flat_map(|s| s.iter()).filter(|(t, _)| self.grant.has(**t));
         let older = layers.flat_map(|(t, layers)| layers.iter().map(|l| (*t, l.run)));
         let mut out = BTreeSet::new();
         for (track, run) in runs.chain(older) {
@@ -537,7 +556,7 @@ impl Lists<'_> {
         out
     }
 
-    pub fn types(&self, ask: &TypesAskOwned, list: &mut List) {
+    pub fn types(&self, ask: &TypesAskOwned, list: &mut List) -> Result<(), NoList> {
         let mut left: BTreeMap<&[u8], u32> = ask.bundles.iter().zip(0..).map(|(b, n)| (&b.hash[..], n)).collect();
         if self.grant.is_narrow() {
             let seen = self.bundles_seen();
@@ -552,8 +571,8 @@ impl Lists<'_> {
         let newest = self.tracks.facts().map(|t| t.run).chain(self.tracks.banks().iter().map(|b| b.run));
         let mut seen = BTreeSet::new();
         // an older layer may have items of another definition
-        let older = self.facts.state.runs.keys().copied();
-        for run in newest.chain(older) {
+        let older = self.runs_known()?;
+        for run in newest.chain(older.keys().copied()) {
             if left.is_empty() {
                 break;
             }
@@ -573,6 +592,7 @@ impl Lists<'_> {
         for n in left.into_values() {
             list.push(Row::Bundle(BundleRowOwned { bundle: n, held: BundleHeldOwned::NotKnown }));
         }
+        Ok(())
     }
 }
 

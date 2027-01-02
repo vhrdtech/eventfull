@@ -148,10 +148,26 @@ impl QuestionWork {
             _ => QuestionEnd::NotFound,
         })?;
         let text = serde_json::to_string(&answer).map_err(|_json| QuestionEnd::Failed)?;
-        if text.len() > ANSWER_MAX {
-            Err(QuestionEnd::TooLarge)
-        } else {
-            Ok(text)
-        }
+        within(text)
+    }
+}
+
+/// The answer `text`, unless it is larger than one may be.
+fn within(text: String) -> Result<String, QuestionEnd> {
+    if text.len() > ANSWER_MAX {
+        Err(QuestionEnd::TooLarge)
+    } else {
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_has_its_size_at_most() {
+        assert_eq!(within("x".repeat(ANSWER_MAX)).map(|t| t.len()), Ok(ANSWER_MAX));
+        assert_eq!(within("x".repeat(ANSWER_MAX + 1)), Err(QuestionEnd::TooLarge));
     }
 }

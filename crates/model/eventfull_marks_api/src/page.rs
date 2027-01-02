@@ -1,7 +1,7 @@
 //! What is answered.
 
 use eventfull_core::{
-    ActorDef, ActorId, EntryRef, Eviction, FactRef, KeepWindow, ProjectId, RunId, RunRecord, TrackHints, TrackId, UserItem,
+    ActorDef, ActorId, EntryRef, Eviction, FactRef, KeepWindow, NotOnDisk, ProjectId, RunId, RunRecord, TrackHints, TrackId, UserItem,
 };
 #[cfg(feature = "std")]
 use eventfull_core::{ActorDefOwned, RunRecordOwned, UserItemOwned};
@@ -414,21 +414,26 @@ pub struct Dropped {
     pub bytes: Fixed<Byte, One, u64>,
     /// The entry that set the rule; None where the asker may not know it.
     pub rule: Option<FactRef>,
-    /// Why the rule dropped them.
+    /// Why they went.
     pub why: DropKind,
+    /// A thin overview of them is kept: what the samples lay between, or how many items there were.
+    pub has_overview: bool,
 }
 
-/// Why a rule dropped data.
+/// Why data under a rule on what is kept went.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum DropKind {
     /// It is older than the window.
     PastWindow(KeepWindow),
     /// No one judged it in time: this much may wait.
     Unjudged(Fixed<Byte, One, u64>),
-    /// What is kept is full: it holds this much.
+    /// It was to be kept, and did not fit: what is kept held all it may, this much.
     KeptFull(Fixed<Byte, One, u64>),
-    /// A person let go of it: this much.
+    /// It was kept, and went for newer stretches once what is kept held all it may: this much.
     LetGo(Fixed<Byte, One, u64>),
+    /// It was held in memory alone and never reached the disk. Where its writer stopped, [Dropped::end] is the most there
+    /// can have been, and [Dropped::bytes] is 0.
+    NotOnDisk(NotOnDisk),
 }
 
 /// The definition of a type.

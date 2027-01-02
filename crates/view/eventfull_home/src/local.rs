@@ -1,6 +1,6 @@
 //! The source of a window in the program that has the project open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_marks_api::limits::VIEWS_MAX;
@@ -49,7 +49,7 @@ impl Wakes {
 #[derive(Default)]
 struct State {
     views: BTreeMap<ViewId, Vec<Arc<AskOwned>>>,
-    answers: Vec<Kept>,
+    answers: HashMap<Arc<AskOwned>, Kept>,
     log: NewsLog,
     asks: u64,
     numbers: u64,
@@ -62,8 +62,8 @@ struct Kept {
     ask: Arc<AskOwned>,
     at: Option<At>,
     answer: Option<Arc<Answer>>,
-    /// Something it may hold moved since
-    is_old: bool,
+    /// Nothing that it may hold moved since it was read
+    is_read: bool,
 }
 
 impl std::fmt::Debug for LocalSource {
@@ -134,10 +134,11 @@ impl LocalSource {
             return;
         }
         let news = moves.news(at);
-        for kept in &mut state.answers {
-            if concerns(&news, &kept.ask) {
-                kept.is_old = true;
-            } else if !kept.is_old {
+        #[expect(clippy::iter_over_hash_type, reason = "each is changed by itself, in any order")]
+        for (ask, kept) in &mut state.answers {
+            if concerns(&news, ask) {
+                kept.is_read = false;
+            } else if kept.is_read {
                 kept.at = Some(at);
             }
         }
@@ -174,12 +175,11 @@ impl ViewSource for LocalSource {
         } else if views.contains_key(&view) || views.len() < VIEWS_MAX {
             views.insert(view, asks_of(asks));
         }
-        let wanted: Vec<&Arc<AskOwned>> = views.values().flatten().collect();
-        answers.retain(|k| wanted.contains(&&k.ask));
-        for ask in wanted {
-            if answers.iter().all(|k| k.ask != *ask) {
-                answers.push(Kept { ask: Arc::clone(ask), at: None, answer: None, is_old: true });
-            }
+        let mut before = std::mem::take(answers);
+        for ask in views.values().flatten() {
+            let new = || Kept { ask: Arc::clone(ask), at: None, answer: None, is_read: false };
+            let kept = || before.remove(ask).unwrap_or_else(new);
+            answers.entry(Arc::clone(ask)).or_insert_with(kept);
         }
     }
 
@@ -187,10 +187,10 @@ impl ViewSource for LocalSource {
         let mut state = self.lock();
         self.catch_up(&mut state);
         let State { answers, asks, .. } = &mut *state;
-        let Some(kept) = answers.iter_mut().find(|k| *k.ask == *ask) else {
+        let Some(kept) = answers.get_mut(ask) else {
             return Got { here: Here::NotWanted, at: None, answer: None };
         };
-        if kept.is_old {
+        if !kept.is_read {
             *asks += 1;
             let read = match ask.check() {
                 Ok(()) => self.read(AskId(*asks), &kept.ask, kept.answer.as_ref()),
@@ -199,12 +199,12 @@ impl ViewSource for LocalSource {
             // while the project moves on, the answer before is the better one
             let passes = |a: &Answer| matches!(a.refused(), Some(Refusal::Moving | Refusal::VersionGone));
             if let Some((at, answer)) = read.filter(|(_, a)| !passes(a)) {
-                (kept.at, kept.answer, kept.is_old) = (Some(at), Some(answer), false);
+                (kept.at, kept.answer, kept.is_read) = (Some(at), Some(answer), true);
             }
         }
-        let here = match (&kept.answer, kept.is_old) {
-            (Some(_), false) => Here::Whole,
-            (Some(_), true) => Here::Old,
+        let here = match (&kept.answer, kept.is_read) {
+            (Some(_), true) => Here::Whole,
+            (Some(_), false) => Here::Old,
             (None, _) => Here::Loading,
         };
         Got { here, at: kept.at, answer: kept.answer.clone() }

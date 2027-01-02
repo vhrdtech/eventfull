@@ -116,7 +116,7 @@ eventfull_marks_api = { layer = "model", no_std = true, wasm = true, desc = "The
     "eventfull_core",
     "eventfull_time",
 ] }
-eventfull_source = { layer = "model", wasm = true, desc = "A project as a window sees it, wherever it lies: one trait over whoever answers, the pages of an answer joined and checked, an app's own edits laid over the answers", deps = [
+eventfull_source = { layer = "model", wasm = true, desc = "A project as a window sees it, wherever it lies: one trait, the source over a link to another PC, the pages of an answer checked, an app's own edits laid over", deps = [
     "eventfull_core",
     "eventfull_marks_api",
     "eventfull_time",
@@ -320,7 +320,7 @@ eventfull_query = { layer = "view", wasm = true, desc = "Typed questions over an
     "eventfull_time",
     "eventfull_view",
 ] }
-eventfull_home = { layer = "view", wasm = true, desc = "An open project answering a window: the marks' asks as pages of one version with stamps, the source of a window in the same program", deps = [
+eventfull_home = { layer = "view", wasm = true, desc = "An open project answering windows, here and over links: asks to pages of one version with stamps, a grant for each window, every limit", deps = [
     "eventfull_core",
     "eventfull_marks_api",
     "eventfull_query",

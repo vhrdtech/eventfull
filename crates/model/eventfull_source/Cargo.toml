@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_source"
-description = "A project as a window sees it, wherever it lies: one trait over whoever answers, the pages of an answer joined and checked, an app's own edits laid over the answers"
+description = "A project as a window sees it, wherever it lies: one trait, the source over a link to another PC, the pages of an answer checked, an app's own edits laid over"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true

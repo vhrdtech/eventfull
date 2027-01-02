@@ -7,9 +7,9 @@ use eventfull_marks_api::limits::{
     ASKS_BYTES_MAX, CALL_MAX, CALLED_MAX, CALLS_MAX, MESSAGE_MAX, ON_THE_WAY_MAX, QUESTION_MAX, QUESTIONS_MAX, RANGES_MAX, VIEWS_MAX,
 };
 use eventfull_marks_api::{
-    AskId, AskOwned, Bye, CallAskOwned, CallEndOwned, CallId, CalledOwned, ClockRangesOwned, DownBodyOwned, DownOwned, ItemsAskOwned, May,
-    NewAskOwned, PageOwned, PartOwned, QuestionAskOwned, QuestionEnd, QuestionId, RangesOwned, Refusal, SessionId, UpBodyOwned, UpOwned,
-    ViewId, WantOwned,
+    AskId, AskOwned, Bye, CallAskOwned, CallEndOwned, CallId, CalledOwned, ClockRangesOwned, ContractOwned, DownBodyOwned, DownOwned,
+    ItemsAskOwned, May, NewAskOwned, PageOwned, PartOwned, QuestionAskOwned, QuestionEnd, QuestionId, RangesOwned, Refusal, SessionId,
+    UpBodyOwned, UpOwned, ViewId, WantOwned,
 };
 use eventfull_source::CallGot;
 use eventfull_source::link::hello;
@@ -155,14 +155,21 @@ fn what_comes_before_a_hello_or_as_a_second_one_ends_the_link() {
 }
 
 #[test]
-fn another_line_of_the_contract_is_told_so() {
+fn another_line_or_another_design_of_the_contract_is_told_so() {
     let world = World::new();
-    let mut raw = Raw::new(&world, HomeLimits::default());
-    raw.home.connect(PEER).expect("room");
-    let mut other = hello(None, May::default());
-    other.contracts[0].wire.line = shrink_wrap::prelude::UNib32(2);
-    raw.send(UpBodyOwned::Hello(other));
-    assert_eq!(raw.come(), [DownBodyOwned::Bye(Bye::OtherLine)]);
+    let others: [fn(&mut ContractOwned); 3] = [
+        |c| c.wire.line = shrink_wrap::prelude::UNib32(2),
+        |c| c.hash = Some([7; 8]),
+        |c| c.hash = None,
+    ];
+    for change in others {
+        let mut raw = Raw::new(&world, HomeLimits::default());
+        raw.home.connect(PEER).expect("room");
+        let mut other = hello(None, May::default());
+        change(&mut other.contracts[0]);
+        raw.send(UpBodyOwned::Hello(other));
+        assert_eq!(raw.come(), [DownBodyOwned::Bye(Bye::OtherLine)]);
+    }
 }
 
 #[test]
@@ -199,7 +206,7 @@ fn the_number_of_an_ask_is_used_once() {
 fn asks_past_the_bytes_of_a_window_are_refused() {
     let world = World::new();
     world.closed(1, 1, 0..3);
-    let ranges = (0..RANGES_MAX as i64).map(|n| TickSpan::new(Tick(n << 50), Tick((n << 50) + 1)).expect("ordered"));
+    let ranges = (0..i64::try_from(RANGES_MAX).expect("fits")).map(|n| TickSpan::new(Tick(n << 50), Tick((n << 50) + 1)).expect("ordered"));
     let ranges = vec![ClockRangesOwned { clock: HOST, ranges: ranges.collect() }];
     let ask = AskOwned::Items(ItemsAskOwned { ranges: RangesOwned::Of(ranges), ..items(&[lane(1)]) });
     let new = |id| NewAskOwned { id: AskId(id), held: vec![], ask: ask.clone() };
@@ -291,7 +298,7 @@ fn questions_are_bounded_in_number_size_and_time() {
     assert_eq!(question_ends(&raw.come()), [(1, QuestionEnd::Stopped)]);
     assert!(stopper.load(std::sync::atomic::Ordering::Relaxed), "the work is told to stop");
     work.run();
-    assert!(question_ends(&raw.come()).is_empty());
+    assert_eq!(question_ends(&raw.come()).len(), 0);
     raw.home.work(Nanos::new(raw.now)).expect("the next").run();
     assert!(matches!(question_ends(&raw.come())[..], [(2, QuestionEnd::Whole)]));
     // asked and stopped again and again, nothing stays

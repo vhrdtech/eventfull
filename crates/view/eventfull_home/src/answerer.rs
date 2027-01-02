@@ -9,7 +9,7 @@ use exact_units::Nanos;
 
 use crate::grant::{Grant, LanesGranted, RunsGranted, UserGranted};
 use crate::items::{ItemPages, Other, limits, store_refusal};
-use crate::known::{Facts, Known, Moves, at};
+use crate::known::{Known, Moves, at};
 use crate::pages::{List, refused};
 use crate::rows::{Lists, NoList};
 
@@ -46,6 +46,15 @@ fn is_allowed(grant: &Grant, ask: &AskOwned) -> bool {
     }
 }
 
+/// Whether the answer to `ask` depends on where tracks show, for a window that sees only what shows.
+fn needs_layers(ask: &AskOwned) -> bool {
+    match ask {
+        // a copy of every layer for each entry, where items are asked most often
+        AskOwned::Items(ask) => ask.lanes.iter().any(|l| l.run.is_some()),
+        _ => true,
+    }
+}
+
 /// An answer being given, a page at a time.
 #[derive(Debug)]
 pub struct Giving {
@@ -60,9 +69,6 @@ enum From {
     /// Items, read as they are given; the first page is read already
     Items(Box<(Option<PageOwned>, ItemPages)>),
 }
-
-/// The tracks and the state of one version.
-type AsOf = (Arc<Tracks>, Arc<Facts>);
 
 impl Giving {
     /// The ask that it answers.
@@ -124,7 +130,7 @@ impl Answerer {
         for _ in 0..TRIES_MAX {
             match self.try_begin(id, ask, (held, grant), now) {
                 Ok(Some(from)) => return Giving { id, from },
-                Ok(None) => {}
+                Ok(None) | Err(NoList::Moved) => {}
                 Err(NoList::Refused(why)) => return refusal(why),
                 Err(NoList::Store(e)) => return refusal(store_refusal(&e)),
             }
@@ -149,49 +155,47 @@ impl Answerer {
         if !is_allowed(grant, ask) || (grant.is_narrow() && !apart.is_empty()) {
             return Err(NoList::Refused(Refusal::NotAllowed));
         }
-        let Some((tracks, facts)) = self.as_of_now(apart)? else {
-            return Ok(None);
+        let (version, tracks) = self.as_of_now(apart)?;
+        let mut lists = Lists {
+            store: &self.store,
+            known: &self.known,
+            version,
+            tracks,
+            shown: None,
+            grant,
         };
-        let at = at(self.session, facts.version);
+        if grant.is_narrow() && needs_layers(ask) {
+            lists.shown = Some(self.known().layers(&self.store, version)?.ok_or(NoList::Moved)?);
+        }
+        let at = at(self.session, version);
         if let AskOwned::Items(asked) = ask {
-            let pinned = Lists {
-                store: &self.store,
-                tracks: Arc::clone(&tracks),
-                facts: Arc::clone(&facts),
-                grant,
-            };
-            let has = |key| pinned.has_lane(key);
-            let mut pages = ItemPages::new(id, self.session, (asked, held), facts.version, (&has, grant.is_narrow()));
-            return match pages.next(&self.items, now) {
+            let mut pages = ItemPages::new(id, self.session, (asked, held), version, &lists);
+            return match pages.next((&self.store, &self.items), now) {
                 Ok(first) => Ok(Some(From::Items(Box::new((first, pages))))),
                 Err(Other::Version) => Ok(None),
                 Err(Other::Refused(why)) => Err(NoList::Refused(why)),
             };
         }
-        let lists = Lists { store: &self.store, tracks, facts, grant };
         let mut list = List::new();
         match ask {
-            AskOwned::Project => lists.project(&mut list),
+            AskOwned::Project => lists.project(&mut list)?,
             AskOwned::Clocks(ask) => lists.clocks(ask, &mut list)?,
             AskOwned::Tracks(ask) => lists.tracks(ask, &mut list)?,
             AskOwned::Runs(ask) => lists.runs(ask, &mut list)?,
             AskOwned::User(ask) => lists.user(ask, &mut list)?,
-            AskOwned::Types(ask) => lists.types(ask, &mut list),
+            AskOwned::Types(ask) => lists.types(ask, &mut list)?,
             AskOwned::Items(_) | AskOwned::Unknown(_) => return Err(NoList::Refused(Refusal::NotKnown)),
         }
         let stands = self.at() == at;
         Ok(stands.then(|| From::Made(list.pages((id, ask), at, held.first().copied().flatten()))))
     }
 
-    /// The tracks and the state of one version; None when it moved meanwhile.
-    fn as_of_now(&self, apart: &[eventfull_core::ProjectId]) -> Result<Option<AsOf>, NoList> {
+    /// The version now and the tracks, which have all that it has.
+    fn as_of_now(&self, apart: &[eventfull_core::ProjectId]) -> Result<(u64, Arc<Tracks>), NoList> {
         let mut known = self.known();
         let version = self.store.project().version();
-        // has all that the version has
         known.catch_up(&self.store);
-        let tracks = known.tracks(&self.store, apart)?;
-        let facts = known.facts(&self.store)?.filter(|f| f.version == version);
-        Ok(facts.map(|facts| (tracks, facts)))
+        Ok((version, known.tracks(&self.store, apart)?))
     }
 
     /// The next page of `giving`, all of the version of the first; None after the last.
@@ -200,7 +204,7 @@ impl Answerer {
             From::Made(pages) => pages.pop_front(),
             From::Items(items) => {
                 let (first, pages) = &mut **items;
-                first.take().or_else(|| match pages.next(&self.items, now) {
+                first.take().or_else(|| match pages.next((&self.store, &self.items), now) {
                     Ok(page) => page,
                     Err(Other::Version) => Some(pages.end(self.at(), Refusal::VersionGone)),
                     Err(Other::Refused(why)) => Some(pages.end(self.at(), why)),

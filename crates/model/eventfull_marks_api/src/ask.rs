@@ -25,7 +25,7 @@ impl From<TrackId> for LaneKey {
 }
 
 /// Which lanes an ask is about.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = unib32)]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum Lanes<'i> {
     /// Every lane that the asker may see.
     All,
@@ -34,7 +34,7 @@ pub enum Lanes<'i> {
 }
 
 /// Stretches of time on one clock.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
 pub struct ClockRanges<'i> {
     /// The clock.
     pub clock: ClockKey,
@@ -43,7 +43,7 @@ pub struct ClockRanges<'i> {
 }
 
 /// Which stretches of time an ask is about.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = unib32)]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum Ranges<'i> {
     /// All of time.
     All,
@@ -56,7 +56,7 @@ pub enum Ranges<'i> {
 }
 
 /// One ask. Each is answered by pages of its own.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = unib32)]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum Ask<'i> {
     /// The project itself.
     Project,
@@ -75,7 +75,7 @@ pub enum Ask<'i> {
 }
 
 /// See [Ask::Clocks].
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
 pub struct ClocksAsk<'i> {
     /// Which clocks.
     pub clocks: ClocksOf<'i>,
@@ -84,7 +84,7 @@ pub struct ClocksAsk<'i> {
 }
 
 /// Which clocks an ask is about.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = unib32)]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum ClocksOf<'i> {
     /// Every clock and every current map.
     All,
@@ -93,7 +93,7 @@ pub enum ClocksOf<'i> {
 }
 
 /// See [Ask::Tracks]. Rows ascend by [LaneKey].
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
 pub struct TracksAsk<'i> {
     /// Which lanes.
     pub lanes: Lanes<'i>,
@@ -106,7 +106,7 @@ pub struct TracksAsk<'i> {
 }
 
 /// Which runs an ask is about.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq), ww_repr = unib32)]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash), ww_repr = unib32)]
 pub enum RunsOf<'i> {
     /// Every run that shows in a lane of the ask.
     Shown,
@@ -117,7 +117,7 @@ pub enum RunsOf<'i> {
 }
 
 /// See [Ask::Runs]. Rows are in order of their begin, the newest first.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
 pub struct RunsAsk<'i> {
     /// Which runs.
     pub runs: RunsOf<'i>,
@@ -136,7 +136,7 @@ pub struct RunsAsk<'i> {
 }
 
 /// See [Ask::User]. Rows ascend by the id of their item.
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
 pub struct UserAsk<'i> {
     /// Items on the tracks of these lanes, and what answers such an item.
     pub lanes: Lanes<'i>,
@@ -151,7 +151,7 @@ pub struct UserAsk<'i> {
 }
 
 /// See [Ask::Items].
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
 pub struct ItemsAsk<'i> {
     /// The lanes, each once.
     pub lanes: RefVec<'i, LaneKey>,
@@ -166,7 +166,7 @@ pub struct ItemsAsk<'i> {
 }
 
 /// See [Ask::Types].
-#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq, Hash))]
 pub struct TypesAsk<'i> {
     /// The definitions, each once.
     pub bundles: RefVec<'i, BundleName<'i>>,

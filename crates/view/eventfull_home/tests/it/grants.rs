@@ -121,6 +121,31 @@ fn nothing_granted_is_nothing_told() {
     assert_eq!(joined.went().down, pages, "not even that something moved");
 }
 
+/// Checks the `answer` to `ask` of a window that has lane 1 alone, which shows run `seen`.
+fn is_of_lane_one(ask: &AskOwned, answer: &Answer, seen: RunId) {
+    match (ask, &answer.held) {
+        (AskOwned::Project, Held::Project(facts)) => {
+            let counts = (facts.lanes.get(), facts.runs.map(|n| n.get()), facts.user_items.map(|n| n.get()));
+            assert_eq!(counts, (1, Some(1), Some(2)), "counts are of what it sees");
+        }
+        (AskOwned::Tracks(_), Held::Tracks(rows)) => {
+            assert_eq!(rows.iter().map(|r| r.lane).collect::<Vec<_>>(), [lane(1)]);
+        }
+        (AskOwned::Runs(ask), Held::Runs(rows)) => {
+            let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
+            let expected = if matches!(ask.runs, RunsOfOwned::Of(_)) {
+                vec![]
+            } else {
+                vec![seen]
+            };
+            assert_eq!(ids, expected);
+        }
+        (AskOwned::User(_), _) => assert_eq!(user_rows(answer).len(), 2, "one on two lanes needs both"),
+        (AskOwned::Clocks(_), Held::Clocks(part)) => assert_eq!((part.clocks.len(), part.maps.len()), (1, 0)),
+        _ => {}
+    }
+}
+
 #[test]
 fn a_window_of_one_lane_is_told_of_no_other() {
     let (world, secrets, seen) = planted();
@@ -131,28 +156,7 @@ fn a_window_of_one_lane_is_told_of_no_other() {
     window.want(ViewId(1), &asks);
     joined.settle();
     for ask in &asks {
-        let answer = got(&window, ask);
-        match (&**ask, &answer.held) {
-            (AskOwned::Project, Held::Project(facts)) => {
-                let counts = (facts.lanes.get(), facts.runs.map(|n| n.get()), facts.user_items.map(|n| n.get()));
-                assert_eq!(counts, (1, Some(1), Some(2)), "counts are of what it sees");
-            }
-            (AskOwned::Tracks(_), Held::Tracks(rows)) => {
-                assert_eq!(rows.iter().map(|r| r.lane).collect::<Vec<_>>(), [lane(1)]);
-            }
-            (AskOwned::Runs(ask), Held::Runs(rows)) => {
-                let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
-                let expected = if matches!(ask.runs, RunsOfOwned::Of(_)) {
-                    vec![]
-                } else {
-                    vec![seen]
-                };
-                assert_eq!(ids, expected);
-            }
-            (AskOwned::User(_), _) => assert_eq!(user_rows(&answer).len(), 2, "one on two lanes needs both"),
-            (AskOwned::Clocks(_), Held::Clocks(part)) => assert_eq!((part.clocks.len(), part.maps.len()), (1, 0)),
-            _ => {}
-        }
+        is_of_lane_one(ask, &got(&window, ask), seen);
     }
     // it is not told that what it can't see moves
     let went = joined.went();
@@ -174,11 +178,15 @@ fn a_window_of_one_lane_is_told_of_no_other() {
     assert!(!has(&told, &DEVICE.0.to_le_bytes()), "a clock of a hidden lane");
     assert!(has(&told, &seen.record), "the search finds what is there");
     assert_eq!(after.down, went.down, "news of hidden things");
+}
 
-    // the same search finds all of it in what a window with every right is told
+/// The search of these tests finds what it looks for.
+#[test]
+fn a_window_with_every_right_is_told_of_all() {
+    let (world, secrets, _) = planted();
     let joined = Joined::new(&world.store, HomeLimits::default());
     let window = joined.window(PEER, Grant::everything(), CALM);
-    window.want(ViewId(1), &asks);
+    window.want(ViewId(1), &asks(&secrets));
     joined.settle();
     let told = joined.take_kept().concat();
     for (name, bytes) in secrets.all() {
@@ -227,7 +235,7 @@ fn a_narrower_grant_holds_from_the_next_answer_on() {
         panic!("no items")
     };
     assert_eq!(lanes[0].items.len(), 0, "what came before is not kept either");
-    assert!(user_rows(&got(&window, &list)).is_empty());
+    assert_eq!(user_rows(&got(&window, &list)).len(), 0);
     assert!(!window.may().question);
 
     // and a wider one

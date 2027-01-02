@@ -8,13 +8,13 @@ use eventfull_marks_api::SessionId;
 use eventfull_source::FarSource;
 use eventfull_source_testkit::{LinkWays, MadeLink};
 use eventfull_store::Store;
-use exact_units::Nanos;
+use exact_units::{Count, Nanos};
 
 /// A tick of the links, on the clock of the home.
 const TICK: u64 = 5_000_000;
 
-pub const CALM: LinkWays = LinkWays { delay_max: 1, twice_permille: 0 };
-pub const WILD: LinkWays = LinkWays { delay_max: 12, twice_permille: 300 };
+pub const CALM: LinkWays = LinkWays { delay_max: Count::new(1), twice_permille: 0 };
+pub const WILD: LinkWays = LinkWays { delay_max: Count::new(12), twice_permille: 300 };
 
 struct Window {
     source: Arc<FarSource>,

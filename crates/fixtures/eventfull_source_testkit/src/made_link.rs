@@ -2,11 +2,18 @@
 
 use std::collections::BTreeMap;
 
+use exact_units::Count;
+
+exact_units::unit! {
+    /// One turn of a [MadeLink], the only time it knows.
+    pub struct Turn = "turn", base;
+}
+
 /// How a [MadeLink] behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkWays {
-    /// The ticks that a message takes, at most. One sent later may come earlier.
-    pub delay_max: u64,
+    /// The turns that a message takes, at most. One sent later may come earlier.
+    pub delay_max: Count<Turn, u64>,
     /// Of 1000 messages, how many come twice.
     pub twice_permille: u64,
 }
@@ -46,7 +53,7 @@ impl MadeLink {
     pub fn send(&mut self, bytes: &[u8]) {
         let twice = self.random(1000) < self.ways.twice_permille;
         for _ in 0..=u32::from(twice) {
-            let at = self.now + 1 + self.random(self.ways.delay_max);
+            let at = self.now + 1 + self.random(self.ways.delay_max.get());
             self.sent += 1;
             self.on_the_way.insert((at, self.sent), bytes.to_vec());
         }
@@ -58,7 +65,7 @@ impl MadeLink {
         Some(first.remove())
     }
 
-    /// A tick passes.
+    /// A turn passes.
     pub fn tick(&mut self) {
         self.now += 1;
     }

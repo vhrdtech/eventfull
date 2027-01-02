@@ -291,6 +291,12 @@ fn a_close_on_a_full_disk_says_what_did_not_fit() {
         read.spans().iter().map(|s| s.count).sum()
     };
     assert_eq!(counted(&store), lost.len() as u64, "what did not fit leaves its overview");
+    let has = |first, end| store.has_overview((run, rx_id()), (first, end));
+    assert!(
+        has(8999, 9000) && has(0, 9000) && !has(0, 1) && !has(9000, 9001),
+        "of what went, and of nothing else"
+    );
+    assert!(!store.has_overview((run, TrackId(1)), (0, 9000)), "nor of another track");
     assert_eq!(now(&store, run).in_memory, Bytes::new(0));
     drop(store);
     drop(log);

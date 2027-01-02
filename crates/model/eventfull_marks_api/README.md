@@ -11,7 +11,8 @@ The contract between a window and whoever answers it about a project, in one pro
 
 A lane that may not be seen and one that does not exist are answered alike.
 
-The wire line grows by appending. A side sends nothing newer than the revision that both said in their `Hello`.
+The wire line is `w0.0`: the design is still open. Two programs talk when the hash of the contract in their `Hello` is the
+same.
 
 The crate does no I/O, is `no_std` and builds for `wasm32-unknown-unknown`. Feature `std` adds the owned types and the
 checks.

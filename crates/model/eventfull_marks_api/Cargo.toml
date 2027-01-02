@@ -10,9 +10,9 @@ license.workspace = true
 include.workspace = true
 publish = false
 
-# Wire version of the types: two programs of different releases talk by them
+# Wire version of the types: line 0, a design still open. Both sides compare the hash of the contract (SRC-2)
 [package.metadata.wire_weaver]
-wire = "w1.0"
+wire = "w0.0"
 
 [features]
 # The owned types and the checks of what a peer sent
@@ -31,8 +31,6 @@ ww_version = { workspace = true }
 
 [dev-dependencies]
 eventfull_marks_api = { workspace = true, features = ["std"] }
-wire_weaver_core = { workspace = true }
-ww_self = { workspace = true }
 
 [lints]
 workspace = true

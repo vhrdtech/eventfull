@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use eventfull_core::{ActorDefOwned, EntryRef, Layer, ProjectId, ProjectState, RunId, TouchedTracks, TrackId, UserItemOwned};
+use eventfull_core::{ActorDefOwned, ActorId, EntryRef, Layer, ProjectId, RunId, RunState, TouchedTracks, TrackId, UserItemOwned};
 use eventfull_marks_api::limits::MOVED_MAX;
-use eventfull_marks_api::{At, MovedOwned, NewsOwned, RunMovedOwned, SessionId};
+use eventfull_marks_api::{At, MovedOwned, NewsOwned, RunMovedOwned, RunStage, SessionId};
 use eventfull_store::{Apart, Catalogue, Change, Store, StoreError, Subscription, Tracks};
 
 use crate::grant::{Grant, LanesGranted, RunsGranted, UserGranted};
@@ -124,37 +125,93 @@ impl Moves {
     }
 }
 
-/// The state of a project at one version, taken once for all asks of it.
-#[derive(Debug)]
-pub(crate) struct Facts {
-    pub version: u64,
-    pub state: ProjectState,
-    /// The layers of each track, the oldest first
-    pub layers: BTreeMap<TrackId, Vec<Layer>>,
-    /// Every user item with the entry that last changed it, by id, its clocks as views name them
-    pub items: BTreeMap<EntryRef, (UserItemOwned, EntryRef)>,
+/// What a list says of a run, of all that the project knows of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunFacts {
+    pub began: u64,
+    /// How it stands unless it is written now
+    pub stage: RunStage,
+    pub hidden: bool,
+    pub removed: bool,
 }
 
-impl Facts {
-    pub fn actor(&self, id: eventfull_core::ActorId) -> Option<&ActorDefOwned> {
-        self.state.actors.get(&id)
+impl RunFacts {
+    fn of(run: &RunState) -> Self {
+        let stage = match run {
+            r if r.recovered => RunStage::Recovered,
+            r if r.aborted => RunStage::Aborted,
+            r if r.is_closed() => RunStage::Closed,
+            _ => RunStage::Left,
+        };
+        Self {
+            began: run.began,
+            stage,
+            hidden: run.hidden,
+            removed: run.removed,
+        }
+    }
+}
+
+pub(crate) type UserItems = BTreeMap<EntryRef, (UserItemOwned, EntryRef)>;
+
+/// The user items of a project.
+#[derive(Debug)]
+pub(crate) struct UserFacts {
+    /// Each with the entry that last changed it, by id, its clocks as views name them
+    pub items: UserItems,
+    pub actors: BTreeMap<ActorId, ActorDefOwned>,
+}
+
+pub(crate) type Runs = BTreeMap<RunId, RunFacts>;
+/// The layers of each track, the oldest first.
+pub(crate) type Layers = BTreeMap<TrackId, Vec<Layer>>;
+
+/// What was taken of a project at one version, for all asks of it that need it.
+#[derive(Debug)]
+struct Taken<T>(Option<(u64, Arc<T>)>);
+
+impl<T> Taken<T> {
+    /// It at `version`, taken now unless it was before; None when the project moved meanwhile.
+    fn at<E>(&mut self, store: &Store, version: u64, take: impl FnOnce() -> Result<T, E>) -> Result<Option<Arc<T>>, E> {
+        if let Some((_, taken)) = self.0.as_ref().filter(|(at, _)| *at == version) {
+            return Ok(Some(Arc::clone(taken)));
+        }
+        let taken = Arc::new(take()?);
+        if store.project().version() != version {
+            return Ok(None);
+        }
+        self.0 = Some((version, Arc::clone(&taken)));
+        Ok(Some(taken))
     }
 }
 
 pub(crate) struct Known {
     changes: Subscription,
+    /// Set by the store at a change after a look: a look compares every run, so none is made without need
+    is_moved: Arc<AtomicBool>,
+    /// The version at the last look
+    looked_at: Option<u64>,
     /// The one used last is the last
     catalogues: Vec<Catalogue>,
-    facts: Option<Arc<Facts>>,
+    runs: Taken<Runs>,
+    user: Taken<UserFacts>,
+    layers: Taken<Layers>,
     moves: Moves,
 }
 
 impl Known {
     pub fn of(store: &Store) -> Self {
+        let (changes, is_moved) = (store.subscribe(), Arc::new(AtomicBool::new(true)));
+        let moved = Arc::clone(&is_moved);
+        changes.on_change(move || moved.store(true, Ordering::Release));
         Self {
-            changes: store.subscribe(),
+            changes,
+            is_moved,
+            looked_at: None,
             catalogues: Vec::new(),
-            facts: None,
+            runs: Taken(None),
+            user: Taken(None),
+            layers: Taken(None),
             moves: Moves::default(),
         }
     }
@@ -165,6 +222,12 @@ impl Known {
 
     /// Takes in what changed in `store`.
     pub fn catch_up(&mut self, store: &Store) {
+        // an entry counts before the store tells of it
+        let version = store.project().version();
+        if !self.is_moved.swap(false, Ordering::AcqRel) && self.looked_at == Some(version) {
+            return;
+        }
+        self.looked_at = Some(version);
         let changes = self.changes.take();
         if changes.is_empty() {
             return;
@@ -197,23 +260,28 @@ impl Known {
         Ok(tracks)
     }
 
-    /// The state at the version now. None when it moved meanwhile.
-    pub fn facts(&mut self, store: &Store) -> Result<Option<Arc<Facts>>, StoreError> {
-        let project = store.project();
-        let version = project.version();
-        if let Some(facts) = self.facts.as_ref().filter(|f| f.version == version) {
-            return Ok(Some(Arc::clone(facts)));
-        }
+    /// The runs at `version`; None when the project is at another one.
+    pub fn runs(&mut self, store: &Store, version: u64) -> Result<Option<Arc<Runs>>, StoreError> {
+        let of = || store.project().with_state(|s| s.runs.iter().map(|(id, run)| (*id, RunFacts::of(run))).collect());
+        self.runs.at(store, version, || Ok(of()))
+    }
+
+    /// The user items at `version`; None when the project is at another one.
+    pub fn user(&mut self, store: &Store, version: u64) -> Result<Option<Arc<UserFacts>>, StoreError> {
         let tracks = self.tracks(store, &[])?;
-        let names = tracks.clock_graph().names();
-        let items = project.user_items().into_iter().map(|(item, changed)| (item.id, (names.shown_item(item), changed)));
-        let layers = store.all_layers();
-        let facts = Arc::new(Facts { version, items: items.collect(), state: project.state(), layers });
-        if project.version() != version {
-            return Ok(None);
-        }
-        self.facts = Some(Arc::clone(&facts));
-        Ok(Some(facts))
+        self.user.at(store, version, || {
+            let names = tracks.clock_graph().names();
+            let items = store.project().user_items().into_iter();
+            Ok(UserFacts {
+                items: items.map(|(item, changed)| (item.id, (names.shown_item(item), changed))).collect(),
+                actors: store.project().with_state(|s| s.actors.clone()),
+            })
+        })
+    }
+
+    /// The layers at `version`; None when the project is at another one.
+    pub fn layers(&mut self, store: &Store, version: u64) -> Result<Option<Arc<Layers>>, StoreError> {
+        self.layers.at(store, version, || Ok(store.all_layers()))
     }
 }
 

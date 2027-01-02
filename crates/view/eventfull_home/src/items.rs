@@ -5,19 +5,19 @@ use std::collections::BTreeMap;
 use eventfull_core::RunId;
 use eventfull_marks_api::limits::{ANSWER_MAX, MESSAGE_MAX, PAGE_ROWS_MAX, ROW_BYTES_MAX};
 use eventfull_marks_api::{
-    AskId, At, DropKind, Dropped, HoleKind, HoleRow, ItemRowOwned, ItemsAskOwned, LaneEnd, LaneKey, LanePartOwned, Missing, PageEnd,
-    PageOwned, PartOwned, RangesOwned, Refusal, SessionId, Stamp,
+    AskId, At, DropKind, Dropped, HoleKind, HoleRow, ItemRowOwned, ItemsAskOwned, LaneEnd, LanePartOwned, Missing, PageEnd, PageOwned,
+    PartOwned, RangesOwned, Refusal, SessionId, Stamp,
 };
 use eventfull_store::{
     ClockRanges, Hole, HoleWhy, ItemName, ItemsAsk, ItemsPage, ItemsRefused, KeepHoleWhy, LaneAsk, LaneItems, LaneItemsLimits, LaneRanges,
-    LaneStamp, PageToken, TimelineItem,
+    LaneStamp, PageToken, Store, TimelineItem,
 };
 use eventfull_time::Tick;
 use exact_units::{Bytes, Count, Nanos};
 use shrink_wrap::prelude::UNib32;
 
 use crate::pages::refused;
-use crate::rows::lane_of;
+use crate::rows::{Lists, lane_of};
 
 /// The bytes of items that a page of the store has. Half a message, as each item has more around it than its bytes.
 const READ_BYTES: u64 = MESSAGE_MAX.get() as u64 / 2;
@@ -63,14 +63,8 @@ enum Next {
 impl ItemPages {
     /// For `ask` of the tracks as of `version`, asked with a stamp for each lane or none.
     ///
-    /// The window has the lanes that `has` says; one that is `narrow` is not told of what lies beside them.
-    pub fn new(
-        id: AskId,
-        session: SessionId,
-        (asked, held): (&ItemsAskOwned, &[Option<Stamp>]),
-        version: u64,
-        (has, narrow): (&dyn Fn(LaneKey) -> bool, bool),
-    ) -> Self {
+    /// A window that sees some lanes is not told of what lies beside those of `lists`.
+    pub fn new(id: AskId, session: SessionId, (asked, held): (&ItemsAskOwned, &[Option<Stamp>]), version: u64, lists: &Lists<'_>) -> Self {
         let ranges = match &asked.ranges {
             RangesOwned::All | RangesOwned::Unknown(_) => LaneRanges::All,
             RangesOwned::Of(clocks) => {
@@ -79,7 +73,7 @@ impl ItemPages {
         };
         let (mut lanes, mut places, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
         for (n, key) in (0..).zip(&asked.lanes) {
-            if has(*key) {
+            if lists.has_lane(*key) {
                 let stamp = usize::try_from(n).ok().and_then(|n| held.get(n).copied().flatten());
                 lanes.push(LaneAsk { lane: lane_of(*key), stamp: stamp.map(|s| LaneStamp(s.0)) });
                 places.push(n);
@@ -97,13 +91,13 @@ impl ItemPages {
             left: asked.items.get(),
             bytes: 0,
             next: Next::First(version),
-            narrow,
+            narrow: lists.grant.is_narrow(),
         }
     }
 
     /// The next page; None after the last. An error when the version is another one than that of the tracks: nothing was
     /// given yet, and the ask is to be made anew.
-    pub fn next(&mut self, items: &LaneItems, now: Nanos<u64>) -> Result<Option<PageOwned>, Other> {
+    pub fn next(&mut self, (store, items): (&Store, &LaneItems), now: Nanos<u64>) -> Result<Option<PageOwned>, Other> {
         let (read, version) = match std::mem::replace(&mut self.next, Next::Nothing) {
             Next::Nothing => return Ok(None),
             Next::First(version) => (items.ask(&self.ask, now), Some(version)),
@@ -114,10 +108,10 @@ impl ItemPages {
             Ok(page) => page,
             Err(why) => return Err(Other::Refused(refusal(&why))),
         };
-        Ok(Some(self.page(page)))
+        Ok(Some(self.page(store, page)))
     }
 
-    fn page(&mut self, page: ItemsPage) -> PageOwned {
+    fn page(&mut self, store: &Store, page: ItemsPage) -> PageOwned {
         let none = |lane, end| LanePartOwned {
             lane,
             clock: None,
@@ -139,6 +133,7 @@ impl ItemPages {
                 Some(eventfull_store::LaneEnd::OtherClock { clock }) => LaneEnd::OtherClock(clock),
                 Some(eventfull_store::LaneEnd::Failed { .. }) => LaneEnd::Failed,
             };
+            let track = self.ask.lanes.get(part.lane as usize).map(|l| l.lane.track);
             let mut out = Rows::default();
             let mut until = Tick(i64::MAX);
             for item in part.items {
@@ -151,7 +146,10 @@ impl ItemPages {
                 self.bytes += len;
                 out.item(item, self.head);
             }
-            part.holes.iter().filter(|h| h.span.start() < until).for_each(|h| out.hole(h, self.narrow));
+            part.holes.iter().filter(|h| h.span.start() < until).for_each(|h| {
+                let has_overview = |items| track.is_some_and(|track| store.has_overview((h.run, track), items));
+                out.hole(h, has_overview, self.narrow);
+            });
             self.bytes += AROUND_LANE + out.holes.len() * AROUND_ITEM;
             let end = if is_cut { LaneEnd::Cut } else { end };
             last = Some(part.lane);
@@ -258,7 +256,7 @@ impl Rows {
         self.items.push(row);
     }
 
-    fn hole(&mut self, hole: &Hole, narrow: bool) {
+    fn hole(&mut self, hole: &Hole, has_overview: impl Fn((u64, u64)) -> bool, narrow: bool) {
         let (layer, run) = (self.run(hole.layer), self.run(hole.run));
         let why = match hole.why {
             HoleWhy::Missing(m) => HoleKind::Missing(missing(m, narrow)),
@@ -267,24 +265,28 @@ impl Rows {
             HoleWhy::Pruned => HoleKind::Pruned,
             HoleWhy::Gap => HoleKind::Gap,
             HoleWhy::Evicted(e) => HoleKind::Evicted(e),
-            HoleWhy::Dropped(k) => {
-                let why = match k.why {
-                    KeepHoleWhy::PastWindow(w) => DropKind::PastWindow(w),
-                    KeepHoleWhy::Unjudged(b) => DropKind::Unjudged(b),
-                    KeepHoleWhy::KeptFull(b) => DropKind::KeptFull(b),
-                    KeepHoleWhy::LetGo(b) => DropKind::LetGo(b),
-                    _ => DropKind::Unknown(0),
-                };
-                HoleKind::Dropped(Dropped {
-                    first: k.items.0,
-                    end: k.items.1,
-                    bytes: k.bytes,
-                    rule: (!narrow).then_some(k.rule),
-                    why,
-                })
-            }
+            HoleWhy::Dropped(k) => HoleKind::Dropped(Dropped {
+                first: k.items.0,
+                end: k.items.1,
+                bytes: k.bytes,
+                rule: (!narrow).then_some(k.rule),
+                why: dropped(k.why),
+                has_overview: has_overview(k.items),
+            }),
         };
         self.holes.push(HoleRow { layer, run, span: hole.span, why });
+    }
+}
+
+fn dropped(why: KeepHoleWhy) -> DropKind {
+    match why {
+        KeepHoleWhy::PastWindow(w) => DropKind::PastWindow(w),
+        KeepHoleWhy::Unjudged(b) => DropKind::Unjudged(b),
+        KeepHoleWhy::KeptFull(b) => DropKind::KeptFull(b),
+        KeepHoleWhy::LetGo(b) => DropKind::LetGo(b),
+        KeepHoleWhy::NotOnDisk(why) => DropKind::NotOnDisk(why),
+        // one of a newer build, as the store names it too
+        _ => DropKind::Unknown(0),
     }
 }
 
@@ -299,5 +301,29 @@ fn missing(why: eventfull_store::Missing, narrow: bool) -> Missing {
         Of::OtherShape => Missing::OtherShape,
         Of::Pruned => Missing::Pruned,
         Of::Away(_) => Missing::Away,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::{KeepWindow, NotOnDisk};
+
+    use super::*;
+
+    #[test]
+    fn each_reason_of_a_rule_is_told_as_itself() {
+        let (window, bytes) = (KeepWindow { age: None, bytes: Some(Bytes::new(5)) }, Bytes::new(6));
+        let whys = [
+            (KeepHoleWhy::PastWindow(window), DropKind::PastWindow(window)),
+            (KeepHoleWhy::Unjudged(bytes), DropKind::Unjudged(bytes)),
+            (KeepHoleWhy::KeptFull(bytes), DropKind::KeptFull(bytes)),
+            (KeepHoleWhy::LetGo(bytes), DropKind::LetGo(bytes)),
+            (KeepHoleWhy::NotOnDisk(NotOnDisk::WriterStopped), DropKind::NotOnDisk(NotOnDisk::WriterStopped)),
+            (KeepHoleWhy::NotOnDisk(NotOnDisk::DiskRefused), DropKind::NotOnDisk(NotOnDisk::DiskRefused)),
+            (KeepHoleWhy::Newer, DropKind::Unknown(0)),
+        ];
+        for (why, told) in whys {
+            assert_eq!(dropped(why), told);
+        }
     }
 }

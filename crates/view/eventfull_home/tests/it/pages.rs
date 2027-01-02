@@ -1,12 +1,19 @@
 //! The pages of [Answerer]: one version, within a message, nothing read again for a stamp that stands.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use eventfull_core::{KeepRule, KeepWindow};
 use eventfull_home::{Answerer, Giving, Grant};
-use eventfull_marks_api::limits::{MESSAGE_MAX, PAGE_ROWS_MAX};
-use eventfull_marks_api::{AskId, AskOwned, LaneEnd, PageEnd, PageOwned, PartOwned, Refusal, SessionId, Stamp};
-use eventfull_source_testkit::{World, all_lists, items, lane, marker};
-use exact_units::Nanos;
+use eventfull_marks_api::limits::{ANSWER_MAX, MESSAGE_MAX, PAGE_ROWS_MAX, SHOWS_MAX};
+use eventfull_marks_api::{
+    AskId, AskOwned, DropKind, Dropped, HoleKind, ItemsAskOwned, LaneEnd, MovedOwned, PageEnd, PageOwned, PartOwned, RecordHeldOwned,
+    Refusal, RunRowOwned, SessionId, Stamp,
+};
+use eventfull_samples::keep::KeepSample;
+use eventfull_source_testkit::{World, all_lists, items, lane, marker, runs};
+use eventfull_time::{Tick, TickSpan};
+use exact_units::{Bytes, Nanos};
 use shrink_wrap::SerializeShrinkWrapOwned;
 
 const NOW: Nanos<u64> = Nanos::new(0);
@@ -131,4 +138,108 @@ fn an_answer_that_stands_is_not_given_again() {
         panic!("{first:?}")
     };
     assert_eq!(ends(&pages(&answerer, &ask, &[Some(one), None])), [LaneEnd::Same(one), LaneEnd::Whole(two)]);
+}
+
+/// The bytes of `pages` as messages have them, and how the last ends.
+fn whole(pages: &[PageOwned]) -> (usize, PageEnd) {
+    let bytes = pages.iter().map(|p| p.to_ww_bytes_owned().expect("encodes").len()).sum();
+    (bytes, pages.last().expect("one at least").end)
+}
+
+#[test]
+fn an_answer_ends_at_its_bytes_and_says_so() {
+    let world = World::new();
+    let mut run = world.begin(1, 2, 0);
+    run.push(1, 0..400, &vec![7; 50_000]);
+    run.push(2, 0..3, b"after it");
+    world.show(run.close());
+    for seed in 10..110 {
+        world.begin(seed, 0, 200_000).close();
+    }
+    let answerer = over(&world);
+    let of_items = AskOwned::Items(ItemsAskOwned { head: None, ..items(&[lane(1), lane(2)]) });
+    let given = pages(&answerer, &of_items, &[]);
+    let (bytes, end) = whole(&given);
+    assert!(bytes <= ANSWER_MAX && bytes > ANSWER_MAX / 2, "{bytes}");
+    assert_eq!(end, PageEnd::Cut);
+    let count = starts(&given).len();
+    assert!(count > 100 && count < 400, "{count}");
+    let PartOwned::Items(parts) = &given.last().expect("one").part else {
+        panic!("no items")
+    };
+    assert_eq!(parts.iter().map(|p| p.end).collect::<Vec<_>>(), [LaneEnd::Cut; 2], "the lane after it too");
+
+    let given = pages(&answerer, &AskOwned::Runs(runs()), &[]);
+    let (bytes, end) = whole(&given);
+    assert!(bytes <= ANSWER_MAX && bytes > ANSWER_MAX / 2, "{bytes}");
+    assert_eq!(end, PageEnd::Cut);
+}
+
+/// The only run of the list of all runs.
+fn only_run(answerer: &Answerer) -> RunRowOwned {
+    let pages = pages(answerer, &AskOwned::Runs(runs()), &[]);
+    match &pages[0].part {
+        PartOwned::Runs(rows) if rows.len() == 1 => rows[0].clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_record_too_large_for_a_row_is_told_by_its_size() {
+    let world = World::new();
+    world.begin(1, 1, 800_000).close();
+    let RecordHeldOwned::TooLarge(len) = only_run(&over(&world)).record else {
+        panic!("it is given")
+    };
+    assert!(len.get() > 800_000);
+}
+
+#[test]
+fn a_run_in_more_lanes_than_a_row_names_says_how_many() {
+    const MORE: usize = 6;
+    let world = World::new();
+    let tracks = u32::try_from(SHOWS_MAX + MORE).expect("fits");
+    let mut run = world.begin(1, tracks, 0);
+    let answerer = over(&world);
+    answerer.moves();
+    (1..=tracks).for_each(|n| run.push(n, 0..1, b"x"));
+    let (at, moves) = answerer.moves();
+    assert_eq!(moves.news(at).tracks, MovedOwned::Any, "nor does news name as many");
+    world.show(run.close());
+    let row = only_run(&answerer);
+    assert_eq!((row.shows.len(), row.more_shows.get() as usize), (SHOWS_MAX, MORE));
+}
+
+/// What went of a track under a rule that leaves an overview or none, and what the store has of it.
+fn dropped(with_overview: bool) -> (Vec<Dropped>, usize) {
+    let mut sample = KeepSample::new().expect("recorded");
+    let window = KeepWindow { age: None, bytes: Some(Bytes::new(1 << 20)) };
+    let rule = KeepRule {
+        overview: with_overview,
+        ..KeepRule::new(window, Bytes::new(1), Bytes::new(64 << 20))
+    };
+    let key = (sample.run(), sample.track);
+    sample.store.set_keep_rule(None, key, rule).expect("a rule");
+    sample.push(5_000).expect("pushed");
+    let answerer = Answerer::new(Arc::clone(&sample.store), SessionId([3; 16]), 2, HELD);
+    let pages = pages(&answerer, &AskOwned::Items(items(&[sample.track.into()])), &[]);
+    let parts = pages.iter().flat_map(|p| if let PartOwned::Items(parts) = &p.part { &parts[..] } else { &[] });
+    let holes = parts
+        .flat_map(|p| &p.holes)
+        .filter_map(|h| if let HoleKind::Dropped(d) = h.why { Some(d) } else { None });
+    let every = TickSpan::new(Tick(0), sample.edge()).expect("ordered");
+    (holes.collect(), sample.store.overview(key, every, NonZeroU32::MIN).spans().len())
+}
+
+#[test]
+fn what_a_rule_dropped_says_whether_an_overview_is_left() {
+    for with_overview in [true, false] {
+        let (holes, spans) = dropped(with_overview);
+        assert_ne!(holes.len(), 0);
+        assert_eq!(spans > 0, with_overview, "as the store has it");
+        for hole in holes {
+            assert!(matches!(hole.why, DropKind::PastWindow(_)) && hole.first < hole.end, "{hole:?}");
+            assert_eq!(hole.has_overview, with_overview, "{hole:?}");
+        }
+    }
 }

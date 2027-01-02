@@ -1,5 +1,6 @@
 //! What a window asks, whoever answers.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -109,13 +110,8 @@ impl<S: ViewSource + ?Sized> ViewSource for Arc<S> {
 
 /// The asks of a view that a source takes: each once, and no more than one view may have.
 pub fn asks_of(asks: &[Arc<AskOwned>]) -> Vec<Arc<AskOwned>> {
-    let mut out: Vec<Arc<AskOwned>> = Vec::new();
-    for ask in asks {
-        if out.len() < ASKS_MAX && !out.contains(ask) {
-            out.push(Arc::clone(ask));
-        }
-    }
-    out
+    let mut seen = HashSet::new();
+    asks.iter().filter(|ask| seen.insert(Arc::clone(ask))).take(ASKS_MAX).cloned().collect()
 }
 
 /// An answer, and how fresh it is.

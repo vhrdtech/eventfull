@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_home"
-description = "An open project answering a window: the marks' asks as pages of one version with stamps, the source of a window in the same program"
+description = "An open project answering windows, here and over links: asks to pages of one version with stamps, a grant for each window, every limit"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -26,7 +26,9 @@ shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+eventfull_samples = { workspace = true }
 eventfull_source_testkit = { workspace = true }
+eventfull_testalloc = { workspace = true }
 
 [lints]
 workspace = true

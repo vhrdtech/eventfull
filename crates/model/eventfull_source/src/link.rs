@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 use eventfull_marks_api::limits::{AHEAD_MAX, MESSAGE_MAX, ON_THE_WAY_MAX};
-use eventfull_marks_api::{ContractOwned, HelloOwned, May, NAME, SessionId, VERSION};
+use eventfull_marks_api::{API_HASH, ContractOwned, HelloOwned, May, NAME, SessionId, VERSION};
 
 /// The other side broke the contract of a link: nothing more of it can be trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +152,7 @@ impl Departures {
 
 /// How this side begins; a home says the `session` and what the window may do.
 pub fn hello(session: Option<SessionId>, may: May) -> HelloOwned {
-    let contract = ContractOwned { name: NAME.into(), wire: VERSION, hash: None };
+    let contract = ContractOwned { name: NAME.into(), wire: VERSION, hash: Some(API_HASH) };
     HelloOwned {
         contracts: vec![contract],
         message: MESSAGE_MAX,
@@ -164,7 +164,13 @@ pub fn hello(session: Option<SessionId>, may: May) -> HelloOwned {
 
 /// Whether the side that begins with `hello` speaks this line of the contract, and takes its messages.
 pub fn speaks(hello: &HelloOwned) -> bool {
-    hello.message >= MESSAGE_MAX && hello.contracts.iter().any(|c| c.name == NAME && c.wire.line == VERSION.line)
+    hello.message >= MESSAGE_MAX && hello.contracts.iter().any(|c| c.name == NAME && is_same_line(c))
+}
+
+/// Whether `contract` is this one on a wire line that this program speaks. Nothing holds line 0 still, so there it is the
+/// hash of the definition that tells.
+fn is_same_line(contract: &ContractOwned) -> bool {
+    contract.wire.line == VERSION.line && (VERSION.line.0 != 0 || contract.hash == Some(API_HASH))
 }
 
 #[cfg(test)]

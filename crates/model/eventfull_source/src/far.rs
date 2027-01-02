@@ -1,6 +1,6 @@
 //! A project on another PC, asked over a link that the application carries.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_marks_api::limits::{ANSWER_MAX, CALL_MAX, CALLS_MAX, MESSAGE_MAX, QUESTION_MAX, QUESTIONS_MAX, VIEWS_MAX};
@@ -40,7 +40,7 @@ struct State {
     was_connected: bool,
     session: Option<SessionId>,
     views: BTreeMap<ViewId, Vec<Arc<AskOwned>>>,
-    answers: Vec<Kept>,
+    answers: HashMap<Arc<AskOwned>, Kept>,
     log: NewsLog,
     /// The number of the last ask, question or call
     numbers: u64,
@@ -65,7 +65,6 @@ struct Link {
 
 /// The answer to an ask that a view wants.
 struct Kept {
-    ask: Arc<AskOwned>,
     /// The view that it is asked for
     by: ViewId,
     at: Option<At>,
@@ -158,7 +157,8 @@ impl State {
     /// The link is gone, and with it all that was on its way.
     fn lose(&mut self) {
         self.link = None;
-        for kept in &mut self.answers {
+        #[expect(clippy::iter_over_hash_type, reason = "each is changed by itself, in any order")]
+        for kept in self.answers.values_mut() {
             (kept.coming, kept.is_old) = (None, true);
         }
         for asked in self.questions.values_mut().filter(|a| matches!(a, Asked::Coming(_))) {
@@ -229,7 +229,7 @@ impl State {
 
     fn page(&mut self, page: PageOwned, bytes: usize) -> Option<()> {
         let of = |k: &&mut Kept| k.coming.as_ref().is_some_and(|c| c.id == page.ask);
-        let Some(kept) = self.answers.iter_mut().find(of) else {
+        let Some(kept) = self.answers.values_mut().find(of) else {
             // of an ask that was dropped meanwhile
             return (page.ask.0 <= self.numbers).then_some(());
         };
@@ -252,8 +252,9 @@ impl State {
 
     fn news(&mut self, news: &NewsOwned) {
         self.session = Some(news.at.session);
-        for kept in &mut self.answers {
-            if concerns(news, &kept.ask) {
+        #[expect(clippy::iter_over_hash_type, reason = "each is changed by itself, in any order")]
+        for (ask, kept) in &mut self.answers {
+            if concerns(news, ask) {
                 kept.is_old = true;
                 match &mut kept.coming {
                     Some(coming) => coming.is_old = true,
@@ -345,7 +346,7 @@ impl State {
         let mut want = WantOwned { view, keep: vec![], asks: vec![] };
         let mut bytes = 0;
         for ask in self.views.get(&view).into_iter().flatten() {
-            let Some(kept) = self.answers.iter_mut().find(|k| k.by == view && k.ask == *ask) else {
+            let Some(kept) = self.answers.get_mut(ask).filter(|k| k.by == view) else {
                 continue;
             };
             if let Some(coming) = &kept.coming {
@@ -397,15 +398,19 @@ impl ViewSource for FarSource {
             return;
         }
         let mut changed = BTreeSet::from([view]);
-        answers.retain_mut(|kept| {
-            let wants = |view: &ViewId| views.get(view).is_some_and(|v| v.contains(&kept.ask));
-            if wants(&kept.by) {
+        let mut wanted: HashMap<&AskOwned, Vec<ViewId>> = HashMap::new();
+        for (view, asks) in &*views {
+            for ask in asks {
+                wanted.entry(ask).or_default().push(*view);
+            }
+        }
+        answers.retain(|ask, kept| {
+            let Some(by) = wanted.get(&**ask) else { return false };
+            if by.contains(&kept.by) {
                 return true;
             }
             // the other side drops it with the view it was asked for
-            let Some(by) = views.keys().copied().find(|v| wants(v)) else {
-                return false;
-            };
+            let Some(by) = by.first().copied() else { return false };
             if kept.coming.take().is_some() {
                 kept.is_old = true;
                 changed.insert(by);
@@ -414,16 +419,9 @@ impl ViewSource for FarSource {
             true
         });
         for ask in views.get(&view).into_iter().flatten() {
-            if answers.iter().all(|k| k.ask != *ask) {
-                answers.push(Kept {
-                    ask: Arc::clone(ask),
-                    by: view,
-                    at: None,
-                    answer: None,
-                    is_old: true,
-                    coming: None,
-                });
-            }
+            answers
+                .entry(Arc::clone(ask))
+                .or_insert(Kept { by: view, at: None, answer: None, is_old: true, coming: None });
         }
         if let Some(link) = link {
             link.changed.extend(changed);
@@ -432,7 +430,7 @@ impl ViewSource for FarSource {
 
     fn get(&self, ask: &AskOwned) -> Got {
         let state = self.lock();
-        let Some(kept) = state.answers.iter().find(|k| *k.ask == *ask) else {
+        let Some(kept) = state.answers.get(ask) else {
             return Got { here: Here::NotWanted, at: None, answer: None };
         };
         let here = match (&kept.answer, kept.is_old) {

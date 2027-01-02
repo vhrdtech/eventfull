@@ -110,10 +110,10 @@ pub struct Hello<'i> {
 pub struct Contract<'i> {
     /// Its crate.
     pub name: &'i str,
-    /// Its wire version. Within a line the lower revision of both sides is spoken.
+    /// Its wire version. Within a stable line the lower revision of both sides is spoken.
     pub wire: WireVersion,
-    /// The hash of its definition, where the design is open and both sides need the same one.
-    pub hash: Option<[u8; 32]>,
+    /// The hash of its definition. On line 0, whose design is open, both sides need the same one.
+    pub hash: Option<[u8; 8]>,
 }
 
 /// What a window may do besides asking.

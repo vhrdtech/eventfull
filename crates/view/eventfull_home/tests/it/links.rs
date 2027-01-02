@@ -105,7 +105,7 @@ fn an_own_edit_shows_over_a_slow_answer_and_a_broken_link() {
     joined.settle();
     assert_eq!(texts(), ["mine"]);
     laid.refused(EditId(1));
-    assert!(texts().is_empty());
+    assert_eq!(texts().len(), 0);
 }
 
 #[test]
