@@ -487,16 +487,15 @@ impl FileTapes {
         // a file there already is refused by the create
         let is_new = !path.try_exists().unwrap_or(true);
         let staged = self.staging.as_ref().filter(|_| is_new).and_then(|s| s.create(key, path, whole));
-        let tape = match staged {
-            Some(tape) => tape,
-            None => {
-                noted_file(&self.files.path_of(key), Doing::Create)?;
-                FileTape::Own(if whole {
-                    self.files.create_whole(&key)?
-                } else {
-                    self.files.create(&key)?
-                })
-            }
+        let tape = if let Some(tape) = staged {
+            tape
+        } else {
+            noted_file(&self.files.path_of(key), Doing::Create)?;
+            FileTape::Own(if whole {
+                self.files.create_whole(&key)?
+            } else {
+                self.files.create(&key)?
+            })
         };
         Ok(RunSink::File(WriteFile::new(tape, self.marks)))
     }

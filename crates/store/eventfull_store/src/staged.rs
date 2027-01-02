@@ -120,15 +120,14 @@ impl Staged {
 
     /// Make the changes in the file at `path`. An append that fails is taken back where nothing was cut off.
     fn settle(&mut self, path: &Path) -> Result<(), FsError> {
-        let mut sink = match self.sink.take() {
-            Some(sink) => sink,
-            None => {
-                noted_file(path, Doing::Create)?;
-                if self.pieces {
-                    FileSink::create_whole(path)?
-                } else {
-                    FileSink::create(path)?
-                }
+        let mut sink = if let Some(sink) = self.sink.take() {
+            sink
+        } else {
+            noted_file(path, Doing::Create)?;
+            if self.pieces {
+                FileSink::create_whole(path)?
+            } else {
+                FileSink::create(path)?
             }
         };
         if self.is_cut {
