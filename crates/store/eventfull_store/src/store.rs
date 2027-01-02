@@ -2214,8 +2214,8 @@ impl Inner {
         }
     }
 
-    /// Keep run `id`'s record `record` and learn what it says of the run.
-    /// Keep `record`, run `id`'s, unless one is known: the one kept where both say the same.
+    /// Keep run `id`'s record `record`, unless one is known, and learn what it says of the run: the one kept where both say
+    /// the same.
     pub(crate) fn learn_record(&self, id: RunId, record: &RunRecordOwned) -> Arc<RunRecordOwned> {
         let known = Arc::clone(self.lock_records().entry(id).or_insert_with(|| Arc::new(record.clone())));
         self.lock_index().learn(id, record);
