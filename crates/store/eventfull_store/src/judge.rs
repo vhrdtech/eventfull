@@ -104,7 +104,8 @@ pub struct Undeleted {
     pub why: String,
 }
 
-/// Pieces that a kept stretch holds and that could not be written to the track's folder: they are in memory still.
+/// Pieces to be in the track's folder that are in memory still, as the disk refused them: those a kept stretch holds, and all that
+/// are left where a close waits ([Store::close_waits]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unwritten {
     /// Their numbers, oldest first: the first is the one whose write failed.

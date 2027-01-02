@@ -19,7 +19,7 @@ use ww_tape_fs::{FileSource, FsError};
 use crate::file_hold::Hold;
 use crate::files::FileSystem;
 use crate::marks::Marks;
-use crate::read::project_index::{self, ProjectIndex};
+use crate::read::project_index;
 use crate::read_times::ReadEnd;
 use crate::sources::{OPEN_FILES_MAX, OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::staged::{FileTape, StagedRead};
@@ -43,7 +43,7 @@ impl HeldFile {
         let id = files.pinned_id(false)?;
         let file = files.open(0).ok()?;
         let hold = file.hold();
-        let index = project_index::kept(&id, || ProjectIndex::read_file(&file)).ok()?;
+        let index = project_index::kept(&id, false, || Ok(Arc::clone(&file))).ok()?;
         // the blocks of the runs' own records were read for the index alone: their room is for those to come
         let mut blocks = index.shared_blocks();
         file.held_bytes().keep_only(&blocks);

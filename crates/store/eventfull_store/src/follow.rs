@@ -1382,7 +1382,7 @@ impl ProjectFollower {
             for (path, before) in files {
                 let files = PieceFiles::pinned(path, self.project.open_files())?;
                 let Some(id) = files.pinned_id(true) else { return Ok(false) };
-                let index = project_index::kept(&id, || ProjectIndex::read_file(&files.open(0)?))?;
+                let index = project_index::kept(&id, true, || files.open(0))?;
                 indexed.push((files, index, before));
             }
             if let Some(f) = self.runs.get_mut(&owner) {
@@ -1693,11 +1693,15 @@ fn seed_of(files: PieceFiles) -> Result<Option<(Seed, Option<FollowFrom>)>, Stor
     let file = files.open(0)?;
     let hold = file.hold();
     let mut start = WalkStart::default();
-    let index = project_index::kept(&id, || {
-        let (index, read) = ProjectIndex::read_to_follow(&files.open(0)?)?;
-        start = read;
-        Ok(index)
-    })?;
+    let index = project_index::kept_by(
+        &id,
+        || files.open(0),
+        |file| {
+            let (index, read) = ProjectIndex::read_to_follow(file)?;
+            start = read;
+            Ok(index)
+        },
+    )?;
     // an index the process held read no block now
     file.read_ahead(index.shared_blocks());
     let from = index.follow_from(&file, start)?;

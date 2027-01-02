@@ -71,9 +71,9 @@ fn is_unknown(e: &IndexEntry) -> bool {
 
 /// The definitions of a newest piece that holds those of all before it, and the tracks of theirs.
 struct AllHeld {
-    definitions: Arc<[Arc<[u8]>]>,
-    hashes: Arc<[ItemHash]>,
-    passed: Arc<[Option<Passed>]>,
+    definitions: Arc<Vec<Arc<[u8]>>>,
+    hashes: Arc<Vec<ItemHash>>,
+    passed: Arc<Vec<Option<Passed>>>,
     wires: crate::describe::Wires,
     bundles: Arc<super::Bundles>,
     /// Those defined in the newest piece alone, after the gather, are left out: no log of an older piece is theirs
@@ -139,7 +139,7 @@ fn older_piece(t: &TapeReader<&PieceFile>, piece: usize, by: chunk_list::Defined
         return Ok(None);
     }
     found.entries.retain(|e| !is_set_aside(e));
-    found.check = Arc::from([]);
+    found.check = Arc::default();
     Ok(Some(found))
 }
 
@@ -294,6 +294,7 @@ impl ProjectIndex {
             start: None,
             untold,
             whole: std::sync::OnceLock::new(),
+            going: None,
         }))
     }
 
@@ -343,7 +344,9 @@ impl ProjectIndex {
     /// not hold, then the newest's.
     pub(crate) fn held_definitions(&self) -> Vec<Arc<[u8]>> {
         let newest = self.pieces.last().and_then(Option::as_ref);
-        let newest = newest.into_iter().flat_map(|f| f.found.definitions.iter().cloned());
+        let newest = newest
+            .into_iter()
+            .flat_map(|f| f.by_slot().into_iter().filter_map(|n| f.found.definitions.get(n).cloned()));
         self.older_definitions().into_iter().chain(newest).collect()
     }
 

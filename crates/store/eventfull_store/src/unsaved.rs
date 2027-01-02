@@ -259,7 +259,7 @@ impl Inner {
 
     /// The layers of every track some put shows, oldest first, the unsaved runs' over the project's.
     pub(crate) fn layers(&self) -> BTreeMap<TrackId, Vec<Layer>> {
-        self.layers_apart(&crate::Apart::new()).iter().map(|(lane, l)| (lane.track, l.clone())).collect()
+        self.layers_apart(&crate::Apart::new()).iter().map(|(lane, l)| (lane.track, l.to_vec())).collect()
     }
 
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
@@ -279,23 +279,6 @@ impl Inner {
             names: self.names_of(),
             renewed: self.short.renewed(),
         }
-    }
-
-    /// [Self::layers_apart] taken anew.
-    pub(crate) fn make_layers_apart(&self, apart: &crate::Apart) -> crate::kept_timeline::LaneLayers {
-        let mut bands: BTreeMap<crate::LaneTrack, Vec<Vec<Layer>>> = BTreeMap::new();
-        for unsaved in self.unsaved_layers(apart) {
-            for (lane, l) in unsaved {
-                bands.entry(lane).or_default().push(l);
-            }
-        }
-        let mut layers = self.project.inner().layers_apart(apart);
-        for (lane, mut bands) in bands {
-            // stable: bands that start together keep the order their runs were begun
-            bands.sort_by_key(|band| band.first().map(|l| l.range.map(|r| r.span.start())));
-            layers.entry(lane).or_default().extend(bands.into_iter().flatten());
-        }
-        layers
     }
 
     /// Begin run `run`, of ids `claims`, as an unsaved run bounded by `bytes_max`: in a memory project of its own.
@@ -346,11 +329,9 @@ impl Inner {
         self.unsaved.of(id).map(|u| Arc::clone(&u.store))
     }
 
-    /// The layers of every part of every track the puts of the unsaved runs show, oldest first, as
-    /// [ProjectInner::layers_apart](crate::project::ProjectInner) gives them: a map per run, in the order they were
-    /// begun.
-    pub(crate) fn unsaved_layers(&self, apart: &crate::Apart) -> Vec<BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>>> {
-        self.unsaved.unsaved().iter().map(|u| u.store.project().inner().layers_apart(apart)).collect()
+    /// The store of each unsaved run, in the order they were begun.
+    pub(crate) fn unsaved_projects(&self) -> Vec<(RunId, Arc<Store>)> {
+        self.unsaved.unsaved().iter().map(|u| (u.run(), Arc::clone(&u.store))).collect()
     }
 
     /// Every run [Self::unsaved_store] finds, saved ones and backfill runs too, with the place of the unsaved run it is of
@@ -601,7 +582,7 @@ impl Store {
     pub fn unsaved_tracks(&self) -> BTreeMap<TrackId, RunId> {
         let mut tracks = BTreeMap::new();
         for u in self.inner.unsaved.unsaved() {
-            for (lane, layers) in u.store.project().inner().layers_apart(&crate::Apart::new()) {
+            for (lane, layers) in u.store.project().inner().layers_apart(&crate::Apart::new()).iter() {
                 if layers.iter().any(|l| l.run == u.run()) {
                     tracks.insert(lane.track, u.run());
                 }
@@ -750,7 +731,7 @@ impl StoreWriter {
         if self.inner.unsaved.of(id).is_none_or(|u| u.is_saved()) {
             return Err(StoreError::Runs(RunRefused::NotUnsaved { run: id }));
         }
-        self.end_as(crate::write::Ending::Aborted("discarded"))?;
+        self.end_as(crate::write::Ending::Aborted("discarded"), crate::close_waits::OnRefused::Lose)?;
         self.inner.discard_unsaved(id)
     }
 }

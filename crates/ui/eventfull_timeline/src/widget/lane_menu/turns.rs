@@ -1,7 +1,8 @@
 //! Orientation in a lane's menu (TL-389): what the numbers of the lane's track mean as an orientation.
 //!
 //! It is the track's own convention, kept with the project: every lane of the track follows it, and an undo takes it back.
-//! The button beside Draw as puts it or takes it away; the group under Look says and changes it.
+//! The button beside Draw as puts it or takes it away; the group under Look says and changes it, and holds the host's entries
+//! for it.
 
 use std::sync::Arc;
 
@@ -14,8 +15,10 @@ use eventfull_view::icons::{LaneForm, OrientationPart};
 use ve_theme::menu::{Group, IconButton, Row};
 use ve_theme::props::Segmented;
 
-use super::{LanePicture, NOT_LAID_OUT, TrackMenu};
+use super::{LanePicture, NOT_LAID_OUT, TrackMenu, host};
 use crate::lane::orientation::{FormKind, LaneOrientation, form_of};
+use crate::theme::Theme;
+use crate::widget::heads::LaneAction;
 
 /// The button beside Draw as.
 pub(super) const ORIENTATION: &str = "Orientation";
@@ -32,8 +35,9 @@ const BY_NAMES: &str = "The names of its numbers say an orientation by themselve
 const LIST_PX: f32 = 280.0;
 /// The height of a control, in points.
 const CONTROL_PX: f32 = 24.0;
-/// How near two directions are one.
-const NEAR: f64 = 1e-6;
+/// What the angles of a mounting off right angles mean.
+const ANGLES_ABOUT: &str = "How the sensor is turned in the thing: roll about the nose, then pitch about the left side, plus is nose \
+                            down, then yaw about the top, plus is to the left. A pick below puts a right angle in its place.";
 /// The parts of a quaternion, in the order of its sources.
 const LETTERS: [&str; 4] = ["w", "x", "y", "z"];
 
@@ -80,14 +84,6 @@ fn vector(d: AxisDirection) -> Option<[f64; 3]> {
     })
 }
 
-/// The direction along an axis that `v` is; none for one between them.
-fn direction(v: [f64; 3]) -> Option<AxisDirection> {
-    AxisDirection::ALL.into_iter().find(|d| {
-        let near = |of: [f64; 3]| of.iter().zip(v).all(|(a, b)| (a - b).abs() < NEAR);
-        vector(*d).is_some_and(near)
-    })
-}
-
 fn sign_name(d: AxisDirection) -> &'static str {
     match d {
         AxisDirection::PlusX => "X",
@@ -109,7 +105,19 @@ fn same_axis(a: AxisDirection, b: AxisDirection) -> bool {
 /// Which of the sensor's axes point to the thing's nose and to its top, where they lie along axes.
 fn mounted(of: &OrientationOwned) -> (Option<AxisDirection>, Option<AxisDirection>) {
     let to_sensor = of.mounting.unwrap_or(Turn::NONE).back();
-    (direction(to_sensor.turned([1.0, 0.0, 0.0])), direction(to_sensor.turned([0.0, 0.0, 1.0])))
+    (
+        AxisDirection::along(to_sensor.turned([1.0, 0.0, 0.0])),
+        AxisDirection::along(to_sensor.turned([0.0, 0.0, 1.0])),
+    )
+}
+
+/// The angles of a mounting that the rows of [sits] cannot mark, as one of its axes lies between the thing's.
+fn angles_between(of: &OrientationOwned) -> Option<String> {
+    let mounting = of.mounting?;
+    match mounted(of) {
+        (Some(_), Some(_)) => None,
+        _ => Some(mounting.words()),
+    }
 }
 
 /// The mounting whose nose and top are these axes of the sensor; none where the two are no pair.
@@ -219,37 +227,51 @@ impl TrackMenu<'_> {
     }
 
     /// The group that says the convention of a track drawn as an orientation, and changes it. The first of several is changed;
-    /// the others stay.
-    pub(super) fn orientation(&self, ui: &mut Ui) -> Option<ConventionAsked> {
-        let turns = self.turns?;
-        if let Some(fault) = turns.fault() {
-            Group::new(ORIENTATION).show(ui, |ui| Row::new("Convention").show(ui, |ui| words(ui, fault)));
-            return None;
+    /// the others stay. The host's `own` entries stand below, also of a track that is no orientation yet. Gives the convention
+    /// asked for, and the id of the entry chosen.
+    pub(super) fn orientation(&self, ui: &mut Ui, own: &[&LaneAction]) -> (Option<ConventionAsked>, Option<String>) {
+        if let Some(fault) = self.turns.and_then(|t| t.fault()) {
+            let group = Group::new(ORIENTATION).show(ui, |ui| {
+                Row::new("Convention").show(ui, |ui| words(ui, fault));
+                host::settings(ui, self.theme, own)
+            });
+            return (None, group.inner);
         }
-        let first = turns.in_force().first()?;
+        let Some((turns, first)) = self.turns.and_then(|t| Some((t, t.in_force().first()?))) else {
+            return (None, orientation_entries(ui, self.theme, own));
+        };
         let mut of = first.clone();
         let off = self.convention_off();
         let mut group = Group::new(ORIENTATION);
         if turns.stored.is_none() {
             group = group.note("by its names");
         }
-        group.show(ui, |ui| {
+        let shown = group.show(ui, |ui| {
             Row::new("Convention").show(ui, |ui| words(ui, &turns.words().unwrap_or_default()));
             form(ui, off, self.parts(), &mut of);
             numbers(ui, off, self.parts(), &mut of);
             angles(ui, off, &mut of);
             turned(ui, off, &mut of);
             sits(ui, off, &mut of);
+            host::settings(ui, self.theme, own)
         });
         if of == *first {
-            return None;
+            return (None, shown.inner);
         }
         let mut all = turns.in_force().to_vec();
         if let Some(slot) = all.first_mut() {
             *slot = of;
         }
-        Some(ConventionAsked::Keep(TrackOrientationsOwned { orientations: all }))
+        (Some(ConventionAsked::Keep(TrackOrientationsOwned { orientations: all })), shown.inner)
     }
+}
+
+/// The host's `own` entries as a group of their own, on a lane that says no convention; the id of the one chosen.
+pub(super) fn orientation_entries(ui: &mut Ui, theme: &Theme, own: &[&LaneAction]) -> Option<String> {
+    if own.is_empty() {
+        return None;
+    }
+    Group::new(ORIENTATION).show(ui, |ui| host::settings(ui, theme, own)).inner
 }
 
 /// `text` in a row, cut where it has no room and whole on hover.
@@ -432,8 +454,12 @@ fn turned(ui: &mut Ui, off: Option<&'static str>, of: &mut OrientationOwned) {
     }
 }
 
-/// The rows of how the sensor sits in the thing: which of its axes points to the nose, and which to the top.
+/// The rows of how the sensor sits in the thing: which of its axes points to the nose, and which to the top. Its angles stand
+/// above them where it sits at no right angle, as no pick is marked then.
 fn sits(ui: &mut Ui, off: Option<&'static str>, of: &mut OrientationOwned) {
+    if let Some(angles) = angles_between(of) {
+        Row::new("Mounting").show(ui, |ui| ui.add(Label::new(&angles).truncate()).on_hover_text(format!("{angles}\n{ANGLES_ABOUT}")));
+    }
     let (nose, top) = mounted(of);
     let picks =
         AxisDirection::ALL.map(|d| (Some(d), sign_name(d), format!("The sensor's {} points to the thing's nose.", sign_name(d)), None));
@@ -457,7 +483,29 @@ fn sits(ui: &mut Ui, off: Option<&'static str>, of: &mut OrientationOwned) {
 
 #[cfg(test)]
 mod tests {
+    use eventfull_orientation::AngleOrder;
+
     use super::*;
+
+    #[test]
+    fn only_a_mounting_off_right_angles_is_told_by_its_angles() {
+        for m in Turn::right_angled() {
+            assert_eq!(angles_between(&with_mounting(m)), None, "{m:?}: its rows are marked");
+        }
+        let turn = |degrees: [f64; 3]| Turn::of_angles(AngleOrder::ROLL_PITCH_YAW, degrees.map(f64::to_radians));
+        assert_eq!(
+            angles_between(&with_mounting(turn([0.0, 0.0, 90.01]))),
+            None,
+            "measured, and as good as a right angle"
+        );
+        let told = |degrees| angles_between(&with_mounting(turn(degrees))).expect("told");
+        assert_eq!(told([10.0, -5.0, 30.0]), "roll 10.0\u{b0}, pitch \u{2212}5.0\u{b0}, yaw 30.0\u{b0}");
+        assert_eq!(
+            told([0.0, 0.0, 30.0]),
+            "roll 0.0\u{b0}, pitch 0.0\u{b0}, yaw 30.0\u{b0}",
+            "its top is marked, its nose not"
+        );
+    }
 
     #[test]
     fn each_pair_of_nose_and_top_is_one_mounting() {

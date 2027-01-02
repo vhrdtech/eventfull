@@ -146,7 +146,8 @@ impl GpuLanes {
     /// [Self::set_model] for one track, by its id: tracks of one label can show different models.
     ///
     /// A track's own model is shown for it before the one of its name. None takes it back, and the track shows its name's
-    /// again. The track is the one of the lane, whose orientation may read parts from other tracks.
+    /// again. The track is the one of the lane, whose orientation may read parts from other tracks. A model whose axes differ
+    /// from the thing's (X its nose, Y its left side, Z its top) is turned by the host beforehand.
     ///
     /// # Errors
     ///

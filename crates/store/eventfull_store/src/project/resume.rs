@@ -128,7 +128,7 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
         shared.park(def.number.get(), Parked::Events(Box::new(t)));
     }
     holes.extend(close_streams(project, &reader, &shared));
-    shared.end(Ending::Recovered)?;
+    shared.end(Ending::Recovered, crate::close_waits::OnRefused::Lose)?;
     Ok(holes)
 }
 

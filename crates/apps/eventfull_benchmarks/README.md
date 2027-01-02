@@ -18,6 +18,7 @@ Workloads come from `eventfull_datagen`; real captures are read from a data fold
 ```sh
 cargo run --release -p eventfull_benchmarks -- run DATA_DIR --quick
 cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
+cargo run --release -p eventfull_benchmarks -- keep-soak SCRATCH/new [SECONDS]
 cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
@@ -39,6 +40,10 @@ cargo run --release -p eventfull_benchmarks -- live-stream [FILE [MINUTES]]
 cargo run --release -p eventfull_benchmarks -- project-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
 RUNS=1070 KEEP=DIR cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
+SERIES=32 EVENTS=27 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
+LIVE_S=20 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
+STEPS=8 cargo run --release -p eventfull_benchmarks -- remote-look SCRATCH
+[RUNS=100,1000] cargo run --release -p eventfull_benchmarks -- many-runs SCRATCH
 cargo run --release -p eventfull_benchmarks -- history SCRATCH [removed|shown|followed|asked]
 cargo run --release -p eventfull_benchmarks -- store-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]

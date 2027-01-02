@@ -294,6 +294,11 @@ impl PieceId {
         self.modified > other.modified || (self.modified == other.modified && self.size_bytes > other.size_bytes)
     }
 
+    /// Whether `now` is this file written on since: longer and changed no earlier.
+    pub(crate) fn grew_to(&self, now: &Self) -> bool {
+        self.key == now.key && now.size_bytes > self.size_bytes && now.modified >= self.modified
+    }
+
     /// Whether `now` is this file grown or renamed, not replaced or written again: the same file, as long and
     /// unchanged since, or written on (as long or longer) when it was unfinished. A closed piece grows only when a
     /// writer reopens its run, and a restore over a piece damage cut short makes it longer too: either way its

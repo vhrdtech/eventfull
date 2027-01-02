@@ -474,7 +474,7 @@ fn values_survive_a_crash_at_every_block_boundary() {
             };
             assert_eq!(before[..], want[..before.len()], "a prefix of what was written, values too, at {cut}");
             // the project's open recovers every run that began and never closed
-            let recovered = ProjectFile::open(&copy.project(), ProjectOptions::deterministic()).and_then(ProjectFile::close);
+            let recovered = ProjectFile::open(&copy.project(), ProjectOptions::deterministic()).and_then(|p| p.close());
             if recovered.is_err() || copy.open(ReadMode::Prefix).is_err() {
                 assert!(before.is_empty(), "cut in the first describe set: {recovered:?}");
                 continue;

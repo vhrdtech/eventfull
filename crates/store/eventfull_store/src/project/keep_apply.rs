@@ -10,18 +10,16 @@
 use std::sync::Arc;
 
 use eventfull_core::{
-    CallOwned, DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, HeldInMemory, InMemory, JudgeMarksOwned,
-    KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepWindow, KeptNowOwned, KeptSpan,
-    KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, NotOnDisk, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule, TrackId,
-    UnjudgedOwned, UserRefusal,
+    CallOwned, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, HeldInMemory, InMemory, JudgeMarksOwned, KEPT_SPANS_MAX,
+    KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRuleFrom, KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned, NotKeptOwned,
+    NotKeptWhy, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule, TrackId, UnjudgedOwned, UserRefusal,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
 use super::judge_marks::Output;
 use super::keep_window::Why;
-use super::overview_make::Small;
-use super::own_chains::{Items, OwnChain, OwnKey, ToWrite};
+use super::own_chains::{Items, OwnChain, OwnKey};
 use super::own_files::OwnGuard;
 use super::piece_deleter::Job;
 use super::{ProjectInner, Written};
@@ -228,75 +226,6 @@ impl ProjectInner {
         }
         mux.sync().map_err(StoreError::Mux)?;
         Ok(true)
-    }
-
-    /// Move all of the track `key` that is in memory to its folder, its chain being closed: piece by piece, each let go of here
-    /// once it is on the disk. The track reads as before meanwhile, as no lock is held.
-    ///
-    /// # Errors
-    ///
-    /// The disk refused: what is on it stays, and the rest is gone, as an entry says.
-    pub(crate) fn write_window(&self, key: OwnKey) -> Result<(), StoreError> {
-        let Some(to) = self.own_chains().get(key).and_then(OwnChain::folder) else {
-            return Ok(());
-        };
-        let moved = self.deleter.move_all((&to.dir, &to.held), Arc::downgrade(&to.told));
-        if moved.is_err() {
-            self.drop_unwritten(key)?;
-        }
-        self.hold_in_memory(key, None)?;
-        if moved.is_ok() {
-            self.give_rest(&to)?;
-        }
-        moved
-    }
-
-    /// Delete the file that stayed last in the folder of a closed chain while the window was in memory.
-    fn give_rest(&self, to: &ToWrite) -> Result<(), StoreError> {
-        let rest = to.told.take_let_go();
-        if rest.is_empty() {
-            return Ok(());
-        }
-        self.deleter.give(Job::of_closed(to.dir.clone(), rest, Arc::downgrade(&to.told)))
-    }
-
-    /// Let go of what the track `key` has in memory only, as the disk refused it.
-    fn drop_unwritten(&self, key: OwnKey) -> Result<(), StoreError> {
-        let (run, track) = (key.0, TrackId(key.1));
-        let said = self.with_run(run, |r| {
-            let by = r.keep.in_memory.get(&track)?.rule;
-            let rules = r.keep.rules.get(&track).map_or(&[][..], Vec::as_slice);
-            Some((by, rules.iter().find(|r| r.by == by).map(|r| r.rule.clone())))
-        });
-        let (by, rule) = said.flatten().unzip();
-        // one turned off since asks for no overview
-        let rule = rule.flatten().unwrap_or_else(|| KeepRule {
-            overview: false,
-            ..KeepRule::new(KeepWindow { age: None, bytes: None }, Bytes::new(0), Bytes::new(0))
-        });
-        let (seqs, left) = self.own_chains().get(key).map_or(Ok(Default::default()), |c| c.in_memory_only(&rule))?;
-        let mut overviews = self.make_overviews(key, &left);
-        let mux = self.mux()?;
-        {
-            let mut w = self.lock();
-            for pieces in left.chunks(DROPPED_SPANS_MAX) {
-                let by = by.ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
-                let made = pieces.iter().filter_map(|p| overviews.remove(&p.seq).flatten()).collect();
-                // the disk that refused the data may refuse a long overview too: the hole is told all the same
-                let overview = self.write_overview(&mux, &w.model, key, (made, Small::default())).ok().flatten();
-                let entry = DroppedOwned {
-                    run,
-                    track,
-                    rule: by,
-                    spans: pieces.iter().map(|p| p.gone).collect(),
-                    why: DropWhyOwned::NotOnDisk(NotOnDisk::DiskRefused),
-                    overview,
-                };
-                self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry))?;
-            }
-        }
-        mux.sync().map_err(StoreError::Mux)?;
-        self.own_chains().let_go(key, &seqs)
     }
 
     /// Give the chain of the track `key`, just made or taken up again, the rules it has.

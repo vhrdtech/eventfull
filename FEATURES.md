@@ -136,7 +136,7 @@ checked against the code on 3 Dec 2026.
   - Entries lost at the very end of the file look as after a crash: no damage is told, and their places are taken again.
     Of those lost before a later close or index, no place is given again: the next entry passes over as many as the lost
     bytes could hold.
-  - Where: `eventfull_store/src/write.rs`, `layout.rs`, `read/mod.rs`, `gaps.rs`, `project/next_item.rs`.
+  - Where: `eventfull_store/src/write/mod.rs`, `layout.rs`, `read/mod.rs`, `gaps.rs`, `project/next_item.rs`.
   - Tested: `tests/it/cut.rs`, `salvage.rs`, `determinism.rs`, `round_trip.rs`, `lost_sector.rs` (each sector of a
     project's files lost in turn).
 - 🚧 **CORE-20 track-compression**
@@ -159,6 +159,8 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-27 sub-ns-timebase**
   - Each track counts ticks of its own exact-rate `Clock` (CORE-62), 1 ps included; a run defines several
     (`RunWriter::add_clock`).
+  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62).
+  - A view that ends past a clock's last tick (2 h 34 min at 1 fs) reads up to that tick (`ClockMap::pieces`, `image`).
   - Open: tracks across epochs (`EpochChain`, `WideTick`) for captures past an i64 of ticks (about 106 days at 1 ps).
 - 🚧 **CORE-28 clock-domains**
   - Clocks, maps with error bounds and manual map segments relate clock domains (CORE-62, CORE-125); `Tracks::has_path`
@@ -217,7 +219,7 @@ checked against the code on 3 Dec 2026.
   - Open: event reads give one item at a time (`EventReads::times`); series reads already give runs (`SamplesRead`).
 - ✅ **CORE-34 parallel-segment-inject**
   - `RunWriter` hands out one writer per track (`EventsWriter`, `SeriesWriter`), each sealing chunks on its own thread.
-  - Where: `eventfull_store/src/write.rs`.
+  - Where: `eventfull_store/src/write/mod.rs`.
 - 🚧 **CORE-35 bit-tracks**
   - A series of `bool` samples is stored 8 per byte (ww_tape `Element::Bool`).
   - Open: the series lane refuses a `Bool` series (`SeriesLaneError::Element`, eventfull_view `series/mod.rs`); 2-bit
@@ -256,7 +258,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-48 late-events-backfill**
   - An item before its track's newest final item goes to the run's backfill run; the timeline reads both as one layer
     (CORE-70).
-  - Where: `eventfull_store/src/write.rs`; CORE-71, CORE-85.
+  - Where: `eventfull_store/src/write/mod.rs`; CORE-71, CORE-85.
   - Open: the app side: reload after a lost connection, SD card pulls, ranges not pulled yet (TL-26).
 - ✅ **CORE-222 export-base**
   - A `Source` gives a track in blocks, `Exporter` takes them to a module (CORE-230) and its bytes to files off the UI
@@ -388,8 +390,11 @@ checked against the code on 3 Dec 2026.
     `EpochChain`, `AxisAnchor`; no_std, wasm32.
   - One-way maps (`ClockMap::one_way`) map several source ranges onto one and convert forward only; `ClockMap::pieces`
     gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
-  - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
-  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
+  - `Moment`: an exact point between ticks, a tick and a fraction. `MapSegment::map_moment`, `ClockMap::convert_moment` and
+    their way back refuse what the map lacks and tell where they rounded; `ExactTicks` is the difference of two.
+  - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.2`, CORE-135).
+  - `MomentDef` is the wire form of a `Moment`, with one encoding for equal moments; a bad fraction does not decode.
+  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `moments.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.
@@ -408,14 +413,14 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-68 store-track-handles**
   - A write handle per track (`EventsWriter`, `SeriesWriter`) from `RunWriter::add_events_track`, `add_series_track`;
     threads write tracks at once.
-  - Where: `eventfull_store/src/events.rs`, `series_writer.rs`, `write.rs`, `live.rs`, `describe.rs`.
+  - Where: `eventfull_store/src/events.rs`, `series_writer.rs`, `write/mod.rs`, `live.rs`, `describe.rs`.
   - Tested: `tests/it/handles.rs`, `tests/it/determinism.rs`; bench `store-live`.
 - ✅ **CORE-69 slow-series-shared-chain**
   - A series goes into the project file unless it asks for a stream file of its own (`SeriesChain::Own`), as a
     producer that needs one does (SDR, video). `SeriesChain::Auto` and `RunOptions::own_chain_bytes_per_s` (a
     declared-rate threshold that picked `Own` for it) are dropped: one project file unless a producer asks (owner,
     20 Dec 2026, breaking).
-  - Where: `eventfull_store/src/series_writer.rs`, `write.rs`.
+  - Where: `eventfull_store/src/series_writer.rs`, `write/mod.rs`.
   - Tested: `tests/it/handles.rs`, `tests/it/series.rs`.
 - ✅ **CORE-70 timeline-layers-merge**
   - `Store::timeline` merges every track's put layers on read; a `Cursor` hands out `Batch`es and `Hole`s.
@@ -527,7 +532,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-87 input-lineage**
   - `RunWriter::open_input` gives an `InputReader`; the run writes `InputCheckpoint`s to `LINEAGE_TRACK` and
     `Store::verify_lineage` checks them.
-  - Where: `eventfull_store/src/input.rs`, `write.rs`, `claims.rs`, `checkpoints.rs`; `relations-format.md`.
+  - Where: `eventfull_store/src/input.rs`, `write/mod.rs`, `claims.rs`, `checkpoints.rs`; `relations-format.md`.
   - Tested: `tests/it/input.rs`, `tests/it/claims.rs`, `tests/it/checkpoints.rs`; bench `inputs`.
 - ✅ **CORE-88 index-only-late-refusal**
   - A track with `RelationValues::IndexOnly` is refused when added (`DescribeError::RelationNotBuilt`).
@@ -580,7 +585,7 @@ checked against the code on 3 Dec 2026.
   - Each piece carries the definitions at its head once; no near copies (ww_tape's TRACK-12), which guard a file's sectors,
     until a spill (CORE-198).
   - A state track's values go with their pieces; the one in force where the held ones begin stays, one per key.
-  - Where: `eventfull_store/src/project/memory.rs`, `sink.rs`, `sources.rs` (`MemoryChain`), `write.rs`; CORE-126.
+  - Where: `eventfull_store/src/project/memory.rs`, `sink.rs`, `sources.rs` (`MemoryChain`), `write/mod.rs`; CORE-126.
   - Tested: `tests/it/memory.rs`, `tests/it/memory_bound.rs`, `tests/it/refresh.rs`, `read::held::tests`.
   - Open: CORE-99, CORE-100.
 - 🐛 **CORE-99 memory-run-piece-entries**
@@ -605,7 +610,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/memory.rs` `a_track_wholly_dropped_keeps_its_definition`.
 - 🚧 **CORE-104 run-facts**
   - What is said about a run after its record goes as `Entry` records (CORE-117) on its `FACTS_TRACK`.
-  - Where: `eventfull_core/src/entry.rs`; `eventfull_store/src/project/mod.rs`, `write.rs`.
+  - Where: `eventfull_core/src/entry.rs`; `eventfull_store/src/project/mod.rs`, `write/mod.rs`.
   - A result that read all of its input is stale once the input keeps more items than when the result closed
     (`Stale::Grew`): never while the result is still written, nor because the input is still open or closes later.
   - A run being written shows itself, put or not, so a result over it is not `Stale::NoPointer`.
@@ -621,7 +626,7 @@ checked against the code on 3 Dec 2026.
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.
   - A run being reopened or pruned is shown closed until its writer registers, and kept from a second reopen, a prune,
     a compact and a delete.
-  - Where: `eventfull_store/src/write.rs`, `project/resume.rs`, `store.rs`.
+  - Where: `eventfull_store/src/write/mod.rs`, `project/resume.rs`, `store.rs`.
   - Tested: `tests/it/reopen.rs`, `runs.rs`, `follow.rs`; `store.rs` (`shown_closed`).
 - 🐛 **CORE-106 reopened-series-codec**
   - A reopened series in the shared chain takes `default_codec`, not its chunks' codec.
@@ -694,7 +699,7 @@ checked against the code on 3 Dec 2026.
   - A project is one file `<name>.wwt` written by one `TapeMux` (`ProjectFile`): entries, runs, recovery, reopen, follow
     by readers.
   - `RunFile`: a run alone in a project; `RunFile::open` opens the project, or creates it, and begins the next run.
-  - Where: `eventfull_store/src/project/`, `write.rs`, `follow.rs`, `layout.rs`.
+  - Where: `eventfull_store/src/project/`, `write/mod.rs`, `follow.rs`, `layout.rs`.
   - Tested: `project/tests.rs`; `tests/it/project.rs`, `recover.rs`, `reopen.rs`, `follow.rs`, `procs.rs`, `run_file.rs`.
   - Open: CORE-122, CORE-123, CORE-132.
 - 📋 **CORE-122 recovery-relation-breaks**
@@ -733,7 +738,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-128 backfill-track-numbers**
   - A late item of a reopened run reaches its backfill run under the backfill run's own track and clock numbers
     (CORE-129).
-  - Where: `eventfull_store/src/write.rs` (`Shared::backfill_track`).
+  - Where: `eventfull_store/src/write/mod.rs` (`Shared::backfill_track`).
   - Tested: `reopen::late_items_of_a_reopened_run_reach_its_backfill_run_under_its_numbers`.
 - ✅ **CORE-129 store-model-test**
   - `eventfull_store_ops`: store operations as data, checked against a naive model on a memory and a file store
@@ -748,7 +753,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-131 events-own-file**
   - An events track in its own stream file (`EventsChain::Own`, `OwnEvents`), payloads 4 KiB-aligned and raw for
     in-place reads.
-  - Where: `eventfull_store/src/events.rs`, `write.rs`, `read/sealed.rs` (`SealedEnd`), `follow.rs` (`StreamFollow`).
+  - Where: `eventfull_store/src/events.rs`, `write/mod.rs`, `read/sealed.rs` (`SealedEnd`), `follow.rs` (`StreamFollow`).
   - Tested: `tests/it/events_stream.rs`.
 - 🐛 **CORE-132 follow-series**
   - A store open to read shows no series track of a run another process writes, until the run closes.
@@ -784,7 +789,7 @@ checked against the code on 3 Dec 2026.
     pieces.
   - Its chunks hold 64 KiB of values at most (`MEMORY_CHUNK_BYTES_MAX`), whatever the run's chunk bytes: the bound
     counts a track as it is written and drops it in small steps.
-  - Where: `eventfull_store/src/project/memory_tracks.rs`; `write.rs` (`add_memory_track`); `series_writer.rs`;
+  - Where: `eventfull_store/src/project/memory_tracks.rs`; `write/mod.rs` (`add_memory_track`); `series_writer.rs`;
     `read/mod.rs` (`RunReader::memory`); `eventfull_core/src/layers/mod.rs` (`run_layers`).
   - Tested: `eventfull_store/tests/it/memory_tracks.rs`; `project/memory_tracks.rs` unit test.
 - ✅ **CORE-136 track-gaps**
@@ -896,7 +901,7 @@ checked against the code on 3 Dec 2026.
   - A run's writer says how far it has written every track, per clock (`RunWriter::cover_to`): the run's live edge.
     It only moves on and raises subscribers when it moves; `Store::covered` and `LiveRun::covered` read it.
   - Readers hold each track's newest sample up to it (TRK-2); a live view puts its cursor there.
-  - Where: `eventfull_store/src/live.rs`, `write.rs`, `store.rs`.
+  - Where: `eventfull_store/src/live.rs`, `write/mod.rs`, `store.rs`.
   - Tested: `store::a_run_s_live_edge_is_what_its_writer_said` on both backings.
   - Open: a run another process writes has none: the follower reads no live edge.
 - ✅ **CORE-154 stored-type-wire**
@@ -1054,7 +1059,7 @@ checked against the code on 3 Dec 2026.
   - A piece the mux cuts by size or age has no cut entry: it starts at its earliest entry, None when it holds none.
   - Why: logweaver's keep by age (CAP-22) dates every piece, also in tests with a clock they set.
   - Where: `eventfull_core/src/entry.rs` (`PieceCut`); `eventfull_store/src/project/mod.rs` (`cut`),
-    `project/pieces.rs` (`list`), `write.rs` (`WallClock`, `WallSource`).
+    `project/pieces.rs` (`list`), `write/mod.rs` (`WallClock`, `WallSource`).
   - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`),
     `user_layer.rs` (`the_wall_time_of_an_entry_reads_back_over_a_reopen`).
 - ✅ **CORE-168 attach-project-files**
@@ -1098,7 +1103,7 @@ checked against the code on 3 Dec 2026.
     holes (`HoleWhy::Gap`). A record read from a file whose parts break the rules makes the layer `Unreadable`.
   - A reader that knows only `covers` takes the hull. A ranged put still reaches its range past `covers`.
   - Why: zyablik's `broadcast run --over-videos` (P2644#15dec-2133) runs one whole-broadcast pass over many moments.
-  - Where: `eventfull_core/src/run.rs`; `eventfull_store/src/timeline.rs` (`RunAt::gaps_on`), `write.rs` (`run_id_of`).
+  - Where: `eventfull_core/src/run.rs`; `eventfull_store/src/timeline.rs` (`RunAt::gaps_on`), `write/mod.rs` (`run_id_of`).
   - Tested: `eventfull_store/tests/it/covers_parts.rs`; `eventfull_core/tests/it/round_trip.rs`
     (`a_run_record_reads_across_its_covered_parts`, `covered_parts_follow_their_rules`).
 - ✅ **CORE-173 backfill-id-reencoded**
@@ -1108,7 +1113,7 @@ checked against the code on 3 Dec 2026.
     current encoding changed them whenever a field was appended, so a file written before kept backfill runs no
     lookup found. `aliases` changed ids this way once (`84b97220..` to `55ebbd7a..`); files from before it stay so.
   - A field appended to `RunRecord` adds a variant to `IdAppended`; `RunRecordIdBase` never changes.
-  - Where: `eventfull_core/src/run.rs` (`id_bytes`), `eventfull_store/src/write.rs` (`run_id`, `run_id_noted`).
+  - Where: `eventfull_core/src/run.rs` (`id_bytes`), `eventfull_store/src/write/mod.rs` (`run_id`, `run_id_noted`).
   - Tested: `eventfull_store/tests/it/covers_parts.rs` (`a_file_written_before_covered_parts_finds_its_backfill_run`,
     over `tests/fixtures/w4_8_backfill`, written by the build before `covers_parts`);
     `eventfull_core/tests/it/round_trip.rs`.
@@ -1120,7 +1125,7 @@ checked against the code on 3 Dec 2026.
   - The tiles of a time step share the run's `chunk_bytes`, at least 64 steps a tile's chunk: a short read decodes
     about as much as a series chunk, however many tiles a step has.
   - Why: the spectrogram producer (AX-17) writes power spectra as a grid the heat-map lane draws (P2555#6dec-1723b).
-  - Where: `eventfull_store/src/grid_writer.rs`, `write.rs` (`Parked::Grid`), `project/run.rs` (`add_grid`).
+  - Where: `eventfull_store/src/grid_writer.rs`, `write/mod.rs` (`Parked::Grid`), `project/run.rs` (`add_grid`).
   - Tested: `eventfull_store/tests/it/grid_tracks.rs` (`the_tiles_of_a_time_step_share_the_runs_chunk_bytes`).
 - 📋 **CORE-175 reopened-grid-tracks**
   - A reopened run takes no more time steps on its grid tracks: resume skips them (`project/resume.rs`).
@@ -1561,7 +1566,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-218 tracks-in-one-step**
   - `RunWriter::add_events_tracks` defines several event tracks at once: one entry in the project instead of one per
     track. A step with a refused track adds none.
-  - Where: `eventfull_store/src/write.rs`, `project/run.rs`, `events.rs`.
+  - Where: `eventfull_store/src/write/mod.rs`, `project/run.rs`, `events.rs`.
   - Tested: `eventfull_store/tests/it/run_file.rs`.
 - ✅ **CORE-219 outlasts-the-process**
   - `Outlasts::Process` leaves a close to the system: no wait for the disk. The end of the process loses nothing. A power
@@ -1584,7 +1589,7 @@ checked against the code on 3 Dec 2026.
   - What the application keeps with a run (`RunRecord::application`) keeps its bundle in the file, as the settings do.
   - A stored name without a module finds the only type of that name (`eventfull_field::find_stored`): a crate names a
     type it exports again at its root so. A name of two modules finds none.
-  - Where: `eventfull_store/src/write.rs`, `describe.rs`, `project/run.rs`; `eventfull_field/src/known.rs`.
+  - Where: `eventfull_store/src/write/mod.rs`, `describe.rs`, `project/run.rs`; `eventfull_field/src/known.rs`.
   - Tested: `eventfull_store/tests/it/project.rs`; unit tests of `known.rs`.
 - ✅ **CORE-224 memory-project-bytes**
   - `Store::write_file_bytes` writes a memory store as the bytes of one project file, those a spill writes, to any
@@ -2080,7 +2085,7 @@ checked against the code on 3 Dec 2026.
     900 000 items read 7.5 MB, not 0.9, until the next cut.
   - Files with small blocks are read as before. A run in a piece that a crash left goes on in the size of the blocks it holds until
     the next cut, so no sample is summarised twice.
-  - Where: `eventfull_store/src/write.rs` (`summary_blocks`, `by_level`), `project/run.rs`, `project/torn_piece.rs`;
+  - Where: `eventfull_store/src/write/mod.rs` (`summary_blocks`, `by_level`), `project/run.rs`, `project/torn_piece.rs`;
     `eventfull_view/src/series/mod.rs` (`fold_tails`); ww_tape's MUX-8.
   - Tested: store `tests/it/summary_sizes.rs`; view `tests/it/series_lengths.rs`, runs in the project file and in stream files just
     before and after each level's first block.
@@ -2166,6 +2171,24 @@ checked against the code on 3 Dec 2026.
     the store, the project or a folder's runs behind a trait object that states both. The deepest takes 79 levels, a `Store` 7.
   - Where: `eventfull_store/src/hidden.rs` (`Hidden`, `HiddenArc`).
   - Tested: `crates/fixtures/eventfull_store_consumer/` (compiled and documented at the default limit, every handle at 96).
+- ✅ **CORE-289 put-cost-flat**
+  - A run begun, closed and put over the others reads from the project file what that run wrote, however many runs the project
+    holds. Before, each put read the file's whole index and made the layers of every track anew.
+  - The project's index is read on: of a file of this PC that grew, only the blocks written since are walked, and their entries
+    and definitions filed. A cut piece, a close of the file, a gap, damage, a number that changes its owner or more than
+    `READ_ON_BYTES_MAX` (64 MiB) of new bytes take one whole read, and so does an opening.
+  - After an entry only the layers of the tracks it touched (`TouchedTracks`, CORE-286) are made again. A put over a track's
+    newest layers is added on top of the order kept for the track; an undo, a withdrawal or a pin orders that track anew.
+    The version, the tracks touched and the puts' revision are read under one lock, and a revision (`PutsRevision`) holds for
+    the model it was read from alone: an entry made meanwhile, or a model put in another's place, loses no put.
+  - A put keeps the clock each run below counts, as a store keeps 256 runs open.
+  - 📋 What still grows with the runs, in memory alone: a close makes the clock names of all runs anew (`ClockNames::of`), and a put
+    looks at each layer below on its tracks.
+  - Where: `eventfull_store/src/read/project_index/read_on.rs`, `kept_timeline.rs`, `store.rs` (`layer_clock_key`),
+    `eventfull_core/src/layers/puts.rs`. Measured by `eventfull_benchmarks`'s `many-runs`.
+  - Tested: `kept_timeline.rs` (puts beside a question, a model replaced), `rounds_tests.rs` (bytes read and layers made at 50
+    and 400 runs), `project_index/read_on_tests.rs` (random histories and damage against a whole read),
+    `eventfull_store_ops/src/layers.rs` (random entries against layers made from nothing), `eventfull_core/tests/it/layers.rs`.
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.
@@ -2268,12 +2291,35 @@ checked against the code on 3 Dec 2026.
   - With `KeepOnDisk::KeptWhileRecording`, the default, the window of a track in a project file is in memory. A kept piece goes to
     the track's folder once it is closed: written beside under `.part`, synced, renamed, the folder synced, then let go in memory.
     With no recording to disk nothing is written, and what is kept stays in memory below `kept_max`.
+  - Measured for an hour at 200 MB/s on an NVMe disk with a 2 GiB window and a 200 ms stretch kept a minute (`eventfull_benchmarks
+    keep-soak`, 2 Jan 2027). Every kept stretch read back bit for bit and everything else was a named hole.
+    With the window in memory the rate held, memory stayed near 2.2 GiB, 8 GB were written and the close took 27 s.
+    With `Window` 730 GB were written in 59 minutes and the writer fell seconds behind, up to 92 s beside other builds.
+  - Open: the thread that writes samples syncs the project file (12 ms on average, single waits of 0.4 s), and the time of a drop
+    grows with the run (the worst wait a minute from 0.15 to 2 s in 45 minutes). The project file grows 1.3 to 4 MiB a minute.
   - `KeepOnDisk::Window` writes the whole window once; `KeepRuleSet::writes_window` says it. `KeepOnDisk::Nothing` is refused in a
     project file (`NoKeepRule::NothingOnDisk`).
   - Readers of the process look in memory first, then in the folder, so a piece that moves is never missing and never there twice.
     A follower, a copier and `Measure` take pieces in any order and go on past numbers that are not there (`OverHoles`).
   - A close writes the window piece by piece, each let go in memory once it is synced; the run reads meanwhile, and
-    `Store::keep_now` tells what is left. On a full disk the close fails: what was written reads, the rest is a hole.
+    `Store::keep_now` tells what is left. What kept stretches name of every track goes first, late items too, and the rest only
+    once all of that is on the disk. `Store::close` does so over all its runs.
+  - On a full disk the close fails with `StoreError::CloseWaits`: for each track the bytes left, how many of them are kept, and why.
+    Nothing is lost and no hole told. The same close called again writes what is left, no piece twice, and ends the run as the first
+    call said. `Store::close` fails the same way and leaves the project open; its other runs go on.
+  - `Store::close` also leaves the project open where a run with data in memory can't begin its close, as an input it read does not
+    read any more: that run takes data still. `close_losing_unwritten` then writes its sealed data and ends the project.
+  - Open: a run whose input is damaged for good never closes, as its lineage can't be hashed; only the next open ends it, by recovery.
+    It would take a checkpoint that says so, in place of the refusal.
+  - While a close waits, the run counts as not closed: it takes no data, reads on from memory, has no `Closed` entry, and is a run
+    being written to a compact and a gather. Nothing of it is written to the project file, whose writer a full disk would end. A kill is one of a
+    run being written: the next open to write recovers it and names what was in memory (`NotOnDisk::WriterStopped`).
+  - `close_waits` of a writer, a store and a project tells an app what is left now; the lane warns (`KeepNow::unwritten`).
+  - `close_losing_unwritten` of a writer, a store and a project gives up what the disk refuses. Only it writes the holes
+    (`NotOnDisk::DiskRefused`) with their overview; `RunClosed::lost` tells them. What is kept is tried every 10 s meanwhile.
+  - A writer or a store dropped while a close waits never hangs: what is kept is tried once more, and the next open names the rest.
+  - A run aborted while a handle is out keeps what the handle sealed: its last piece is written without an end.
+  - Open: where the project file's own writer failed on the full disk, its close ends nothing. The next open recovers the run.
   - A piece the disk refuses while the run is written stays in memory, is told (`KeepNow::unwritten`) and tried again.
   - The bytes written are those of the pieces kept (`KeepNow::written`), and one file of definitions. A track held in memory has
     that file from its first move on, so that a run can be taken up again.
@@ -2287,7 +2333,7 @@ checked against the code on 3 Dec 2026.
     window at most. At 100 MS/s with a large window that is 12 KB/s, 44 MB an hour.
   - Bounded: `Store::overview_bytes` stays near a 32nd of the window, 64 KiB to 64 MiB. Past that share new nodes stand for
     twice as much each time; nodes written stay as they are. A call reads 4 MiB at most and says when more is to come.
-  - What a full disk refuses at a close leaves an overview too. What a crash took from memory has none: nothing read it before.
+  - What a close gives up leaves an overview too. What a crash took from memory has none: nothing read it before.
   - Open: no overview of late items, of banks of digital signals and of series of bits.
   - Open: a compact keeps values of overviews that nothing names any more, at most as many bytes again.
   - Open: an overview in a piece that a memory bound or a trim drops is lost (`OverviewRead::lacks_some`). One on another PC is untested.
@@ -2300,9 +2346,11 @@ checked against the code on 3 Dec 2026.
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
     `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`, `keep_around.rs`; the folder: `stream_place.rs`,
     `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`; the window in memory:
-    `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`; the overview:
+    `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`; its close: `close_waits.rs`, `project/close_windows.rs`,
+    `write/ending.rs`; the overview:
     `eventfull_core/src/keep_overview.rs`, `eventfull_store/src/project/overview_make.rs`, `overview.rs`.
-  - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_moves.rs`: moves read, followed and copied, a full disk;
+  - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_moves.rs`: moves read, followed and copied;
+    `keep_close.rs`: a full disk at the close, tried again, given up, killed in between;
     `keep_kills.rs`: a stop after each operation on the files, with the window on the disk and in memory, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
     the overview: `eventfull_store/tests/it/overview.rs`, `eventfull_gpu/tests/it/overview.rs`;
@@ -3040,7 +3088,7 @@ checked against the code on 3 Dec 2026.
   - `ChainReader::series_timeline` reads a head per grid: chunks inside a grid go on by their entries' marks
     (ww_tape `GridFollow`).
   - The one chunk check holds a series chunk's head to the grid the timeline took it on.
-  - Where: `eventfull_store/src/write.rs`, `parts.rs`, `read/mod.rs` (`series_read_to`), `read/check.rs`.
+  - Where: `eventfull_store/src/write/mod.rs`, `parts.rs`, `read/mod.rs` (`series_read_to`), `read/check.rs`.
   - Tested: `tests/it/series_verdicts.rs` (`a_timeline_reads_a_head_per_grid_not_per_chunk`), `tests/it/grid_marks.rs`.
   - Since TL-181 the timeline is built in the frame that first shows the lane. With every head read, that took 2 ms at
     1 h and 0.2 to 3.4 s at 3 h and 10 h.
@@ -4302,6 +4350,8 @@ checked against the code on 3 Dec 2026.
   - An icon lane draws a series of 3, 4 or 9 channels, the fields of a struct's items, or three or four tracks beside each other, each read at the icon's tick, through a clock map where one exists. The cursor's icon turns the shorter way between two samples where the lane's readout interpolates.
   - A wrong length is drawn normalised with a mark, and the head tells it. No value, a gap and a length of zero draw a dash. A mirrored matrix, a convention that does not read, names its own track or one not there, and one of a newer version are told, never guessed, and a newer one is never replaced.
   - The lane menu's Orientation button, beside Draw as, puts or removes the convention; off, it says why. Tracks beside a track of one or two channels are looked for only while its menu is open. A group under Look changes it: form, order, each part's number, axes, unit, direction, world up and how the sensor sits. The track's info says it in words.
+  - Where the mounting is at no right angle, a row above those of the sensor's axes says its roll, pitch and yaw to a tenth of a degree. Within 0.05° of a right angle the rows are marked instead.
+  - A host's entries (TL-176) with `LaneActionGroup::Orientation` stand under these rows: settings and plain lines, checked, or off with a reason. A choice comes back as `TimelineResponse::lane_action`. A lane without a convention shows them in the group too.
   - A host takes the menu's change with `Timeline::set_path_writer` and writes it under its person, whose undo then takes it back. Without one the store's own actor writes it.
   - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
   - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
@@ -4312,6 +4362,7 @@ checked against the code on 3 Dec 2026.
   - The built-in model tells its sides by shape and by colour: a long nose, a fin on top, an orange left side, a violet right one.
   - An app hands in its own with `GpuLanes::set_model(name, model)`, from triangles and edges in memory (`Model`, `Scene`, `Mesh`). The name is the track's label, with the orientation's own name after a dot where it has one. A name without a model shows the built-in one. A model with nothing to draw or a broken mesh is refused, and the name keeps what it showed.
   - `GpuLanes::set_track_model(track, model)` names one track by its id, before the name: tracks of one label show different models.
+  - A model whose axes differ from the thing's is turned by the host before it is handed in.
   - Over an orientation's icons the hover card shows the thing 160 points large as it stands at the pointer, in the same frame. A series lane drawn as data shows it below its values. A series turns the shorter way between samples where the lane's readout interpolates; an item's turn holds until the next.
   - Numbers that say no turn draw as in the lane, with the reason in words below.
   - A track on another clock is read at its own tick there: through its map to the view's clock, or on the axis of its lane group. The card's time is on the view's clock, or on the group's own. In a hole of the map there is no model.

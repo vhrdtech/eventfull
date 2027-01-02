@@ -58,9 +58,10 @@ use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOw
 
 use crate::bank::{BankOptions, BankTrack, BankWriter};
 use crate::chain::{Chain, ClosedPiece};
+use crate::close_waits::OnRefused;
 use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope, Seen};
-use crate::error::{FirstError, Refused, StoreError};
+use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
 use crate::grid_tiles::GridTiles;
 use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
@@ -77,6 +78,8 @@ use crate::series_writer::{SeriesTrack, SeriesWriter};
 use crate::sources::MemoryChain;
 use crate::sync::Mutex;
 use crate::verdicts::VerdictTable;
+
+mod ending;
 
 /// Most items in an events chunk (time-storage Q26).
 pub const CHUNK_ITEMS_MAX: u32 = 4096;
@@ -603,6 +606,9 @@ pub struct RunClosed {
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
     /// run has none).
     pub late_items: BTreeMap<TrackId, u64>,
+    /// What the disk refused and a close that gives it up let go of ([RunWriter::close_losing_unwritten]), of the run and its
+    /// backfill run: holes now.
+    pub lost: Vec<crate::LeftInMemory>,
 }
 
 /// The shared lock held. Let go, it wakes the item waits a write of the live log under it reached: no task is woken
@@ -762,8 +768,11 @@ pub(crate) struct Shared {
     parked: Mutex<BTreeMap<u32, Slot>>,
     /// The run's writer closed it: a handle still out refuses every call
     pub closed: AtomicBool,
-    /// Held by an end from its check to its last entry: the writer's own and the project's close end it once
-    ending: Mutex<()>,
+    /// Held by an end from its check to its last entry: the writer's own and the project's close end it once. What a close
+    /// that the disk refused had done, for the next one
+    ending: Mutex<Option<ending::Begun>>,
+    /// The run, and that of its late items, while a close waits that the disk refused; empty else
+    waits: Mutex<Vec<RunId>>,
     /// The project the run is in, asked for room by each call that takes data
     project: Arc<crate::project::ProjectInner>,
 }
@@ -791,7 +800,8 @@ impl Shared {
             backfill: Mutex::new(marks.lock("writer.backfill"), Default::default()),
             parked: Mutex::new(marks.lock("writer.parked"), Default::default()),
             closed: AtomicBool::new(false),
-            ending: Mutex::new(marks.lock("writer.ending"), ()),
+            ending: Mutex::new(marks.lock("writer.ending"), None),
+            waits: Mutex::new(marks.lock("writer.waits"), Vec::new()),
             project,
         }
     }
@@ -1673,161 +1683,6 @@ impl Shared {
         }
         Ok(())
     }
-
-    /// Seal everything, write the facts of `how` and close every chain with its reason. [Ending::Closed] is refused
-    /// while a handle is out, and nothing changes; else a handle still out is left with what it sealed and refuses
-    /// every later call.
-    ///
-    /// A track that fails to seal or to close keeps no other, nor the run, from closing: the first failure is told
-    /// once the run is closed.
-    pub(crate) fn end(&self, how: Ending<'_>) -> Result<RunClosed, StoreError> {
-        let (done, failed) = self.end_whole(how)?;
-        failed.map_or(Ok(done), Err)
-    }
-
-    /// [Self::end], with the first failure of a track beside what the closed run is. An error alone says that the run
-    /// is not closed: refused with nothing changed, or its end not written.
-    fn end_whole(&self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
-        let mut is_whole = true;
-        let done = self.end_tracks(how, &mut is_whole);
-        if !self.closed.load(Ordering::Acquire) {
-            return done;
-        }
-        let project = Arc::clone(self.core().project.project());
-        if is_whole && matches!(done, Ok((_, None))) {
-            self.live.end_whole();
-        }
-        // marks of judges that wait for this run: what of it is in files is known while it is here
-        project.settle_waiting_for(self.id);
-        if !self.live.is_whole() {
-            project.was_left(self.id);
-        }
-        done
-    }
-
-    /// [Self::end_whole]; `is_whole` turns false for a track whose handle is out or dead, whose last items go with it.
-    fn end_tracks(&self, how: Ending<'_>, is_whole: &mut bool) -> Result<(RunClosed, Option<StoreError>), StoreError> {
-        let _ending = self.ending.held("no panic holds a run's end");
-        self.check_open()?;
-        if self.options.lineage.is_some() {
-            // the last fold reads the sources' files: outside the shared lock
-            let inputs = self.core().inputs.clone();
-            crate::input::fold_all(&inputs)?;
-        }
-        let numbers: Vec<u32> = self.core().describe.track_numbers().collect();
-        let slots: BTreeMap<u32, Slot> = self.slots().into_iter().collect();
-        if how == Ending::Closed {
-            // the lineage track is the run's own, held by no handle
-            let held = numbers
-                .iter()
-                .filter(|n| **n != LINEAGE_TRACK)
-                .find(|n| slots.get(n).is_none_or(|s| lock_slot(s).is_none()));
-            if let Some(held) = held {
-                return Err(StoreError::Refused(Refused::TrackHeld { number: *held }));
-            }
-        }
-        // what a keep rule stopped is no run that ended whole
-        let stopped = self.live.stopped().filter(|_| how == Ending::Closed).map(crate::live::Stopped::reason);
-        let how = stopped.as_deref().map_or(how, Ending::Aborted);
-        let close = how.close();
-        // a handle out from here on refuses its next call
-        self.closed.store(true, Ordering::Release);
-        let mut failed = FirstError::default();
-        let backfill = self.backfill.held("no panic holds the backfill slot").take();
-        let backfill = backfill.and_then(|b| failed.of(b.end_whole(how))).map(|(done, late)| {
-            failed.of(late.map_or(Ok(()), Err));
-            Box::new(done)
-        });
-        let mut own = Vec::new();
-        for slot in slots.values() {
-            let taken = lock_slot(slot).take();
-            match taken {
-                Some(Parked::Events(mut t)) => {
-                    failed.of(t.seal_all(self));
-                    own.push(Parked::Events(t));
-                }
-                Some(Parked::Series(mut t)) => {
-                    failed.of(t.seal(self));
-                    own.push(Parked::Series(t));
-                }
-                Some(Parked::Bank(mut t)) => {
-                    failed.of(t.seal_all(self));
-                    own.push(Parked::Bank(t));
-                }
-                // in the project file only: placed once flushed, nothing of its own to finish
-                Some(Parked::Grid(mut t)) => {
-                    failed.of(t.complete());
-                }
-                Some(Parked::Dead) | None => *is_whole = false,
-            }
-        }
-        let mut streams = BTreeMap::new();
-        let mut ends = Vec::new();
-        {
-            let core = self.core();
-            for t in own {
-                let (id, finished, memory, end) = match t {
-                    Parked::Events(t) => {
-                        let end = t.noted_end();
-                        (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), false, end)
-                    }
-                    Parked::Series(t) => {
-                        let (memory, end) = (t.is_memory(), t.noted_end());
-                        (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), memory, end)
-                    }
-                    Parked::Bank(t) => (TrackId(t.id), failed.of(t.finish_own(&core.describe, close)), false, None),
-                    Parked::Grid(_) | Parked::Dead => continue,
-                };
-                // a memory chain is no stream file: its pieces stay with the project's memory-only tracks
-                if memory {
-                    failed.of(core.project.project().memory_tracks().closed((self.id, id)));
-                    continue;
-                }
-                match (finished, end) {
-                    // a track of the project file
-                    (Some(None), Some(end)) => ends.push(end),
-                    (Some(Some(pieces)), end) => {
-                        ends.extend(end.map(|e| crate::run_ends::in_stream(e, &pieces)));
-                        streams.insert(id, pieces);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let project = Arc::clone(self.core().project.project());
-        // minutes of a fast track may be in memory: the run reads on while they are written
-        let in_folders: Vec<TrackId> = project.own_chains().of_run(self.id).map(|(t, _)| t).collect();
-        for track in in_folders {
-            failed.of(project.write_window((self.id, track.0)));
-        }
-        failed.of(project.save_marks_of(self.id));
-        let mut core = self.core();
-        if let Some(log) = self.log_at() {
-            failed.of(core.write_log(&log));
-        }
-        failed.of(core.write_checkpoints(true));
-        // those the project's writer refused as they were added, tried again: a definition that can't be made fails no close
-        if let Ok(defs) = core.describe.tracks_of(streams.keys()) {
-            failed.of(core.project.define_streams(&defs));
-        }
-        // for an opening's sake alone too, and of a run closed whole: ends that can't be put fail no close
-        if how == Ending::Closed && failed.is_none() && !self.ends_said.load(Ordering::Acquire) {
-            let ends = crate::run_ends::within_bytes(ends);
-            if !ends.is_empty()
-                && let Ok(Some(record)) = core.describe.ends_record(ends)
-            {
-                _ = core.project.put_ends(record);
-            }
-        }
-        let facts = how.facts_of(self.id, &self.options).into_iter().map(|e| e.call).collect();
-        if let Err(e) = core.project.end(facts) {
-            return Err(failed.take().unwrap_or(e));
-        }
-        drop(core);
-        let tracks = self.live.tracks();
-        let late_items = tracks.iter().map(|t| (t.id, t.late_items())).filter(|(_, n)| *n > 0).collect();
-        Ok((RunClosed { id: self.id, close, streams, backfill, late_items }, failed.take()))
-    }
 }
 
 /// Writes one producer run into a project file, see the [module docs](self).
@@ -2340,14 +2195,36 @@ impl RunWriter {
     ///
     /// A track that fails to seal keeps no other, nor the run, from closing: the run is closed without what that
     /// track had not sealed, and its error is given.
+    ///
+    /// What the tracks have in memory only is written first, what kept stretches name before the rest. Where the disk refuses it,
+    /// the error is [StoreError::CloseWaits] and nothing is lost: what was written stays, the rest stays in memory and reads on, and
+    /// the run is not closed, but takes no more data. Call again once there is room, any number of times: what is left is written and
+    /// the run closed, as the first call said. A process that ends before loses what is left, and the next open of the project
+    /// names it. [Self::close_waits] tells what is left, [Self::close_losing_unwritten] gives it up.
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        self.shared.end(how.into())
+        self.shared.end(how.into(), OnRefused::Wait)
+    }
+
+    /// [Self::close], and data that the disk refuses is lost for good: it is tried once more, then let go of, and entries name it
+    /// as a hole with the overview its rule asks for. [RunClosed::lost] tells how much.
+    pub fn close_losing_unwritten(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
+        self.shared.end(how.into(), OnRefused::Lose)
+    }
+
+    /// What a close that the disk refused has left to write now; None where no close waits.
+    pub fn close_waits(&self) -> Option<crate::CloseWaits> {
+        self.shared.close_waits()
+    }
+
+    /// Whether a close waits to be tried again.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.shared.is_waiting()
     }
 
     /// [Self::close] as `how` says, a recovery's ending too: what the closed run is, with the first failure of a
     /// track. An error alone says that the run is not closed.
-    pub(crate) fn end_whole(&mut self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
-        self.shared.end_whole(how)
+    pub(crate) fn end_whole(&mut self, how: Ending<'_>, on_refused: OnRefused) -> Result<(RunClosed, Option<StoreError>), StoreError> {
+        self.shared.end_whole(how, on_refused)
     }
 }
 

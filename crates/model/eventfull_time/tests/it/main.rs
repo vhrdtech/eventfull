@@ -4,5 +4,6 @@
 mod drift;
 mod exact_positions;
 mod map_props;
+mod moments;
 #[cfg(all(feature = "shrink_wrap", feature = "std"))]
 mod wire;

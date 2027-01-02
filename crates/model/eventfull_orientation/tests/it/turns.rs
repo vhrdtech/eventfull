@@ -295,3 +295,34 @@ proptest! {
         prop_assert!((a.angle_to(at) - share * a.angle_to(b)).abs() < 1e-6);
     }
 }
+
+proptest! {
+    #[test]
+    fn roll_pitch_and_yaw_make_the_turn_again(angles in prop::array::uniform3(-PI..PI)) {
+        let turn = Turn::of_angles(AngleOrder::ROLL_PITCH_YAW, angles);
+        let again = Turn::of_angles(AngleOrder::ROLL_PITCH_YAW, turn.roll_pitch_yaw());
+        prop_assert!(turn.angle_to(again) < 1e-5, "{} off", turn.angle_to(again));
+    }
+}
+
+#[test]
+fn straight_up_and_down_read_as_pitch_and_yaw() {
+    for pitch in [FRAC_PI_2, -FRAC_PI_2] {
+        let turn = Turn::of_angles(AngleOrder::ROLL_PITCH_YAW, [0.3, pitch, 1.2]);
+        let [roll, got, yaw] = turn.roll_pitch_yaw();
+        assert_eq!(roll, 0.0);
+        assert!((got - pitch).abs() < 1e-6, "{got}");
+        assert!(turn.angle_to(Turn::of_angles(AngleOrder::ROLL_PITCH_YAW, [roll, got, yaw])) < 1e-6);
+    }
+}
+
+#[test]
+fn a_direction_lies_along_an_axis_or_between_them() {
+    for mounting in Turn::right_angled() {
+        assert!(AxisDirection::along(mounting.turned(NOSE)).is_some(), "{mounting:?}");
+    }
+    assert_eq!(AxisDirection::along(NOSE.map(|v| -v)), Some(AxisDirection::MinusX));
+    let off = |degrees: f64| AxisDirection::along(Turn::about(Axis::Z, degrees.to_radians()).turned(LEFT));
+    assert_eq!(off(0.04), Some(AxisDirection::PlusY));
+    assert_eq!(off(0.06), None);
+}

@@ -1161,7 +1161,7 @@ pub(crate) fn run_describe(record: &[u8]) -> Option<RunDescribeOwned> {
 }
 
 /// A track a definition defines, as [tracks_defined] finds it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Defined {
     /// Its identity id
     pub id: TrackId,
@@ -1257,6 +1257,13 @@ pub(crate) struct Wires {
 }
 
 impl Wires {
+    /// What `d` alone states.
+    pub(crate) fn of(d: &DescribeOwned) -> Self {
+        let mut wires = Self::default();
+        wires.take(d);
+        wires
+    }
+
     /// Take what definition `d` states.
     pub(crate) fn take(&mut self, d: &DescribeOwned) {
         match own_wire(d) {

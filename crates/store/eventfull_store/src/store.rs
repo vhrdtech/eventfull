@@ -30,6 +30,7 @@ use ww_tape_fs::follow::ChainWake;
 
 use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
 use crate::claims::{Claim, ReadBy, Reads};
+use crate::close_waits::OnRefused;
 use crate::describe::Described;
 use crate::error::{Refused, StoreError};
 use crate::files::away::whole;
@@ -291,6 +292,8 @@ pub(crate) struct Inner {
     backfills: Mutex<BTreeMap<RunId, RunId>>,
     /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
     run_clocks: Mutex<crate::clock_graph::RunClocksRead>,
+    /// The clock each track counts of the closed runs a put went over ([Self::layer_clock_key])
+    layer_clocks: Mutex<LayerClocks>,
     /// The clocks that runs closed here defined for no track
     idle_clocks: Mutex<Arc<crate::clock_names::IdleClocks>>,
     /// The names of the clocks as they were made last, and what of
@@ -660,6 +663,7 @@ impl Inner {
             records: Mutex::new(marks.lock("store.records"), Default::default()),
             backfills: Mutex::new(marks.lock("store.backfills"), Default::default()),
             run_clocks: Mutex::new(marks.lock("store.run_clocks"), Default::default()),
+            layer_clocks: Mutex::new(marks.lock("store.layer_clocks"), Default::default()),
             idle_clocks: Mutex::new(marks.lock("store.idle_clocks"), Default::default()),
             clock_names: Mutex::new(marks.lock("store.clock_names"), Default::default()),
             index: Mutex::new(marks.lock("store.index"), Default::default()),
@@ -1268,7 +1272,7 @@ impl Store {
     /// The layers of `track`, oldest first.
     pub fn layers(&self, track: TrackId) -> Vec<Layer> {
         let layers = self.inner.layers_apart(&crate::Apart::new());
-        layers.get(&crate::LaneTrack::of(track)).cloned().unwrap_or_default()
+        layers.get(&crate::LaneTrack::of(track)).map(|l| l.to_vec()).unwrap_or_default()
     }
 
     /// The layers of every track some put shows, oldest first.
@@ -1404,7 +1408,13 @@ impl Store {
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
     /// `apart` kept apart ([LaneTrack](crate::LaneTrack)).
     pub fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
-        self.inner.layers_apart(apart).as_ref().clone()
+        self.inner.layers_apart(apart).iter().map(|(lane, l)| (*lane, l.to_vec())).collect()
+    }
+
+    /// [Self::layers_apart] made from nothing, whatever is kept: what a test compares the kept ones with.
+    #[cfg(feature = "fakes")]
+    pub fn layers_from_nothing(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
+        self.inner.layers_from_nothing(apart).iter().map(|(lane, l)| (*lane, l.to_vec())).collect()
     }
 
     /// The definitions of run `id`: of its writer while this process writes it, else of the project file.
@@ -1668,17 +1678,39 @@ impl Store {
     /// placed, the file's lock let go, though others may hold the store still. A run's writer, a timeline or a
     /// subscription holding it refuses what would write from then on ([Refused::ProjectClosed]) and reads what the
     /// file held. The unsaved runs are lost with it, unless taken off before ([Store::take_unsaved]).
+    ///
+    /// Where the disk refuses what runs have in memory only, the error is [StoreError::CloseWaits] and the store stays open: those
+    /// runs take no more data and read on, every other run goes on. Call again once there is room
+    /// ([RunWriter::close](crate::RunWriter::close)), or give the data up ([Self::close_losing_unwritten]). The store stays open too
+    /// where a run with such data can't be closed for another reason: the error is that one, and the run takes data still.
     pub fn close(&self) -> Result<(), StoreError> {
         self.close_told().map(drop)
     }
 
     /// [Self::close], telling what the gather at the close did ([ProjectFile::close_told]).
     pub fn close_told(&self) -> Result<crate::ProjectClosed, StoreError> {
+        self.close_or_wait(OnRefused::Wait)
+    }
+
+    /// [Self::close_told], and data that the disk refuses is lost for good, named as holes
+    /// ([RunWriter::close_losing_unwritten](crate::RunWriter::close_losing_unwritten)).
+    pub fn close_losing_unwritten(&self) -> Result<crate::ProjectClosed, StoreError> {
+        self.close_or_wait(OnRefused::Lose)
+    }
+
+    /// What closes that the disk refused have left to write now, of every run; None where no close waits.
+    pub fn close_waits(&self) -> Option<crate::CloseWaits> {
+        self.inner.project.inner().close_waits()
+    }
+
+    fn close_or_wait(&self, on_refused: OnRefused) -> Result<crate::ProjectClosed, StoreError> {
+        // before anything stops: a store whose close waits is open
+        self.inner.project.inner().write_all_windows(on_refused)?;
         self.stop_watcher();
         self.inner.opens.stop();
         self.inner.late_fills.stop();
         let unsaved = self.inner.close_unsaved();
-        let closed = self.inner.project.inner().close_told()?;
+        let closed = self.inner.project.inner().close_told(on_refused)?;
         unsaved.map(|()| closed)
     }
 
@@ -2516,19 +2548,31 @@ impl StoreWriter {
 
     /// Close the run as `how` says, see [RunWriter::close]: the store reads it from the project file from then on.
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        self.end_as(how.into())
+        self.end_as(how.into(), OnRefused::Wait)
+    }
+
+    /// Close the run, losing what the disk refuses, see [RunWriter::close_losing_unwritten].
+    pub fn close_losing_unwritten(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
+        self.end_as(how.into(), OnRefused::Lose)
     }
 
     /// Notes first how much each track the run read whole holds now ([StoreNote::ReadUpTo]).
-    pub(crate) fn end_as(&mut self, how: crate::write::Ending<'_>) -> Result<RunClosed, StoreError> {
+    pub(crate) fn end_as(&mut self, how: crate::write::Ending<'_>, on_refused: OnRefused) -> Result<RunClosed, StoreError> {
         let read = Timeline::new(Arc::clone(&self.inner), Arc::default()).reads_now(self.writer.id());
-        self.end_noting(how, &read)
+        self.end_noting((how, on_refused), &read)
     }
 
     /// [Self::end_as] with `notes` on what the run read: a copy of a run read what that one did.
-    pub(crate) fn end_noting(&mut self, how: crate::write::Ending<'_>, notes: &[StoreNote]) -> Result<RunClosed, StoreError> {
-        self.writer.store_notes(notes)?;
-        let (done, failed) = self.writer.end_whole(how)?;
+    pub(crate) fn end_noting(
+        &mut self,
+        (how, on_refused): (crate::write::Ending<'_>, OnRefused),
+        notes: &[StoreNote],
+    ) -> Result<RunClosed, StoreError> {
+        // a close that waited noted them
+        if !self.writer.is_waiting() {
+            self.writer.store_notes(notes)?;
+        }
+        let (done, failed) = self.writer.end_whole(how, on_refused)?;
         // closed, also where a track failed to seal
         self.closed = true;
         self.inner.closed(&self.claims, &done);
@@ -2623,6 +2667,9 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
     })
 }
 
+/// The clock each track of a closed run counts, by track, and the session of the run they were read after.
+type LayerClocks = BTreeMap<RunId, (crate::clock_graph::Session, Box<[(TrackId, ClockKey)]>)>;
+
 /// What a run's definitions say for a put: the tracks that take one, each track's clock, the origin tracks, the
 /// tracks it defines (a track without data has no definition).
 struct Readable {
@@ -2691,7 +2738,7 @@ impl Inner {
         if let Some(track) = tracks.iter().find(|t| !r.tracks.contains(t)) {
             return Err(StoreError::Runs(crate::RunRefused::NoTrack { run, track: *track }));
         }
-        let layers = self.layers();
+        let layers = self.layers_apart(&crate::Apart::new());
         let origin = from.or_else(|| self.project.data_in(run)).unwrap_or_else(|| self.project.id());
         let mut graph: Option<crate::ClockGraph> = None;
         // this project may not know the clocks of a run of another project yet
@@ -2711,10 +2758,15 @@ impl Inner {
                 return Err(StoreError::Runs(crate::RunRefused::UnknownClock { run, track: *track }));
             }
             let covers = range.or_else(|| source.record_of(run).and_then(|r| r.covers).map(|c| named(c.clock)));
-            let below = layers.get(track).into_iter().flatten().filter(|l| l.origin() == origin).filter_map(|l| {
-                let clock = names.name(l.run, self.track_clock_key(l.run, *track)?);
-                (l.run != run).then(|| (l.run, l.range.map_or(clock, |r| names.span(l.run, r).clock)))
-            });
+            let below = layers
+                .get(&crate::LaneTrack::of(*track))
+                .into_iter()
+                .flat_map(|l| l.iter())
+                .filter(|l| l.origin() == origin)
+                .filter_map(|l| {
+                    let clock = names.name(l.run, self.layer_clock_key(l.run, *track)?);
+                    (l.run != run).then(|| (l.run, l.range.map_or(clock, |r| names.span(l.run, r).clock)))
+                });
             let mut clock: Option<ClockKey> = None;
             for (of, c) in of_run.into_iter().chain(covers).map(|c| (run, c)).chain(below) {
                 match clock {
@@ -2756,6 +2808,48 @@ impl Inner {
         let d = self.run_index_for(run, Need::Said).ok()?.described().ok()?;
         let def = d.track_by_id(track)?;
         d.clocks.get(&def.clock.get()).map(Clock::key)
+    }
+
+    /// [Self::track_clock_key] of a run shown below a put, kept for a closed run as long as its session lasts: a put looks at
+    /// every layer of its tracks, more runs than are kept open.
+    fn layer_clock_key(&self, run: RunId, track: TrackId) -> Option<ClockKey> {
+        if let Some(p) = self.project.data_in(run)
+            && p != self.project.id()
+        {
+            return self.references.store(p)?.inner.layer_clock_key(run, track);
+        }
+        // taken before the run is read: one that changes meanwhile is read again
+        let session = self.session_of(run)?;
+        let is_closed = self.with_run_state(run, eventfull_core::RunState::is_closed)?;
+        if !is_closed || self.live_of(run).is_some() {
+            return self.track_clock_key(run, track);
+        }
+        let of_track = |clocks: &[(TrackId, ClockKey)]| {
+            let at = clocks.binary_search_by_key(&track, |(t, _)| *t).ok()?;
+            clocks.get(at).map(|(_, clock)| *clock)
+        };
+        let kept = self.layer_clocks.held("no panic holds the layers' clocks");
+        if let Some((of, clocks)) = kept.get(&run)
+            && *of == session
+            && let Some(clock) = of_track(clocks)
+        {
+            return Some(clock);
+        }
+        drop(kept);
+        let d = self.run_index_for(run, Need::Said).ok()?.described().ok()?;
+        let clock_of = |def: &ww_tape::TrackDefOwned| d.clocks.get(&def.clock.get()).map(Clock::key);
+        let clocks: BTreeMap<TrackId, ClockKey> = d
+            .tracks
+            .values()
+            .filter_map(|def| Some((crate::describe::track_def_id(def), clock_of(def)?)))
+            .collect();
+        // as the definitions say it, where two of them are of one track
+        let clock = clock_of(d.track_by_id(track)?)?;
+        if clocks.get(&track) == Some(&clock) {
+            let mut kept = self.layer_clocks.held("no panic holds the layers' clocks");
+            kept.insert(run, (session, clocks.into_iter().collect()));
+        }
+        Some(clock)
     }
 
     /// What run `id`'s definitions say for a put ([Readable]); refused for a run the project doesn't hold or hides,

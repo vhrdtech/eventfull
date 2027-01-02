@@ -260,6 +260,8 @@ pub enum ConvertError {
     },
     /// The image leaves `i64`.
     Overflow,
+    /// The map is one-way: nothing converts back.
+    OneWay,
 }
 
 impl fmt::Display for ConvertError {
@@ -270,6 +272,7 @@ impl fmt::Display for ConvertError {
             }
             Self::Unmapped { tick } => write!(f, "tick {} is not mapped", tick.0),
             Self::Overflow => f.write_str("mapped tick leaves i64"),
+            Self::OneWay => f.write_str("a one-way map converts nothing back"),
         }
     }
 }
@@ -527,7 +530,8 @@ impl ClockMap {
             let hi = s.preimage(i128::from(target.end().0), Rounding::Ceil);
             let (Some(lo), Some(hi)) = (lo, hi) else { continue };
             let lo = lo.max(i128::from(s.a0.0));
-            let hi = s.a1.map_or(hi, |a1| hi.min(i128::from(a1.0)));
+            // one without an end goes on to the last tick there is, where the rest of `target` lies past it
+            let hi = hi.min(i128::from(s.a1.map_or(i64::MAX, |a1| a1.0)));
             let inside = lo < hi || (lo == hi && i64::try_from(lo).is_ok_and(|t| s.contains(Tick(t))));
             if !inside {
                 continue;
@@ -635,11 +639,12 @@ fn instant_image(s: &MapSegment, a: Tick) -> Option<TickSpan> {
     TickSpan::new(s.map(a, Rounding::Floor)?, s.map(a, Rounding::Ceil)?)
 }
 
-/// The outward image of `[lo, hi)` inside `s`: `[floor(line(lo)), ceil(line(hi)))`.
+/// The outward image of `[lo, hi)` inside `s`: `[floor(line(lo)), ceil(line(hi)))`, to the last tick there is where its end lies past
+/// it. None where its start does.
 fn piece_image(s: &MapSegment, lo: Tick, hi: Tick) -> Option<TickSpan> {
     let (w, _) = s.line(i128::from(lo.0))?;
     let end = s.line_ceil(i128::from(hi.0))?;
-    TickSpan::new(tick(w)?, tick(end)?)
+    TickSpan::new(tick(w)?, tick(end.min(i128::from(i64::MAX)))?)
 }
 
 fn tick(v: i128) -> Option<Tick> {

@@ -20,11 +20,11 @@ use crate::keep_files::again;
 use crate::keep_lost::{open, open_read, piece, pieces};
 use crate::keep_window::{MIB, begin, begin_with, push, read, rx_id, set, window};
 
-fn tick(n: u64) -> Tick {
+pub(crate) fn tick(n: u64) -> Tick {
     Tick(i64::try_from(10 * n).expect("small"))
 }
 
-fn keep_of(store: &Store, (run, track): (RunId, TrackId), span: TickSpan) {
+pub(crate) fn keep_of(store: &Store, (run, track): (RunId, TrackId), span: TickSpan) {
     let stretch = KeptStretchOwned {
         run,
         spans: vec![KeptSpan { track, span }],
@@ -36,16 +36,16 @@ fn keep_of(store: &Store, (run, track): (RunId, TrackId), span: TickSpan) {
     store.call(CallOwned::KeptStretch(stretch)).expect("kept");
 }
 
-fn keep(store: &Store, run: RunId, from: u64, to: u64) {
+pub(crate) fn keep(store: &Store, run: RunId, from: u64, to: u64) {
     keep_of(store, (run, rx_id()), TickSpan::new(tick(from), tick(to)).expect("a span"));
 }
 
-fn now(store: &Store, run: RunId) -> KeepNow {
+pub(crate) fn now(store: &Store, run: RunId) -> KeepNow {
     store.keep_now((run, rx_id())).expect("a track of its own")
 }
 
 /// What `look` gives once it gives something: another thread works for it.
-fn until<T>(mut look: impl FnMut() -> Option<T>) -> T {
+pub(crate) fn until<T>(mut look: impl FnMut() -> Option<T>) -> T {
     loop {
         if let Some(found) = look() {
             return found;
@@ -55,7 +55,7 @@ fn until<T>(mut look: impl FnMut() -> Option<T>) -> T {
 }
 
 /// The items gone, by the rule and with the memory of a writer that stopped; each of `0..to` is there once or in one of them.
-fn gone(store: &Store, to: u64) -> (BTreeSet<u64>, BTreeSet<u64>) {
+pub(crate) fn gone(store: &Store, to: u64) -> (BTreeSet<u64>, BTreeSet<u64>) {
     let (items, holes) = read(store);
     let (mut by_rule, mut from_memory) = (BTreeSet::new(), BTreeSet::new());
     for h in holes {
@@ -260,50 +260,6 @@ fn followers_and_copies_take_pieces_in_any_order() {
     assert_eq!(look(&reader, &kept, "closed"), all);
     copier.take(&measure.measure().expect("measured"));
     assert_eq!(look(&open_read(copy.path()), &kept, "the copy closed"), all);
-}
-
-/// A disk that refuses a piece as the run is closed: the close says so, what was written before stays, and the rest is a hole that
-/// says why.
-#[test]
-fn a_close_on_a_full_disk_says_what_did_not_fit() {
-    let root = tempfile::tempdir().expect("scratch");
-    let log = OpLog::of(root.path());
-    let store = open(root.path());
-    let mut options = RunOptions::deterministic();
-    options.cut.bytes = Bytes::new(MIB);
-    let mut w = begin_with(&store, EventsChain::Pieces, options);
-    let run = w.id();
-    set(&store, run, rx_id(), Some(window(None, Some(64 * MIB))));
-    push(&mut w, 0, 9000);
-    let mut part = piece(root.path(), run, 4).into_os_string();
-    part.push(".part");
-    log.refuse_syncs_of(Path::new(&part));
-    w.close(CloseAs::Closed).expect_err("the disk refused");
-    assert_eq!(pieces(root.path(), run), [0, 1, 2, 3], "those before it are there, and no part of it");
-    let (by_rule, lost) = gone(&store, 9000);
-    assert!(by_rule.is_empty());
-    let first = *lost.first().expect("some");
-    assert!(first > 2000 && lost.contains(&8999), "{first}");
-    let why = |store: &Store| -> Vec<KeepHoleWhy> { store.dropped_by_rules(run, rx_id()).iter().map(|h| h.why).collect() };
-    assert!(why(&store).iter().all(|w| *w == KeepHoleWhy::NotOnDisk(NotOnDisk::DiskRefused)));
-    let counted = |store: &Store| -> u64 {
-        let read = store.overview((run, rx_id()), TickSpan::new(Tick(0), Tick(i64::MAX)).expect("a span"), std::num::NonZeroU32::MIN);
-        read.spans().iter().map(|s| s.count).sum()
-    };
-    assert_eq!(counted(&store), lost.len() as u64, "what did not fit leaves its overview");
-    let has = |first, end| store.has_overview((run, rx_id()), (first, end));
-    assert!(
-        has(8999, 9000) && has(0, 9000) && !has(0, 1) && !has(9000, 9001),
-        "of what went, and of nothing else"
-    );
-    assert!(!store.has_overview((run, TrackId(1)), (0, 9000)), "nor of another track");
-    assert_eq!(now(&store, run).in_memory, Bytes::new(0));
-    drop(store);
-    drop(log);
-    let store = open(root.path());
-    assert_eq!(gone(&store, 9000).1, lost, "opened anew, the same");
-    assert_eq!(counted(&store), lost.len() as u64, "opened anew, its overview too");
-    store.close().expect("closed");
 }
 
 /// A piece that the disk refuses while the run is written stays in memory and is told, and moves once the disk takes it.

@@ -234,7 +234,7 @@ impl Changes<'_> {
     fn take_put(&mut self, at: FactRef) -> Result<(), StoreError> {
         // a store that fails says so again with the withdrawal
         drop(self.call(CallOwned::Revert(Revert { of: EntryRef::Fact(at) })));
-        let left = self.store.project().state().puts.remove(&at);
+        let left = self.store.project().state().puts.get(&at).cloned();
         match left {
             Some(put) => self.call(CallOwned::Withdraw(WithdrawOwned { put: at, tracks: put.tracks.into_iter().collect() })),
             None => Ok(()),

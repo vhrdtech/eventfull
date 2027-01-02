@@ -805,7 +805,7 @@ pub(crate) fn graph_of(
         if !of_modules.is_empty() {
             // the runs a module made say nothing of the pair, those beneath them go on
             if let Some(held) = Arc::make_mut(&mut shown).get_mut(&crate::LaneTrack::of(track)) {
-                held.retain(|l| !by_module(l.run));
+                Arc::make_mut(held).retain(|l| !by_module(l.run));
             }
             let why = LeftOutWhy::Track { track };
             left_out.push(MapLeftOut { from, to, runs: of_modules.iter().copied().collect(), why });
@@ -826,9 +826,9 @@ pub(crate) fn graph_of(
             None => track_estimate(&timeline, *track, *from, *to)?,
             Some(of) => {
                 let lane = crate::LaneTrack::of(*track);
-                let mut layers = shown.get(&lane).cloned().unwrap_or_default();
-                layers.retain(|l| of.contains(&l.run));
-                let alone = Timeline::without_routes(Arc::clone(inner), Arc::new(BTreeMap::from([(lane, layers)])));
+                let held = shown.get(&lane).into_iter().flat_map(|l| l.iter());
+                let layers: Vec<_> = held.filter(|l| of.contains(&l.run)).cloned().collect();
+                let alone = Timeline::without_routes(Arc::clone(inner), Arc::new(BTreeMap::from([(lane, Arc::new(layers))])));
                 track_estimate(&alone, *track, *from, *to)?
             }
         };

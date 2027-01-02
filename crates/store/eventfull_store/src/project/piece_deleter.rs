@@ -68,14 +68,10 @@ impl Job {
         Self { dir, seqs: seqs.into(), work: Work::Move(held), told }
     }
 
-    /// Move every piece of `held` to folder `dir` now, oldest first, up to the first that fails; and where that is heard.
-    pub(crate) fn moving_all(
-        (dir, held): (PathBuf, HeldPieces),
-        told: Weak<OwnTold>,
-    ) -> Result<(Self, Receiver<Result<(), StoreError>>), StoreError> {
+    /// Move the pieces `seqs` of `held` to folder `dir` now, in this order, up to the first that fails; and where that is heard.
+    fn moving_now((dir, held): (PathBuf, HeldPieces), seqs: Vec<u64>, told: Weak<OwnTold>) -> (Self, Receiver<Result<(), StoreError>>) {
         let (done, heard) = sync_channel(1);
-        let seqs = held.seqs()?.into();
-        Ok((Self { dir, seqs, work: Work::MoveNow(held, done), told }, heard))
+        (Self { dir, seqs: seqs.into(), work: Work::MoveNow(held, done), told }, heard)
     }
 
     fn is_delete(&self) -> bool {
@@ -165,14 +161,13 @@ impl Deleter {
         Ok(())
     }
 
-    /// Move every piece of `held` to folder `dir`, and wait for it. A move of some of them under way ends first, and none is begun
-    /// after it. Those not moved stay in `held`, and the error says why.
-    pub(crate) fn move_all(&self, (dir, held): (&Path, &HeldPieces), told: Weak<OwnTold>) -> Result<(), StoreError> {
-        self.end_moves(dir);
-        if held.seqs()?.is_empty() {
+    /// Move the pieces `seqs` of `held` to folder `dir`, in this order, and wait for it; one that is not there any more is passed over.
+    /// Those not moved stay in `held`, and the error says why. The caller ended the moves given before ([Self::end_moves]).
+    pub(crate) fn move_now(&self, (dir, held): (&Path, &HeldPieces), seqs: Vec<u64>, told: Weak<OwnTold>) -> Result<(), StoreError> {
+        if seqs.is_empty() {
             return Ok(());
         }
-        let (job, heard) = Job::moving_all((dir.to_path_buf(), held.clone()), told)?;
+        let (job, heard) = Job::moving_now((dir.to_path_buf(), held.clone()), seqs, told);
         self.give(job)?;
         let ended = || std::io::Error::other("the thread that moves pieces ended");
         heard.recv().unwrap_or_else(|_| Err(crate::error::io("moving pieces to", dir)(ended())))

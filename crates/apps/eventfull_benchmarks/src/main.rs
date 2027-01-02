@@ -30,6 +30,8 @@
 //!   with a reader that stops following (`--writer`: the writer alone).
 //! - `keep-rules [holes|late|push]`: questions over up to 100 000 holes that keep rules left, ns each, entry bytes of late items, and MB/s of samples
 //!   pushed into a project in memory.
+//! - `keep-soak DIR [SECONDS | check] [--window-on-disk] [--slow-judge]`: a series under a keep rule recorded at a rate, a row
+//!   a minute, then read back bit for bit (`keep_soak.rs` has the settings).
 //! - `summary-kernel`: a single-pass summary kernel for complex i16 nodes against ww_tape's `SeriesSummaries::push`.
 //! - `repeating`: the store's repeat finder on 10 M items at depth 4 and 64, against the time budgets its tests had.
 //! - `bank [SCRATCH]`: a simulation of 10,000 signals as a bank of digital signals (CORE-284): time to write a change,
@@ -62,6 +64,8 @@
 //!   events, a state and a series track at growing lengths, and what its caches took per refresh (CORE-199).
 //! - `history [SCRATCH] [TABLE]`: opens of a project against the runs removed from it, a track's layers and coverage against
 //!   its puts, an open to read and a catalogue against the runs, questions asked of an unchanged store ([history]).
+//! - `many-runs [SCRATCH]`: a run begun, written, closed and put by one open store at 100, 1,000 and 4,000 runs (`RUNS=`), and the
+//!   timeline asked for after it: time and bytes read of each step (CORE-289).
 //! - `inputs [SCRATCH]`: items read through a run's writer from a source in the same process, its lineage kept and
 //!   not, over chunk sizes and up to 512 Ki items (`N=` sets the largest count).
 //! - `lineage [SCRATCH]`: `context_at` and `read_by` per call against the runs in the root, and `verify_lineage` per
@@ -116,10 +120,12 @@ mod heatmap_lane;
 mod history;
 mod inputs;
 mod keep_rules;
+mod keep_soak;
 mod late_items;
 mod lineage;
 mod live;
 mod live_stream;
+mod many_runs;
 mod media_read;
 mod memory_run;
 mod packet_index;
@@ -578,6 +584,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;
         }
         Some("selfperf") => selfperf::run(args.get(2).map_or(".", String::as_str))?,
+        Some("keep-soak") => keep_soak::run(args.get(2..).unwrap_or_default())?,
         Some("keep-rules") => keep_rules::run(args.get(2).map(String::as_str))?,
         Some("memory-run") => {
             let writer = args.get(2).map(String::as_str) == Some("--writer");
@@ -605,6 +612,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
         Some("refresh-cost") => refresh_cost::run(args.get(2).map_or(".", String::as_str))?,
         Some("project-open") => project_open::run(args.get(2).map_or(".", String::as_str))?,
+        Some("many-runs") => many_runs::run(args.get(2).map_or(".", String::as_str))?,
         Some("history") => history::run(args.get(2).map_or(".", String::as_str), args.get(3).map(String::as_str))?,
         Some("store-open") => store_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-open-runs") => store_open::many(args.get(2).map_or(".", String::as_str), args.get(3).map_or("500", String::as_str))?,

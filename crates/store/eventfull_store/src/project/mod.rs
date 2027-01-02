@@ -37,6 +37,7 @@ use ww_tape::{
 use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::attachments::AttachmentLimits;
+use crate::close_waits::OnRefused;
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
 use crate::files::{FileSystem, StoreFiles, away};
@@ -973,14 +974,30 @@ impl ProjectFile {
     /// leaves the file's bytes as they were, except a last piece a stopped writer left unclosed, which it closes.
     ///
     /// A gather at the close ([ProjectOptions::gather]) that fails fails no close; [Self::close_told] tells of it.
-    pub fn close(self) -> Result<(), StoreError> {
+    ///
+    /// Where the disk refuses what runs have in memory only, the error is [StoreError::CloseWaits] and the project stays open: call
+    /// again once there is room ([RunWriter::close](crate::RunWriter::close)), or give the data up
+    /// ([Self::close_losing_unwritten]). So it does where a run with such data can't be closed for another reason, which the error is.
+    pub fn close(&self) -> Result<(), StoreError> {
         self.close_told().map(drop)
     }
 
     /// [Self::close], telling what the gather at the close did.
-    pub fn close_told(self) -> Result<ProjectClosed, StoreError> {
+    pub fn close_told(&self) -> Result<ProjectClosed, StoreError> {
         let _hushed = self.inner.marks().hush();
-        self.inner.close_told()
+        self.inner.close_told(OnRefused::Wait)
+    }
+
+    /// [Self::close_told], and data that the disk refuses is lost for good, named as holes
+    /// ([RunWriter::close_losing_unwritten](crate::RunWriter::close_losing_unwritten)).
+    pub fn close_losing_unwritten(&self) -> Result<ProjectClosed, StoreError> {
+        let _hushed = self.inner.marks().hush();
+        self.inner.close_told(OnRefused::Lose)
+    }
+
+    /// What closes that the disk refused have left to write now, of every run; None where no close waits.
+    pub fn close_waits(&self) -> Option<crate::CloseWaits> {
+        self.inner.close_waits()
     }
 }
 
@@ -1627,37 +1644,15 @@ impl ProjectInner {
         self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// What [Self::layers_apart] rests on as of now: the entries applied, also those not shown yet, and the
-    /// memory-only tracks.
-    pub(crate) fn layers_stamp(&self) -> crate::kept_timeline::ProjectStamp {
-        crate::kept_timeline::ProjectStamp {
-            version: self.version.load(std::sync::atomic::Ordering::Acquire),
-            memory: self.memory_tracks().runs_by_track(),
-        }
+    /// How many entries this open applied, also those a project open to read does not show yet.
+    pub(crate) fn applied_version(&self) -> u64 {
+        self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The layers of every track some put shows, oldest first, with the layers of each project in `apart` kept apart
     /// ([ProjectModel::layers_apart](eventfull_core::ProjectModel::layers_apart)): one list per part of a track.
-    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>> {
-        // the memory-only tracks are shown wherever their runs are put: no entry names them
-        let memory = self.memory_tracks().runs_by_track();
-        let w = self.lock();
-        let mut layers = BTreeMap::new();
-        for track in w.model.shown_tracks() {
-            for (project, l) in w.model.layers_apart(track, &apart.as_set()) {
-                layers.insert(crate::LaneTrack { track, project, run: None }, l);
-            }
-        }
-        for (track, runs) in memory {
-            let mut shown: BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>> = BTreeMap::new();
-            for l in w.model.run_layers(&runs) {
-                shown.entry(crate::LaneTrack::of_layer(track, &l, apart)).or_default().push(l);
-            }
-            for (lane, l) in shown {
-                layers.entry(lane).or_insert(l);
-            }
-        }
-        layers
+    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> Arc<crate::kept_timeline::LaneLayers> {
+        self.layers_as_of(apart, &self.layers_stamp()).layers
     }
 
     /// The puts on top of `tracks` now: the newest layer of each and those concurrent with it, each once. A put over
@@ -2140,38 +2135,43 @@ impl ProjectInner {
 
     /// Note the writer of a run written into the project, for its close.
     pub(crate) fn register(&self, writer: std::sync::Weak<crate::write::Shared>) {
-        let mut writers = self.writers.held("no panic holds the project's list of writers");
+        let mut writers = self.writers.held(WRITERS_HELD);
         writers.retain(|w| w.strong_count() > 0);
         writers.push(writer);
     }
 
     /// Whether a writer of run `run` is held in this process, its run closed or not.
     pub(crate) fn has_writer(&self, run: RunId) -> bool {
-        let writers = self.writers.held("no panic holds the project's list of writers");
+        let writers = self.writers.held(WRITERS_HELD);
         writers.iter().filter_map(std::sync::Weak::upgrade).any(|shared| shared.id == run)
     }
 
-    /// Whether a writer of a run is held in this process and not closed, whatever the project's entries say of the run.
+    /// Whether a writer of a run is held in this process and not closed, whatever the project's entries say of the run; one whose
+    /// close waits is not.
     pub(crate) fn has_open_writer(&self) -> bool {
-        let writers = self.writers.held("no panic holds the project's list of writers");
-        let open = |w: Arc<crate::write::Shared>| !w.closed.load(std::sync::atomic::Ordering::Acquire);
+        let writers = self.writers.held(WRITERS_HELD);
+        let open = |w: Arc<crate::write::Shared>| w.check_open().is_ok() || w.is_waiting();
         writers.iter().filter_map(std::sync::Weak::upgrade).any(open)
     }
 
     /// Close the project, see [ProjectFile::close]. A second close does nothing.
     pub(crate) fn close(&self) -> Result<(), StoreError> {
-        self.close_told().map(drop)
+        self.close_told(OnRefused::Wait).map(drop)
     }
 
-    /// [Self::close], telling what the gather at it did.
-    pub(crate) fn close_told(&self) -> Result<ProjectClosed, StoreError> {
-        let writers: Vec<_> = std::mem::take(&mut *self.writers.held("no panic holds the project's list of writers"));
+    /// [Self::close], telling what the gather at it did. Where a run's close waits ([StoreError::CloseWaits]) the project stays open.
+    pub(crate) fn close_told(&self, on_refused: OnRefused) -> Result<ProjectClosed, StoreError> {
+        self.write_all_windows(on_refused)?;
         let mut first_error = None;
-        for shared in writers.iter().filter_map(std::sync::Weak::upgrade) {
-            if let Err(e) = end_writer(&shared) {
-                first_error.get_or_insert(e);
+        for shared in self.writers_held() {
+            match end_writer(&shared, on_refused) {
+                // of a run begun meanwhile: every other one had its window written above
+                Err(e @ StoreError::CloseWaits(_)) => return Err(e),
+                Err(e) => _ = first_error.get_or_insert(e),
+                Ok(()) => {}
             }
         }
+        self.writers.held(WRITERS_HELD).clear();
         let gathered = if first_error.is_some() {
             self.end_mux().map(|()| None)
         } else {
@@ -2213,17 +2213,24 @@ impl std::ops::Deref for MuxRef<'_> {
     }
 }
 
+const WRITERS_HELD: &str = "no panic holds the project's list of writers";
+
 /// End the run `shared` writes at the project's close: closed, or aborted when a handle of one of its tracks is out
 /// (what that handle holds is not in the file). A run ended before is left as it is.
-fn end_writer(shared: &crate::write::Shared) -> Result<(), StoreError> {
-    if shared.check_open().is_err() {
+fn end_writer(shared: &crate::write::Shared, on_refused: OnRefused) -> Result<(), StoreError> {
+    if shared.has_ended() {
         return Ok(());
     }
-    match shared.end(crate::write::Ending::Closed) {
-        Err(StoreError::Refused(Refused::TrackHeld { .. })) => shared
-            .end(crate::write::Ending::Aborted("the project closed while a handle of the run was out"))
-            .map(drop),
-        r => r.map(drop),
+    closed_or_aborted(|how| shared.end(how, on_refused)).map(drop)
+}
+
+/// `end` of a run as closed, or as aborted when a handle of one of its tracks is out.
+fn closed_or_aborted<T>(end: impl Fn(crate::write::Ending<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
+    match end(crate::write::Ending::Closed) {
+        Err(StoreError::Refused(Refused::TrackHeld { .. })) => {
+            end(crate::write::Ending::Aborted("the project closed while a handle of the run was out"))
+        }
+        r => r,
     }
 }
 
@@ -3072,6 +3079,7 @@ pub(crate) mod attachments;
 pub(crate) mod blob_parts;
 mod bytes;
 mod bytes_told;
+mod close_windows;
 pub(crate) mod compact;
 mod ends;
 mod gather;
