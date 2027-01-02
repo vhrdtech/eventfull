@@ -4348,6 +4348,7 @@ dependencies = [
  "example_capture",
  "example_rf",
  "libm",
+ "proptest",
  "shrink_wrap",
  "tempfile",
  "ve_chart",

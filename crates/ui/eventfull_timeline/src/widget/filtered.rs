@@ -2,9 +2,9 @@
 
 use eventfull_core::ItemRef;
 use eventfull_store::LaneTrack;
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Moment, Tick};
 use eventfull_view::filter::{FilterState, LaneFilter, MatchEnds, NoMatch};
-use eventfull_view::{Direction, ViewState};
+use eventfull_view::{Direction, MomentSpan, ViewState};
 
 use super::Timeline;
 use super::layers::Part;
@@ -52,9 +52,24 @@ impl Timeline {
         track: impl Into<LaneTrack>,
         dir: Direction,
     ) -> Result<(Option<ItemRef>, Tick), NoMatch> {
+        self.find_match_moment(view, track, dir).map(|(item, at)| (item, at.floor()))
+    }
+
+    /// As [Self::find_match], with the exact place of its start: for a host's
+    /// [step_match_moment](eventfull_view::CommandEnv::step_match_moment).
+    ///
+    /// # Errors
+    ///
+    /// As [Self::find_match].
+    pub fn find_match_moment(
+        &mut self,
+        view: &ViewState,
+        track: impl Into<LaneTrack>,
+        dir: Direction,
+    ) -> Result<(Option<ItemRef>, Moment), NoMatch> {
         let track = track.into();
         let filter = self.filters.get(&track).cloned().ok_or(NoMatch::NoFilter)?;
-        let from = view.step_from().map_err(|e| NoMatch::Unread(e.to_string()))?;
+        let from = view.step_from_moment().map_err(|e| NoMatch::Unread(e.to_string()))?;
         let ask = FilterAsk {
             track,
             filter,
@@ -73,15 +88,24 @@ impl Timeline {
     ///
     /// Why it goes nowhere, in the words the lane's own disabled button says; the view stays.
     pub fn jump_to_match(&mut self, view: &mut ViewState, track: impl Into<LaneTrack>, dir: Direction) -> Result<Tick, NoMatch> {
-        let (_, at) = self.find_match(view, track, dir)?;
-        view.reveal(TickSpan::instant(at)).map_err(|e| NoMatch::Unread(e.to_string()))?;
+        self.jump_to_match_moment(view, track, dir).map(Moment::floor)
+    }
+
+    /// As [Self::jump_to_match], and answers the exact place of the cursor.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::jump_to_match].
+    pub fn jump_to_match_moment(&mut self, view: &mut ViewState, track: impl Into<LaneTrack>, dir: Direction) -> Result<Moment, NoMatch> {
+        let (_, at) = self.find_match_moment(view, track, dir)?;
+        view.reveal_moment(MomentSpan::instant(at)).map_err(|e| NoMatch::Unread(e.to_string()))?;
         Ok(at)
     }
 }
 
 /// The match of `ends` in `dir` as an item of `track`.
-fn item_found(ends: &MatchEnds, track: LaneTrack, dir: Direction) -> Result<(Option<ItemRef>, Tick), NoMatch> {
-    let (item, at) = ends.found(dir)?;
+fn item_found(ends: &MatchEnds, track: LaneTrack, dir: Direction) -> Result<(Option<ItemRef>, Moment), NoMatch> {
+    let (item, at) = ends.found_moment(dir)?;
     Ok((item.map(|(run, ordinal)| ItemRef { run, track: track.track, ordinal }), at))
 }
 

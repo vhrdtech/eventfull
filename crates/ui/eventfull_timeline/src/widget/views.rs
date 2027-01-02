@@ -615,7 +615,10 @@ impl super::Timeline {
             Some(h) if !h.items.is_empty() && mods.command => h.items.iter().fold(current.clone(), |s, i| s.toggled(*i)),
             Some(h) if !h.items.is_empty() => eventfull_view::Selection::new(h.items.iter().copied(), None),
             Some(ViewHit { span: Some(span), .. }) => match (mods.shift, sources.is_empty()) {
-                (true, true) => current.with_range(current.range().map_or(*span, |r| r.hull(*span))),
+                (true, true) => {
+                    let span = (*span).into();
+                    current.with_range_moments(current.range_moments().map_or(span, |r| r.hull(span)))
+                }
                 (true, false) => {
                     current.extended_to(span.end(), span.start(), sources.iter().map(|l| self.shown.tracks.track_of(*l).track))
                 }

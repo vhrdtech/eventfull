@@ -36,10 +36,11 @@ pub use text::{
     dmy_label, dmy_prefix, exact_digits, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
 };
 
-use eventfull_time::{Clock, ClockOrigin, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, Moment, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{IdleMode, Orientation, Piece, TimeAxis};
+use crate::moments::MomentSpan;
 use crate::spans::{Spans, gallop, within};
 use crate::time_text::{HeldExtent, duration_of, duration_on};
 
@@ -980,8 +981,38 @@ fn compact_offsets(placed: impl Iterator<Item = (Instant, f64)>, offsets: &Offse
     }
 }
 
+/// The exact places of what a [RulerInput] gives in whole ticks (TL-396).
+///
+/// They say where the cursor's flag, the selection and the reference are drawn; the ruler's texts and the combs that count
+/// from them go by the whole ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RulerMoments {
+    /// The cursor.
+    pub cursor: Option<Moment>,
+    /// The selected range.
+    pub selection: Option<MomentSpan>,
+    /// Where play began, while offsets count from it.
+    pub played_from: Option<Moment>,
+}
+
+impl RulerMoments {
+    /// The whole ticks of `input`.
+    fn of(input: &RulerInput) -> Self {
+        Self {
+            cursor: input.cursor.map(Moment::at),
+            selection: input.selection.map(MomentSpan::from),
+            played_from: input.played_from.map(Moment::at),
+        }
+    }
+}
+
 /// The ruler over `axis`, its labels fitted by `fit`.
 pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayout {
+    layout_at(axis, (input, &RulerMoments::of(input)), fit)
+}
+
+/// As [layout], its marks at the exact places `at`, one for each of `input`'s it holds.
+pub fn layout_at(axis: &TimeAxis, (input, at): (&RulerInput, &RulerMoments), fit: &LabelFit) -> RulerLayout {
     let clock = input.clock;
     let g = axis.grid();
     let len = axis.len_px().min(RULER_LEN_PX_MAX);
@@ -1005,7 +1036,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let (wall_ladder, off_ladder) = (ladder(g, calendar), ladder(g, false));
     let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
-    let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, input);
+    let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, (input, at));
     let offsets = Offsets::new(g, ref_at, &runs, input.style);
 
     let dmy = calendar && input.date == DateStyle::DayMonthYear;
@@ -1282,16 +1313,17 @@ struct Anchors {
     sel: Option<Sel>,
 }
 
-/// The cursor, the offsets' reference and the selection of `input` on `axis`.
-fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
+/// The cursor, the offsets' reference and the selection of `input` on `axis`, at the exact places `exact`.
+fn anchors(axis: &TimeAxis, (input, exact): (&RulerInput, &RulerMoments)) -> Anchors {
     let (clock, g) = (input.clock, axis.grid());
-    let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.offset_of(clock, t)?)));
+    let place = |t: Option<Tick>, m: Option<Moment>| Some((g.tick(t?), axis.offset_of_moment(clock, m?)?));
+    let cursor = place(input.cursor, exact.cursor);
     let at = |t: Tick| axis.offset_of(clock, t).map(|s| (g.tick(t), s));
     let pinned = match input.reference {
         OffsetReference::Pinned(t) => at(t),
         _ => None,
     };
-    let played = input.played_from.and_then(at);
+    let played = place(input.played_from, exact.played_from);
     let (reference, ref_at, reference_along) = match (input.reference, cursor, pinned) {
         (OffsetReference::Pinned(_), _, Some((t, s))) => (Reference::Pinned, t, axis.along_at(s)),
         (OffsetReference::CursorElseStart, _, _) if let Some((t, s)) = played => (Reference::PlayStart, t, axis.along_at(s)),
@@ -1299,7 +1331,8 @@ fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
         _ => (Reference::WindowStart, axis.instant_ceil(axis.start()), Some(0.0)),
     };
     let sel = input.selection.and_then(|s| {
-        let (a, b) = (axis.offset_of(clock, s.start())?, axis.offset_of(clock, s.end())?);
+        let at = exact.selection?;
+        let (a, b) = (axis.offset_of_moment(clock, at.start())?, axis.offset_of_moment(clock, at.end())?);
         let (along0, along1) = (axis.along_clamped(a), axis.along_clamped(b));
         let (start, end) = (g.tick(s.start()), g.tick(s.end()));
         let units = g.units(g.sub(end, start));

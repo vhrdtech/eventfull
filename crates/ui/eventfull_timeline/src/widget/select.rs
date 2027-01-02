@@ -10,7 +10,7 @@
 
 use egui::Ui;
 use eventfull_core::ItemRef;
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Moment, TickSpan};
 use eventfull_view::arrange::{Arrangement, Hit};
 use eventfull_view::{SELECTION_ITEMS_MAX, Selection, SelectionError, ViewState};
 
@@ -47,14 +47,14 @@ impl Timeline {
         Some(result)
     }
 
-    /// A click at `tick` on the lane `hit` names selects as the table in this module says; `before` is the cursor before
+    /// A click at `at` on the lane `hit` names selects as the table in this module says; `before` is the cursor before
     /// the click, where a Shift-click without a range starts one.
     pub(super) fn select_click(
         &mut self,
         ui: &Ui,
         view: &mut ViewState,
         (a, hit): (&Arrangement, &Hit),
-        (tick, before): (Tick, Option<Tick>),
+        (at, before): (Moment, Option<Moment>),
     ) {
         let Hit::Lane { slot, .. } = *hit else { return };
         let Some(s) = a.slots.get(slot) else { return };
@@ -67,7 +67,9 @@ impl Timeline {
                 Some(span) => Selection::range_on(span, [under.track.track]),
                 None => self.items_click((mods.shift, mods.command), current, &under),
             },
-            None if mods.shift => current.extended_to(tick, before.unwrap_or(tick), s.tracks().iter().map(|l| tracks.track_of(*l).track)),
+            None if mods.shift => {
+                current.extended_to_moment(at, before.unwrap_or(at), s.tracks().iter().map(|l| tracks.track_of(*l).track))
+            }
             None if mods.command => return,
             None => {
                 self.anchor_item = None;

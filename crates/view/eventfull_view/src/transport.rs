@@ -22,6 +22,7 @@ use eventfull_store::Missed;
 use eventfull_time::FloatSecs;
 use shrink_wrap::prelude::*;
 
+use crate::moments::Exact;
 use crate::running::Course;
 
 /// The top speed a transport starts with, in times real time: J and L step up to it each way.
@@ -267,10 +268,10 @@ pub struct Transport {
     pub(crate) course: Option<Course>,
     /// While playing: where the playhead stood when play began or the person last put the cursor; none until the next
     /// playhead move takes it, and while paused.
-    pub(crate) from: Option<eventfull_time::Tick>,
+    pub(crate) from: Option<Exact>,
     /// Where the last play began, kept over a pause: where Stop puts the playhead back (TL-237). None before any
     /// play, and once the person puts the cursor while paused.
-    pub(crate) started: Option<eventfull_time::Tick>,
+    pub(crate) started: Option<Exact>,
     /// Whether play stops at the end of a recorded stretch (TL-359); only while playing.
     stretch: bool,
     /// The end it stops at; none until the next playhead move finds it, and while play goes on.

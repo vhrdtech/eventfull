@@ -138,8 +138,8 @@ fn washed(origin: Pos2, (input, selection): (&WindowInput, &Selection), (markers
 pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, view: &ViewState) {
     let a = input.arrangement;
     let Some(along) = view
-        .skim_elsewhere()
-        .and_then(|t| input.axis.offset_of(view.clock(), t))
+        .skim_elsewhere_moment()
+        .and_then(|m| input.axis.offset_of_moment(view.clock(), m))
         .and_then(|s| input.axis.along_at(s))
     else {
         return;

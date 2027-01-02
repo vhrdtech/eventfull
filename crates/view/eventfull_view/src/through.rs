@@ -1,8 +1,12 @@
 //! A view's link to a context on another clock (API-7): its times cross a two-way clock map both ways.
+//!
+//! The cursor, the skim and the range's ends cross exactly (TL-396); the whole ticks beside them are those a whole tick
+//! always crossed to: the nearest for a point, outward for a range.
 
-use eventfull_time::{At, AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{At, AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Moment, Rounding, Tick, TickSpan};
 
-use crate::context::Skim;
+use crate::context::ViewId;
+use crate::moments::{Exact, MomentSpan};
 use crate::window::Window;
 
 /// What the context holds that this view's map does not reach: shown as off the view, never moved to the map's edge.
@@ -22,9 +26,9 @@ pub struct OffMap {
 /// keeps the view's own value, so a round trip through the map never moves it by a rounding.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Seen {
-    pub(crate) cursor: Option<Tick>,
-    pub(crate) skim: Option<Skim>,
-    pub(crate) range: Option<TickSpan>,
+    pub(crate) cursor: Option<Exact>,
+    pub(crate) skim: Option<(Exact, Option<ViewId>)>,
+    pub(crate) range: Option<MomentSpan>,
     pub(crate) window: Option<Window>,
 }
 
@@ -54,22 +58,22 @@ impl Through {
     }
 
     /// `t` of the view's clock on the context's, none where the map has no segment or the image leaves `i64`.
-    pub(crate) fn tick_out(&self, t: Tick) -> Option<Tick> {
-        cross_tick(&self.to_context, t)
+    pub(crate) fn place_out(&self, t: Exact) -> Option<Exact> {
+        cross_place(&self.to_context, t)
     }
 
     /// `t` of the context's clock on the view's.
-    pub(crate) fn tick_in(&self, t: Tick) -> Option<Tick> {
-        cross_tick(&self.from_context, t)
+    pub(crate) fn place_in(&self, t: Exact) -> Option<Exact> {
+        cross_place(&self.from_context, t)
     }
 
-    /// A range of the view's clock on the context's, rounded outward.
-    pub(crate) fn span_out(&self, s: TickSpan) -> Option<TickSpan> {
+    /// A range of the view's clock on the context's: in whole ticks, rounded outward, and exactly.
+    pub(crate) fn span_out(&self, s: MomentSpan) -> Option<(TickSpan, MomentSpan)> {
         cross_span(&self.to_context, s)
     }
 
-    /// A range of the context's clock on the view's, rounded outward.
-    pub(crate) fn span_in(&self, s: TickSpan) -> Option<TickSpan> {
+    /// A range of the context's clock on the view's, as [Self::span_out].
+    pub(crate) fn span_in(&self, s: MomentSpan) -> Option<(TickSpan, MomentSpan)> {
         cross_span(&self.from_context, s)
     }
 
@@ -88,14 +92,29 @@ fn cross_tick(map: &ClockMap, t: Tick) -> Option<Tick> {
     map.convert(At::new(map.from(), t), Rounding::NearestEven).ok().map(|m| m.at.tick)
 }
 
+/// `m` through `map`, as it comes where the map rounds it; none where no segment holds it or it leaves `i64`.
+fn cross_moment(map: &ClockMap, m: Moment) -> Option<Moment> {
+    map.convert_moment(map.from(), m).ok().map(|m| m.moment)
+}
+
+/// `t` through `map`: the nearest tick of a whole one, the tick at or below any other, and the exact place.
+fn cross_place(map: &ClockMap, t: Exact) -> Option<Exact> {
+    let moment = cross_moment(map, t.moment())?;
+    if !t.is_whole() {
+        return Some(moment.into());
+    }
+    Some(Exact::of_image(cross_tick(map, t.tick())?, moment))
+}
+
 /// Both ends of `s` through `map`, the start rounded down and the end up; an instant stays one. None where an end lies
 /// in no segment: a range is never cut to the part the map holds.
-fn cross_span(map: &ClockMap, s: TickSpan) -> Option<TickSpan> {
-    if s.is_instant() {
-        return cross_tick(map, s.start()).and_then(|t| TickSpan::new(t, t));
-    }
-    let end = |t: Tick, r: Rounding| map.convert(At::new(map.from(), t), r).ok().map(|m| m.at.tick);
-    TickSpan::new(end(s.start(), Rounding::Floor)?, end(s.end(), Rounding::Ceil)?)
+fn cross_span(map: &ClockMap, s: MomentSpan) -> Option<(TickSpan, MomentSpan)> {
+    let exact = MomentSpan::new(cross_moment(map, s.start())?, cross_moment(map, s.end())?)?;
+    let ticks = match s.whole().filter(|s| s.is_instant()) {
+        Some(at) => TickSpan::instant(cross_tick(map, at.start())?),
+        None => exact.ticks(),
+    };
+    Some((ticks, exact))
 }
 
 /// `w`, a window of clock `from`, through `map` on clock `to`: its middle through the segment that holds it, its span

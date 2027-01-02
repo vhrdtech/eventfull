@@ -159,7 +159,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-27 sub-ns-timebase**
   - Each track counts ticks of its own exact-rate `Clock` (CORE-62), 1 ps included; a run defines several
     (`RunWriter::add_clock`).
-  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62).
+  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62). The view's cursor, selection, snaps and jumps hold it (TL-396).
   - A view that ends past a clock's last tick (2 h 34 min at 1 fs) reads up to that tick (`ClockMap::pieces`, `image`).
   - Open: tracks across epochs (`EpochChain`, `WideTick`) for captures past an i64 of ticks (about 106 days at 1 ps).
 - 🚧 **CORE-28 clock-domains**
@@ -4260,7 +4260,8 @@ checked against the code on 3 Dec 2026.
     `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` (`the_track_dropdown_opens_inside_the_popover`,
     `the_gear_sits_beside_the_orientation_switch`)
     and its `view_settings` snapshot.
-  - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
+  - A track on another clock snaps through its run's map, to the exact place (TL-396).
+  - Open: the snap applies to clicks and cursor drags, not to the hover line.
 - ✅ **TL-157 fixed-width-numbers**
   - A series lane's and a heat map's numbers stand still as they change: a place for the sign and for every integer
     digit of the range's larger bound, one count of decimals, one prefix. A value past the bound takes the room it
@@ -4429,6 +4430,17 @@ checked against the code on 3 Dec 2026.
   - Limits: a lane with other tracks laid over it shows what its own track keeps; a lane that shows another run for a while shows none. The sign has no room on a narrow head, whose card says it instead.
   - Where: `eventfull_view/src/holes.rs`, `gone.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.
   - Tested: `eventfull_view/tests/it/holes.rs`, the unit tests of `keep/`; `eventfull_gpu/tests/it/holes.rs`, `overview.rs`; `eventfull_timeline/tests/ui/keep.rs`; `eventfull_store/tests/it/kept.rs`.
+- ✅ **TL-396 exact-places**
+  - The cursor, the skim, the selection's ends, snaps, jumps, steps and a play's start, loop and stop are exact points (`Moment`, CORE-62). They count the view's reference clock. Three edges of a 1 ps clock inside 1 ns are three stops, three snaps and two exact lengths.
+  - Calls in whole ticks stay and see what they saw. A point is the tick at or below it; a range is the ticks around it (`MomentSpan::ticks`), so a reader in ticks misses nothing selected. The exact call has the same name with `_moment` after it.
+  - Setting the tick that the cursor already stands at leaves its exact place, in `ViewState::set_cursor`, `drive` and `Shared::cursor`; `set_cursor_moment(Moment::at(t))` goes to the tick itself. `Shared::cursor_exact` counts only while it belongs to the tick in `Shared::cursor`.
+  - A click, a drag and the skim land on a tick of the finest clock shown that the zoom tells apart (`ViewState::free_moment`). With the reference clock alone, that is the tick they always landed on.
+  - A place converts through its run's map. One that the map rounds is used as rounded. One that it refuses, or that leaves the clock's range, is no stop, no snap and no cursor in a linked view (`OffMap`). It is never moved to the map's edge.
+  - Still in whole ticks, as `eventfull_core` saves ticks: shapes (TL-207), edits of user items, the editor's clipboard and comments. So are the ends of runs and stretches, a run placed by hand on its track's clock, `view.go_to`, and the card where a lane has no data.
+  - A layout saves no cursor and no selection. A host that keeps them has `MomentDef`.
+  - Open: lanes of digital signals jump on the view's clock only; the ruler's and the readout's texts go by whole ticks.
+  - Where: `eventfull_view/src/moments.rs`, `state/mod.rs`, `selection.rs`, `jump.rs`, `snap.rs`, `filter/next.rs`, `context.rs`, `through.rs`, `running.rs`; `eventfull_timeline/src/window/select.rs`, `widget/settings.rs`, `widget/convert.rs`, `widget/list/mod.rs`.
+  - Tested: view `tests/it/fine_clock.rs`; kittest `tests/ui/fine_clock.rs`, on a 1 ps clock and at 2 h 30 min of a 1 fs clock.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

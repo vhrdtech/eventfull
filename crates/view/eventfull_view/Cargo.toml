@@ -75,6 +75,8 @@ eventfull_filter = { workspace = true }
 eventfull_rate = { workspace = true }
 eventfull_series_op = { workspace = true }
 libm = { workspace = true }
+# exact places against whole ticks (tests/it/fine_clock.rs)
+proptest = { workspace = true }
 tempfile = { workspace = true }
 example_capture = { workspace = true }
 example_rf = { workspace = true }

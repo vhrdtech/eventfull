@@ -24,14 +24,15 @@ use eventfull_store::{
     Apart, Came, Catalogue, FieldFacts, LayerPlace, Missed, ReadView, RouteRefused, RunOpener, Store, StoreError, Subscription, TrackFacts,
     TrackShape, Tracks,
 };
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Moment, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, LayerDecoders};
 use eventfull_view::events::{BinCache, CountScale, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph};
 use eventfull_view::filter::{MatchEnds, NoMatch};
 use eventfull_view::icons::{IconTrack, LaneForm, OrientationPart};
-use eventfull_view::jump::{Neighbours, Step, StepClock};
+use eventfull_view::jump::{NeighbourMoments, Step, StepClock, StepMoment};
 use eventfull_view::packets::{PacketLaneInput, RowRule};
 use eventfull_view::series::{Digits, Extents, SeriesBudget, ValueAxisState};
+use eventfull_view::snap::FineClock;
 use eventfull_view::status::StoreFacts;
 use eventfull_view::tape::Tape;
 use eventfull_view::unrecorded::UnrecordedMark;
@@ -314,7 +315,11 @@ pub(crate) struct DrawList {
     pub spans: Vec<(ItemRef, Option<TickSpan>)>,
     /// The snap the request asked for and where it goes: the nearest sample or item, none where the track has none
     /// on the view's clock (TL-156).
-    pub snapped: Option<(SnapAsk, Option<Tick>)>,
+    pub snapped: Option<(SnapAsk, Option<Moment>)>,
+    /// The clocks of the lanes that are not the view's, with their maps to it: the places the pointer may take (TL-396).
+    pub fine: Arc<Vec<FineClock>>,
+    /// The clocks and maps [Self::fine] was made of.
+    fine_of: KeyedMaps,
     /// What the store says of each lane's track the request asked for, for its light (TL-243).
     pub statuses: BTreeMap<LaneTrack, StoreFacts>,
     /// The stretches of each lane on the view's clock that no run of its track recorded, within the project's
@@ -337,8 +342,8 @@ pub(crate) struct DrawList {
 pub(crate) struct JumpAsk {
     /// The lane's track.
     pub track: LaneTrack,
-    /// The tick of the view's clock they count from.
-    pub from: Tick,
+    /// The place on the view's clock they count from.
+    pub from: Moment,
     /// The seconds the window shows, by their bits: how near two items draw as one.
     pub span_bits: u64,
 }
@@ -352,7 +357,7 @@ impl JumpAsk {
     pub fn of(track: LaneTrack, view: &ViewState) -> Result<Self, WindowError> {
         Ok(Self {
             track,
-            from: view.step_from()?,
+            from: view.step_from_moment()?,
             span_bits: view.window().span().get().to_bits(),
         })
     }
@@ -363,8 +368,8 @@ impl JumpAsk {
 pub(crate) struct Jump {
     /// What they were asked for.
     pub ask: JumpAsk,
-    /// The ticks they go to, or why the track did not read.
-    pub ends: Result<Neighbours, String>,
+    /// The places they go to, or why the track did not read.
+    pub ends: Result<NeighbourMoments, String>,
     /// The matches of the lane's filter on both sides, or why it has none (TL-387); None without a filter.
     pub matches: Option<Result<MatchEnds, NoMatch>>,
 }
@@ -428,6 +433,8 @@ impl DrawList {
             converted: None,
             spans: Vec::new(),
             snapped: None,
+            fine: Arc::default(),
+            fine_of: Vec::new(),
             statuses: BTreeMap::new(),
             unrecorded: BTreeMap::new(),
             unrecorded_scratch: (Vec::new(), Vec::new()),
@@ -1198,7 +1205,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     readers.pin(&r.edges, r.end, r.clock.key());
     readers.look_at(r.clock.key(), r.window.visible(&r.clock).ok());
     readers.follow(r.lanes.iter().map(|a| (a.track, a.follow)));
-    convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
+    convert::convert(store, (readers, tracks, routes), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
     convert::item_spans(store, (readers, tracks), &r.spans, &mut list.spans);
     for b in bins.values_mut() {
         b.caches.iter_mut().for_each(|c| c.set_now(now));
@@ -1378,6 +1385,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     let axes = turns::Axes { main: axis, own, clocks: &list.clocks, routes };
     turns::read(store, readers, (&common, axes), r, &mut list.turns);
     statuses(store, (readers, tracks), r, &mut list.statuses);
+    fine_clocks(store, (readers, tracks), r, routes, (&mut list.fine, &mut list.fine_of));
     let found = tape.find(store, (readers, tracks), routes, r.clock.key());
     list.tape = tape::laid(found, axis, &r.clock);
     let scratch = &mut list.unrecorded_scratch;
@@ -1387,7 +1395,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     filters::filter(store, readers, (r, tracks, axis), (own, routes, bins), list);
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes, r.jump);
     list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
-    list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
+    list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), (r, &list.clocks), routes, ask)));
     list.missed = remotes.and_then(|kept| {
         list.away.retain(|t, _| kept.lanes.contains_key(t));
         kept.missed(reads)
@@ -1588,11 +1596,67 @@ fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Reque
     }
 }
 
-/// The sample or item start of `track` nearest `t` of `clock`, the view's; none when the track counts another clock,
-/// has none or does not read (TL-156).
-fn snap(store: &Store, (readers, tracks): (&mut Readers, &Tracks), clock: &Clock, (track, t, _): SnapAsk) -> Option<Tick> {
-    let facts = tracks.stored_parts(track).next().filter(|f| f.clock == clock.key())?;
-    readers.nearest(store, facts, t.0).ok().flatten()
+/// Clocks, each with its map to the view's.
+type KeyedMaps = Vec<(ClockKey, Arc<ClockMap>)>;
+
+/// The clocks of the lanes of `r` other than the view's, each with its map to it, into `fine`; those without one are left
+/// out. They stay as they are while `of` says they came from the same maps, so a warm frame allocates nothing.
+fn fine_clocks(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    r: &Request,
+    routes: &mut Routes,
+    (fine, of): (&mut Arc<Vec<FineClock>>, &mut KeyedMaps),
+) {
+    let to = r.clock.key();
+    let mut count = 0;
+    let mut same = true;
+    for lane in &r.lanes {
+        let Some(facts) = tracks.stored(lane.track).filter(|f| f.clock != to) else {
+            continue;
+        };
+        let Ok(Some(map)) = routes.get(tracks.clock_graph(), facts.run, facts.clock, to) else {
+            continue;
+        };
+        let is_it = |(k, m): &(ClockKey, Arc<ClockMap>)| *k == facts.clock && Arc::ptr_eq(m, map);
+        if of.iter().take(count).any(is_it) {
+            continue;
+        }
+        if !of.get(count).is_some_and(is_it) {
+            same = false;
+            of.truncate(count);
+            of.push((facts.clock, Arc::clone(map)));
+        }
+        count += 1;
+    }
+    if same && count == of.len() {
+        return;
+    }
+    of.truncate(count);
+    let clock_of = |key: ClockKey, readers: &mut Readers| {
+        let facts = r.lanes.iter().filter_map(|l| tracks.stored(l.track)).find(|f| f.clock == key)?;
+        let described = readers.described(store, facts.run).ok()?;
+        described.clocks.values().find(|k| k.key() == key).cloned()
+    };
+    let made = of.iter().filter_map(|(key, map)| FineClock::new(&clock_of(*key, readers)?, Arc::clone(map)));
+    *fine = Arc::new(made.collect());
+}
+
+/// The exact place of the sample or item start of the track of `ask` nearest its place on the view's clock; none when the track's clock
+/// has no map to the view's or none that reaches there, the track has none or does not read (TL-156).
+fn snap(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    (r, own): (&Request, &[OwnClock]),
+    routes: &mut Routes,
+    ask: SnapAsk,
+) -> Option<Moment> {
+    let facts = tracks.stored_parts(ask.track).next()?;
+    let clock = step_of(store, (&mut *readers, tracks), (r, own), routes, (facts, ask.from)).ok()?.step.clock;
+    if matches!(clock, StepClock::Own { .. }) {
+        return None;
+    }
+    readers.nearest(store, facts, &clock, ask.from).ok().flatten()
 }
 
 /// Where the steps `ask` names, one of `r`, go; none when it names none.
@@ -1618,8 +1682,8 @@ fn step_of<'a>(
     (readers, tracks): (&mut Readers, &Tracks),
     (r, own): (&'a Request, &'a [OwnClock]),
     routes: &mut Routes,
-    (facts, from): (&TrackFacts, Tick),
-) -> Result<Step<'a>, String> {
+    (facts, from): (&TrackFacts, Moment),
+) -> Result<StepMoment<'a>, String> {
     let described = readers.described(store, facts.run).map_err(|e| said(&e))?;
     let lane = described
         .clocks
@@ -1638,12 +1702,13 @@ fn step_of<'a>(
         }
     };
     let s_per_px = r.window.span().get() / r.along_px;
-    Ok(Step {
-        from,
+    let step = Step {
+        from: from.floor(),
         view_ticks_per_px: s_per_px * ticks_per_second(&r.clock)?,
         lane_ticks_per_px: s_per_px * ticks_per_second(lane)?,
         clock,
-    })
+    };
+    Ok(StepMoment::new(step, from))
 }
 
 /// `e` for a person: of bytes on another PC only that they are on their way, or that it is not reached.

@@ -83,7 +83,7 @@ use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, lay
 use eventfull_core::{EntryRef, ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
-use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{ClockKey, FloatSecs, Moment, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, HeadStep, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::Lanes;
 use eventfull_view::tape::TapeEnds;
@@ -260,6 +260,8 @@ pub struct TimelineResponse {
     /// The time a click on the ruler or a lane picked this frame, on the view's clock (TL-365), after
     /// [Timeline::pick_time].
     pub time_picked: Option<Tick>,
+    /// The exact place of [Self::time_picked] (TL-396).
+    pub time_picked_moment: Option<Moment>,
     /// Save or Discard chosen on a lane's unsaved mark this frame (CORE-188): the host saves or discards the run.
     pub unsaved: Option<UnsavedChosen>,
 }
@@ -416,7 +418,7 @@ pub struct Timeline {
     /// The track lanes' heads on screen and the drag on an edge (TL-135).
     heads: heads::Heads,
     /// The time under the pointer this widget last gave its view (IX-1).
-    skimmed: Option<Tick>,
+    skimmed: Option<Moment>,
     /// Snaps of the cursor to a track's samples on their way through the layout (TL-156).
     snapping: settings::Snapping,
     /// The followed pan of the last frames, which leaves fast dots out (TL-197).
@@ -1274,10 +1276,11 @@ impl Timeline {
         let (stretches, edges) = self.list_layout.stretches(layout, &picked, frame.run);
         view.set_stretches(stretches);
         view.set_lane_edges(edges);
+        view.set_fine_clocks(&self.shown.fine);
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
         let ui = &mut self.stand(ui, rect, view);
-        let first = view.cursor();
+        let first = view.cursor_moment();
         let linked = view.sync();
         let converted = self.take_converted(view);
         let kept = self.keep_keys(ui, view);
@@ -1406,7 +1409,10 @@ impl Timeline {
             transport: transport_bar.as_ref(),
             tracks: Some(&tracks),
         };
-        let cursor = view.cursor().and_then(|t| axis.offset_of(view.clock(), t)).and_then(|s| axis.along_at(s));
+        let cursor = view
+            .cursor_moment()
+            .and_then(|m| axis.offset_of_moment(view.clock(), m))
+            .and_then(|s| axis.along_at(s));
         // placed before all that sits on the heads, which keeps its own clicks (TL-18)
         let mut organize = core::mem::take(&mut self.organize);
         // up to the one open beside a strip, whose own controls the keyboard reaches next; the others after them
@@ -1482,7 +1488,7 @@ impl Timeline {
                 cursor: view.cursor(),
             },
         };
-        let (before, seen) = (view.cursor(), view.window());
+        let (before, seen) = (view.cursor_moment(), view.window());
         let marked = logweaver_marks::span!(Level::Debug, "timeline.paint.window");
         let mut w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         drop(marked);
@@ -1664,9 +1670,11 @@ impl Timeline {
             .as_ref()
             .filter(|_| !went)
             .and_then(|hit| self.lane_click(ui, (theme, view), (rect.min, &a, &axis), (hit, before)));
-        let pointed = (click.is_some() || w.scrubbed) && view.cursor() != before;
+        let pointed = (click.is_some() || w.scrubbed) && view.cursor_moment() != before;
+        // beside lanes on the view's clock alone a snap looks around the cursor's tick
+        let at = w.pointed.filter(|_| !self.shown.fine.is_empty() && (click.is_some() || w.clicked.is_none()));
         let snap = (&mut self.request.snap, self.shown.snapped);
-        let snapped = self.snapping.frame(view, layout.cursor_snap, (before, pointed), snap);
+        let snapped = self.snapping.frame(view, layout.cursor_snap, (before, pointed, at), snap);
         if snapped == settings::Snapped::Waiting {
             // the next frame's list answers the snap
             ui.ctx().request_repaint();
@@ -1681,8 +1689,8 @@ impl Timeline {
         let by = (pointer || sought || went || played_by.stopped)
             .then_some(CursorBy::Pointer)
             .or(played.then_some(CursorBy::Playhead))
-            .or((linked && view.cursor() != first).then_some(CursorBy::Linked));
-        let cursor_moved = by.map(|by| CursorMove { to: view.cursor(), by });
+            .or((linked && view.cursor_moment() != first).then_some(CursorBy::Linked));
+        let cursor_moved = by.map(|by| CursorMove { to: view.cursor(), moment: view.cursor_moment(), by });
         // a jump this frame glides from the next on
         if view.transport().playing().is_some() || view.watches_play() || view.gliding() {
             ui.ctx().request_repaint();
@@ -1726,6 +1734,7 @@ impl Timeline {
         self.drawn_lanes = Some(window_path::DrawnLanes { origin: rect.min, a, axis, window: seen });
         Ok(TimelineResponse {
             time_picked: w.time_picked,
+            time_picked_moment: w.time_picked_moment,
             window: w,
             hovered,
             click,
@@ -1813,14 +1822,14 @@ impl Timeline {
         ui: &Ui,
         (theme, view): (&Theme, &mut ViewState),
         (origin, a, axis): (Pos2, &Arrangement, &TimeAxis),
-        (hit, before): (&Hit, Option<Tick>),
+        (hit, before): (&Hit, Option<Moment>),
     ) -> Option<Click> {
         let Hit::Lane { slot, along, .. } = *hit else { return None };
         let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
         if let Some(track) = track {
             self.click(track, f64::from(along));
         }
-        let tick = view.cursor()?;
+        let moment = view.cursor_moment()?;
         // a view that takes the pointer itself saw the click; a passive one selects what it hit (TL-202)
         if let Some(id) = a.slots.get(slot).and_then(Slot::view) {
             let taken = self.views.measured(id).is_none_or(|m| m.takes_pointer);
@@ -1830,9 +1839,9 @@ impl Timeline {
                 self.view_click(ui, view, (&id, h.as_ref()));
             }
         } else {
-            self.select_click(ui, view, (a, hit), (tick, before));
+            self.select_click(ui, view, (a, hit), (moment, before));
         }
-        Some(Click { tick, track })
+        Some(Click { tick: moment.floor(), moment, track })
     }
 
     /// Whether editing takes a plain drag on the lanes this frame: a drawing tool is picked, or Alt draws a span.
@@ -2435,7 +2444,7 @@ impl Timeline {
         // no track: the answer is this one, asked for here
         let track = LaneTrack::of(TrackId(0));
         let ask = JumpAsk::of(track, view).ok()?;
-        let ends = lane.jumps(view.clock(), (ask.from, FloatSecs::of(axis.s_per_px())), across)?;
+        let ends = lane.jump_moments(view.clock(), (ask.from, FloatSecs::of(axis.s_per_px())), across)?;
         let lane_of = jump::JumpLane {
             id: egui::Id::unique(id),
             track,
@@ -2482,10 +2491,10 @@ impl Timeline {
             Some(&(Hit::Ruler(along) | Hit::Markers(along))) => Some(along),
             _ => None,
         };
-        let at = along.and_then(|x| view.window().tick_at(view.clock(), axis.offset_at(f64::from(x)), Rounding::NearestEven).ok());
+        let at = along.and_then(|x| view.free_moment(axis.offset_at(f64::from(x)), FloatSecs::of(axis.s_per_px())).ok());
         if at != self.skimmed {
             self.skimmed = at;
-            view.set_skim(at);
+            view.set_skim_moment(at);
             ui.ctx().request_repaint();
         }
     }
@@ -2519,7 +2528,7 @@ fn edges(store: &Store, tracks: &Tracks, r: &mut Request) {
         .iter()
         .map(|a| a.track)
         .chain(r.jump.map(|j| j.track))
-        .chain(r.snap.and_then(|(t, ..)| Some(tracks.parts(t).next()?.lane())));
+        .chain(r.snap.and_then(|s| Some(tracks.parts(s.track).next()?.lane())));
     for lane in asked {
         let Some(f) = tracks.get(lane).filter(|f| f.live) else { continue };
         if edges.iter().any(|e| e.run == f.run && e.clock == f.clock) {
