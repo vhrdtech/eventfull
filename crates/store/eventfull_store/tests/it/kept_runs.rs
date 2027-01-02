@@ -1,10 +1,11 @@
 //! The opened runs a store keeps (CORE-291): how often a question over many runs opens them, and what they hold.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use eventfull_core::{EventsDef, InputReadOwned, RunId, TrackId, TrackIdentityOwned, TrackReadOwned};
 use eventfull_store::{
-    Aborted, Catalogue, CloseAs, EventsChain, EventsOptions, KeptRuns, RunOptions, Stale, Storage, Store, StoreOptions,
+    Aborted, Catalogue, CloseAs, EventsChain, EventsOptions, Follow, KeptRuns, NotedFiles, RunOptions, Stale, Storage, Store, StoreOptions,
     UNSAVED_BYTES_DEFAULT,
 };
 use eventfull_time::{ClockSpan, Tick, TickSpan};
@@ -403,6 +404,103 @@ fn an_open_past_one_piece_costs_what_the_runs_do() {
     let (few, many) = (allocated(20), allocated(80));
     // four times the runs; a walk per track took five times the bytes, and more the longer the file
     assert!(2 * many <= 9 * few, "{few} bytes allocated over 20 passes, {many} over 80");
+}
+
+/// What opening each run of a project costs, once the first was open: bytes allocated and bytes read of the files, both a run.
+/// `write` writes the project.
+fn cost_of_opening(root: &std::path::Path, write: impl FnOnce(&std::path::Path)) -> (u64, u64) {
+    std::fs::create_dir(root).expect("scratch");
+    let path = common::project_path(root);
+    write(&path);
+    let files = Arc::new(NotedFiles::default());
+    let options = StoreOptions { files: files.clone(), ..StoreOptions::deterministic() };
+    let store = Store::open_read(&path, options, Follow::OnRefresh).expect("store");
+    let runs: Vec<RunId> = store.project().state().runs.keys().copied().collect();
+    // what the first one reads for all
+    drop(store.read_run(runs[0]).expect("run"));
+    let (allocated, read) = (crate::alloc::counts().1, files.bytes_read().get());
+    for run in &runs {
+        drop(store.read_run(*run).expect("run"));
+    }
+    let n = runs.len() as u64;
+    ((crate::alloc::counts().1 - allocated) / n, (files.bytes_read().get() - read) / n)
+}
+
+/// Each session writes index pages of its own, and runs that share their tracks share the pages: a run takes those of its
+/// tracks by reference, however many sessions wrote the file, and no page is read for it (CORE-293).
+#[test]
+fn a_run_opens_at_the_same_cost_however_many_sessions_wrote_the_file() {
+    let root = tempfile::tempdir().expect("scratch");
+    let over = |sessions: usize| {
+        cost_of_opening(&root.path().join(sessions.to_string()), |path| {
+            for session in 0..sessions {
+                let store = Store::open(path, StoreOptions::deterministic()).expect("store");
+                passes_from(&store, session * (80 / sessions), 80 / sessions, 12);
+                store.close().expect("close");
+            }
+        })
+    };
+    let (few, many) = (over(1), over(40));
+    assert!(4 * many.0 <= 5 * few.0, "{few:?} bytes allocated and read a run over one session, {many:?} over 40");
+    assert!(many.1 <= few.1, "{few:?} bytes allocated and read a run over one session, {many:?} over 40");
+}
+
+/// A piece that holds other runs costs a run's opening a place in the list of each track they share, not its pages: 3.6 KB a
+/// piece for two tracks, 11.6 KB before (CORE-293).
+#[test]
+fn a_piece_of_other_runs_costs_an_opening_little() {
+    let root = tempfile::tempdir().expect("scratch");
+    let over = |pieces: usize| {
+        cost_of_opening(&root.path().join(pieces.to_string()), |path| {
+            let store = Store::open(path, StoreOptions::deterministic()).expect("store");
+            for piece in 0..pieces {
+                passes_from(&store, piece * (60 / pieces), 60 / pieces, 2);
+                store.project().cut().expect("cut");
+            }
+            store.close().expect("close");
+        })
+    };
+    let (few, many) = (over(2), over(30));
+    assert!(
+        many.0 <= few.0 + 28 * 5_000,
+        "{few:?} bytes allocated and read a run over 2 pieces, {many:?} over 30"
+    );
+}
+
+/// Run records are let go with the rest of what is known. What was learned of them stays, so who read a run and which run an
+/// id names are answered with no run opened (CORE-293).
+#[test]
+fn a_record_let_go_opens_no_run_for_what_was_learned_of_it() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = project(root.path(), (20, 2), Some((0, 0)));
+    let capture = store.timeline().expect("timeline").track(id_of("rx0")).expect("track").layers[0].run;
+    let ask = || {
+        let readers = store.read_by(capture, id_of("rx0")).expect("readers");
+        (format!("{readers:?}"), format!("{:?}", store.claim(capture).expect("claim")))
+    };
+    let (first, opened) = openings(&store, ask);
+    assert!(opened >= 40, "{opened} openings: every run is learned");
+    assert_eq!(store.kept_runs().facts_bytes, 0, "no record stays");
+    assert_eq!(openings(&store, ask), (first, 0));
+    // what needs the record itself finds it again in the run's file
+    assert_eq!(stale(&store), 0);
+}
+
+/// The record of a run being written stays whatever the bound, and goes as the run closes.
+#[test]
+fn the_record_of_a_run_being_written_stays_until_it_closes() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = project(root.path(), (2, 2), Some((0, 0)));
+    let w = W::new(store.begin_run(&common::run_record(999), RunOptions::deterministic()).expect("begin"));
+    assert!(store.kept_runs().facts_bytes > 0, "{:?}", store.kept_runs());
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(store.kept_runs().facts_bytes, 0);
+    // one refused leaves none either
+    let twice = W::new(store.begin_run(&common::run_record(1000), RunOptions::deterministic()).expect("begin"));
+    let held = store.kept_runs().facts_bytes;
+    assert!(store.begin_run(&common::run_record(1000), RunOptions::deterministic()).is_err(), "the id is taken");
+    assert_eq!(store.kept_runs().facts_bytes, held);
+    twice.close(CloseAs::Closed).expect("close");
 }
 
 /// Prints what each question costs over about 900 runs in a file written at once: run it with `--release --run-ignored only --no-capture`.

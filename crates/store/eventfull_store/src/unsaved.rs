@@ -249,7 +249,7 @@ impl Inner {
             self.lock_runs().remove(id);
             self.lock_closed().remove(id);
             self.lock_sessions().remove(id);
-            self.lock_records().remove(id);
+            self.lock_readers().forget_record(*id);
             self.lock_inputs().remove(id);
             self.lock_pending().remove(id);
             self.lock_index().forget(*id);

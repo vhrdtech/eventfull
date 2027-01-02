@@ -1999,8 +1999,25 @@ impl Described {
     /// The numbers whose chunks it reads that its tracks of identity id `id` have, and whether it reads the store's
     /// own numbers too, which no definition of it names ([Self::reads]).
     pub(crate) fn numbers_of(&self, id: eventfull_core::TrackId) -> (Vec<u32>, bool) {
-        let numbers = self.tracks.iter().filter(|(_, d)| track_def_id(d) == id && !is_grid(d)).map(|(n, _)| *n).collect();
+        let numbers = if self.has_one_number_an_id() {
+            let is_listed = |n: &u32| self.tracks.get(n).is_some_and(|d| !is_grid(d));
+            self.number_of(id).filter(is_listed).into_iter().collect()
+        } else {
+            self.tracks.iter().filter(|(_, d)| track_def_id(d) == id && !is_grid(d)).map(|(n, _)| *n).collect()
+        };
         (numbers, self.owner == TrackOwner::Piece)
+    }
+
+    /// Whether no two tracks are of one identity: [Self::by_id] then holds every track's.
+    fn has_one_number_an_id(&self) -> bool {
+        self.by_id.len() == self.tracks.len()
+    }
+
+    /// The identity ids of its tracks, some more than once.
+    pub(crate) fn track_ids(&self) -> impl Iterator<Item = u64> {
+        // where two tracks are of one identity, the ids of the others are not all known by it
+        let others = self.tracks.values().filter(|_| !self.has_one_number_an_id()).map(|d| track_def_id(d).0);
+        self.by_id.keys().map(|id| id.0).chain(others)
     }
 
     /// The number of the track with identity id `id`.

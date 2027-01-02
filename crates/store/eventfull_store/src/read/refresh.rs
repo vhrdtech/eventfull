@@ -202,7 +202,8 @@ impl<P: PieceSources> ChainReader<P> {
             added.grids.entry(e.track_id.get()).or_default().blocks.push(block);
         }
         let grid = |id: u64| self.described.track_by_id(TrackId(id)).is_some_and(crate::describe::is_grid);
-        for id in found.pages.pages.iter().map(|p| p.track_id.get()).filter(|id| grid(*id)) {
+        let shared = self.described.track_ids().filter(|id| found.pages.shared.contains_key(id));
+        for id in found.pages.pages.iter().map(|p| p.track_id.get()).chain(shared).filter(|id| grid(*id)) {
             added.grids.entry(id).or_default().pieces.insert(i);
         }
         self.page_found(i, found, added, true)
@@ -220,40 +221,46 @@ impl<P: PieceSources> ChainReader<P> {
             .and_then(|p| p.get(at.piece))
             .expect("pieces name pieces of this reader")
             .start;
-        let shared = self.shared_pages.get(&at.source).cloned();
         let mut by_track: BTreeMap<u64, Vec<ww_tape::IndexPage>> = BTreeMap::new();
         for page in &found.pages.pages {
             by_track.entry(page.track_id.get()).or_default().push(*page);
         }
-        for (id, pages) in by_track {
+        let own = by_track.into_iter().map(|(id, pages)| {
+            let stretches = found.pages.stretches.get(&id).cloned();
+            (id, std::borrow::Cow::Owned(super::chunk_list::TrackPages::of(pages, stretches)))
+        });
+        let mut lists: BTreeMap<u64, std::borrow::Cow<'_, super::chunk_list::TrackPages>> = own.collect();
+        for id in self.described.track_ids() {
+            if let Some(pages) = found.pages.shared.get(&id) {
+                lists.entry(id).or_insert(std::borrow::Cow::Borrowed(pages));
+            }
+        }
+        for (id, list) in lists {
             // the numbers the definitions in force at the piece's end give the id, as its entries are taken above
             let (mut numbers, lineage) = self.described.numbers_of(eventfull_core::TrackId(id));
             if numbers.is_empty() && !lineage {
                 continue;
             }
             numbers.shrink_to_fit();
-            let (pages, summaries) = super::chunk_list::LevelPages::split(pages, |list| match &shared {
-                Some(shared) => shared.rows(start, list),
-                None => list.into(),
-            });
-            let logged: Vec<usize> = (pages.iter().enumerate())
-                .filter(|(_, p)| {
-                    log && p.key.kind == BlockKind::Events && numbers.iter().any(|n| self.log.takes_chunk(*n, p.row.end_item.get()))
-                })
+            let is_logged = log && numbers.iter().any(|n| self.log.knows(*n));
+            let asked = list.chunks.iter().enumerate().filter(|(_, p)| is_logged && p.key.kind == BlockKind::Events);
+            let logged: Vec<usize> = asked
+                .filter(|(_, p)| numbers.iter().any(|n| self.log.takes_chunk(*n, p.row.end_item.get())))
                 .map(|(k, _)| k)
                 .collect();
+            let levels = list.levels.iter().map(|(level, pages)| (*level, super::chunk_list::LevelPages::unread(pages)));
             let mut piece = super::chunk_list::PagedPiece {
                 piece: i,
                 source: at.source,
                 start,
                 numbers,
                 lineage,
-                pages,
+                pages: Arc::clone(&list.chunks),
                 stretches: None,
-                summaries,
+                summaries: levels.collect(),
             };
             // the stretches the piece states of the id are this reader's where its chunks all go by a number it takes
-            let stated = found.pages.stretches.get(&id).filter(|s| piece.takes(s.number));
+            let stated = list.stretches.as_ref().filter(|s| piece.takes(s.number));
             piece.stretches = stated.and_then(|s| s.rows.clone());
             if !logged.is_empty() {
                 self.log_pages(&piece, &logged)?;
@@ -488,7 +495,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                         Again::Other => return Ok(false),
                     }
                     // its final index pages the chunk tracks' lists, as an open of the finished piece pages them
-                    if let Some(f) = finished.filter(|f| !f.pages.pages.is_empty()) {
+                    if let Some(f) = finished.filter(|f| f.pages.has_chunks()) {
                         // the walk gave the live log each chunk
                         self.page_found(w.pos, &f, added, false)?;
                         added.walked = Some(w.pos);

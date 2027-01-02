@@ -9,12 +9,13 @@
 //!
 //! Of what is known, the first come stays: a walk in one order over more than fits would otherwise push out each part right
 //! before it is asked for again. [StoreOptions::run_facts_bytes_max](crate::StoreOptions::run_facts_bytes_max) bounds it: the
-//! definitions take at most half, the kept tracks and the outlines a quarter each.
+//! definitions and the run records take at most half, the kept tracks and the outlines a quarter each. The record of a run
+//! written here stays whatever it takes until the run is closed: its files may not hold it yet.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
-use eventfull_core::RunId;
+use eventfull_core::{RunId, RunRecordOwned};
 
 use crate::describe::Described;
 use crate::kept_timeline::KeptTimelines;
@@ -25,6 +26,11 @@ pub const OPENED_RUNS_BYTES_DEFAULT: usize = 256 << 20;
 /// Default of [StoreOptions::run_facts_bytes_max](crate::StoreOptions::run_facts_bytes_max).
 pub const RUN_FACTS_BYTES_DEFAULT: usize = 128 << 20;
 
+/// About how many bytes `record` takes, kept.
+fn record_bytes(record: &RunRecordOwned) -> usize {
+    crate::held_bytes::shared::<RunRecordOwned>(crate::held_bytes::of_record(record)) + size_of::<(RunId, Record)>()
+}
+
 /// What a store keeps of the runs it opened ([Store::kept_runs](crate::Store::kept_runs)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeptRuns {
@@ -32,7 +38,8 @@ pub struct KeptRuns {
     pub runs: usize,
     /// About how many bytes of memory they take.
     pub bytes: usize,
-    /// About how many bytes the definitions of closed runs, their kept tracks and the outlines of these take.
+    /// About how many bytes the definitions of closed runs, their kept tracks and the outlines of these take, and the run
+    /// records, also those of runs being written.
     pub facts_bytes: usize,
     /// How often the store opened a run from its files, since it was opened itself. A run read by a caller of its own
     /// ([Store::read_run](crate::Store::read_run)) counts too.
@@ -59,6 +66,12 @@ struct Known {
     bytes: usize,
 }
 
+/// A run record: a run id is its record's hash, so one id never names two.
+struct Record {
+    record: Arc<RunRecordOwned>,
+    bytes: usize,
+}
+
 /// The opened runs a store keeps, see the [module docs](self).
 pub(crate) struct Readers {
     runs: BTreeMap<RunId, Opened>,
@@ -70,6 +83,8 @@ pub(crate) struct Readers {
     stamps: BTreeMap<RunId, Stamp>,
     known: BTreeMap<RunId, Known>,
     known_bytes: usize,
+    records: BTreeMap<RunId, Record>,
+    records_bytes: usize,
     facts_bytes_max: usize,
     /// The timeline's layers and tracks kept between questions: a run let go here is let go of there
     pub(crate) timelines: KeptTimelines,
@@ -87,6 +102,8 @@ impl Readers {
             stamps: BTreeMap::new(),
             known: BTreeMap::new(),
             known_bytes: 0,
+            records: BTreeMap::new(),
+            records_bytes: 0,
             facts_bytes_max,
             timelines: KeptTimelines::new(facts_bytes_max / 4),
         }
@@ -165,10 +182,58 @@ impl Readers {
     /// no room.
     pub(crate) fn define(&mut self, id: RunId, (described, bytes): (&Arc<Described>, usize), stamp: Stamp) {
         self.forget_definitions(id);
-        if self.known_bytes + bytes <= self.facts_bytes_max / 2 {
+        if self.has_room(bytes) {
             self.known_bytes += bytes;
             self.known.insert(id, Known { described: Arc::clone(described), stamp, bytes });
         }
+    }
+
+    /// Whether `bytes` more of definitions or records fit.
+    fn has_room(&self, bytes: usize) -> bool {
+        self.known_bytes + self.records_bytes + bytes <= self.facts_bytes_max / 2
+    }
+
+    /// The record of run `id`, where it is kept.
+    pub(crate) fn record(&self, id: RunId) -> Option<Arc<RunRecordOwned>> {
+        self.records.get(&id).map(|r| Arc::clone(&r.record))
+    }
+
+    /// Keep `record` of run `id`, which is written here, until [Self::record_closed].
+    pub(crate) fn hold_record(&mut self, id: RunId, record: Arc<RunRecordOwned>) {
+        self.forget_record(id);
+        self.put_record(id, record);
+    }
+
+    /// Keep `record` of run `id`, unless one is kept or those kept leave no room; the one kept, else `record`.
+    pub(crate) fn keep_record(&mut self, id: RunId, record: &RunRecordOwned) -> Arc<RunRecordOwned> {
+        if let Some(kept) = self.record(id) {
+            return kept;
+        }
+        let record = Arc::new(record.clone());
+        if self.has_room(record_bytes(&record)) {
+            self.put_record(id, Arc::clone(&record));
+        }
+        record
+    }
+
+    /// Run `id` is written here no longer: its record stays where there is room.
+    pub(crate) fn record_closed(&mut self, id: RunId) {
+        if !self.has_room(0) {
+            self.forget_record(id);
+        }
+    }
+
+    /// Let the record of run `id` go.
+    pub(crate) fn forget_record(&mut self, id: RunId) {
+        if let Some(was) = self.records.remove(&id) {
+            self.records_bytes -= was.bytes;
+        }
+    }
+
+    fn put_record(&mut self, id: RunId, record: Arc<RunRecordOwned>) {
+        let bytes = record_bytes(&record);
+        self.records_bytes += bytes;
+        self.records.insert(id, Record { record, bytes });
     }
 
     fn forget_definitions(&mut self, id: RunId) {
@@ -177,7 +242,7 @@ impl Readers {
         }
     }
 
-    /// Let every kept run go, and all that is known of any.
+    /// Let every kept run go, and all that is known of any but its record, which no change of a file changes.
     pub(crate) fn clear(&mut self) {
         self.runs.clear();
         self.order.clear();
@@ -188,7 +253,7 @@ impl Readers {
         self.timelines.clear();
     }
 
-    /// Let run `id` go, and all that is known of it: it changed, or is about to.
+    /// Let run `id` go, and all that is known of it but its record: it changed, or is about to.
     pub(crate) fn remove(&mut self, id: RunId) {
         self.take(id);
         self.stamps.remove(&id);
@@ -211,7 +276,7 @@ impl Readers {
 
     /// How many runs are kept open, about what they took when last counted, and what is known of closed runs takes.
     pub(crate) fn kept(&self) -> (usize, usize, usize) {
-        (self.runs.len(), self.bytes, self.known_bytes + self.timelines.bytes())
+        (self.runs.len(), self.bytes, self.known_bytes + self.records_bytes + self.timelines.bytes())
     }
 }
 

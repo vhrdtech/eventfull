@@ -2215,11 +2215,15 @@ checked against the code on 3 Dec 2026.
     `read/shared_pages.rs` (`SharedPages::rows`).
   - Tested: `eventfull_store/tests/it/kept_runs.rs` (openings counted, both bounds, descriptors, a changed run, runs in memory, the
     count against the heap; its ignored tests measure), `opened_runs.rs`.
-- 📋 **CORE-293 first-question-cost**
-  - The first question over a project opens every run (CORE-291). One opening costs about 7 us per track of the run and 10 us
-    per piece of the file for 13 tracks: each reader files every piece's definitions and pages for itself.
-  - Runs times pieces is the cost that grows. To do: let the file's index give a run the pieces that hold anything of it.
-  - The records of all runs asked for stay in memory for good (`Inner::records`), in no bound.
+- ✅ **CORE-293 first-question-cost**
+  - The first question over a project opens every run (CORE-291). Runs of one producer share their tracks' identities, so an
+    index page lists several runs, and each run's reader copied every such page of the file. Each session writes pages of its own.
+  - The file's index now files these pages once by track (`Filed::share_pages`), and a run takes those of its tracks by reference.
+    No page is read for it. Of 12 tracks over 40 sessions an opening allocates 119 KB, before 2,253 KB; over one session 176 KB before.
+  - The first `stale` over 240 such runs takes 23 ms in a release build, before 57 ms; over 900 runs of one session 97 ms, before 115 ms.
+  - A piece of the file that holds other runs costs an opening 3.6 KB for two shared tracks, before 11.6 KB.
+  - Run records are bounded with the definitions, in half of `StoreOptions::run_facts_bytes_max`. One of a run being written stays.
+    What was learned of a record stays without it, so `Store::read_by` and `Store::claim` open no run again.
 - ✅ **CORE-294 open-past-one-piece-slow**
   - `Store::open` of a project file past one piece took time by its tracks times the blocks each piece carries over: 800 runs of 48
     tracks (113 MB) 19 s, 600 such runs in one piece (62 MB) 2 s. Now both take about 2 s.
@@ -2250,6 +2254,10 @@ checked against the code on 3 Dec 2026.
     again from the tracks: they don't say which runs are closed, nor their paths, puts and actors.
   - Where: `eventfull_store/src/project/pieces.rs` (`trim_leaves_a_project`), `project/mod.rs` (`read_chain`).
   - Tested: `eventfull_store/tests/it/long_heads.rs`, `state_kills.rs`.
+- 📋 **CORE-296 small-cut-growth**
+  - A project file whose cut size is below what a piece carries over gets a new piece at nearly each call: 200 passes of 24 tracks
+    with a cut of 1 MB made 3,383,507,854 bytes, about 21 MB in one piece.
+  - To do: what a piece carries over must not bring the next cut. At which size the default of 64 MiB is reached is not measured.
 - 🚧 **CORE-295 folder-open-time**
   - ✅ The clock names ask every run of a folder; the pieces' indexes are held until the last run is answered. Above
     `PROJECT_INDEXES_BYTES_MAX` the process let each index go before the next run asked for it, and read all again per run.

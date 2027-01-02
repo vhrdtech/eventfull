@@ -687,6 +687,11 @@ impl LogReader {
         t.base = t.base.max(end);
     }
 
+    /// Whether anything of a log of track `track` was read: of no other does [Self::takes_chunk] say so.
+    pub(crate) fn knows(&self, track: u32) -> bool {
+        self.tracks.contains_key(&track)
+    }
+
     /// Whether a chunk of track `track` ending before item `end_item` may change its log: one switched off, or one
     /// whose base it passes. Others leave it as it is.
     pub fn takes_chunk(&self, track: u32, end_item: u64) -> bool {

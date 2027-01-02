@@ -100,9 +100,10 @@ pub struct StoreOptions {
     /// device with little memory may set 16 MiB. Questions that read no item do not depend on it, but on
     /// [Self::run_facts_bytes_max].
     pub opened_runs_bytes_max: usize,
-    /// Most bytes of memory what is known of closed runs takes apart from their files, about: their definitions, at most half
-    /// of it, the tracks built of them and those tracks' outlines, a quarter each. With room for all, the second
-    /// [stale](crate::Timeline::stale) question or [Catalogue](crate::Catalogue) opens no run.
+    /// Most bytes of memory what is known of closed runs takes apart from their files, about: their definitions and run
+    /// records, at most half of it, the tracks built of them and those tracks' outlines, a quarter each. The record of a run
+    /// being written stays whatever it takes. With room for all, the second [stale](crate::Timeline::stale) question or
+    /// [Catalogue](crate::Catalogue) opens no run.
     ///
     /// What came first stays: of a project with more runs than fit, those without room are opened once per question. A
     /// small run of 12 tracks takes about 40 KiB, so the default holds some thousands; a project of 100,000 such runs asks
@@ -312,8 +313,6 @@ pub(crate) struct Inner {
     pub(crate) late: Mutex<crate::read::joined::LateKept>,
     /// The thread that reads them for frames
     pub(crate) late_fills: crate::read::joined::LateFills,
-    /// Run records as read or begun: a run id is its record's hash, so one id never names two records
-    records: Mutex<BTreeMap<RunId, Arc<RunRecordOwned>>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
     backfills: Mutex<BTreeMap<RunId, RunId>>,
     /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
@@ -690,7 +689,6 @@ impl Inner {
             origin_cache: Mutex::new(marks.lock("store.origin_cache"), Default::default()),
             late: Mutex::new(marks.lock("store.late"), Default::default()),
             late_fills: crate::read::joined::LateFills::new(marks),
-            records: Mutex::new(marks.lock("store.records"), Default::default()),
             backfills: Mutex::new(marks.lock("store.backfills"), Default::default()),
             run_clocks: Mutex::new(marks.lock("store.run_clocks"), Default::default()),
             layer_clocks: Mutex::new(marks.lock("store.layer_clocks"), Default::default()),
@@ -994,7 +992,7 @@ impl Store {
         let run: &RunRecordOwned = &saved;
         let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
-            self.inner.lock_records().insert(*id, Arc::new(run.clone()));
+            self.inner.lock_readers().hold_record(*id, Arc::new(run.clone()));
             let mut index = self.inner.lock_index();
             index.learn(*id, run);
             index.own(*id);
@@ -1025,6 +1023,7 @@ impl Store {
                 self.inner.lock_inputs().remove(id);
                 self.inner.lock_pending().remove(id);
                 self.inner.lock_index().forget(*id);
+                self.inner.lock_readers().forget_record(*id);
                 self.inner.unclaim_unsaved(*id);
             }
             e
@@ -1367,9 +1366,12 @@ impl Store {
             self.inner.lock_pending().remove(&backfill);
             e
         };
-        self.inner.lock_records().insert(id, run.clone());
         self.inner.lock_index().own(id);
-        self.inner.lock_readers().remove(id);
+        {
+            let mut readers = self.inner.lock_readers();
+            readers.hold_record(id, Arc::clone(&run));
+            readers.remove(id);
+        }
         #[cfg(test)]
         self.inner.pause_run_taken();
         let writer = RunWriter::reopen_noted_in(&self.inner.project, id, options, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
@@ -2154,10 +2156,6 @@ impl Inner {
         self.clock_names.held("no panic holds the clocks' names")
     }
 
-    pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, Arc<RunRecordOwned>>> {
-        self.records.held("no panic holds the run records")
-    }
-
     pub(crate) fn lock_index(&self) -> MutexGuard<'_, crate::claims::RecordIndex> {
         self.index.held("no panic holds the record index")
     }
@@ -2217,7 +2215,7 @@ impl Inner {
     /// Keep run `id`'s record `record`, unless one is known, and learn what it says of the run: the one kept where both say
     /// the same.
     pub(crate) fn learn_record(&self, id: RunId, record: &RunRecordOwned) -> Arc<RunRecordOwned> {
-        let known = Arc::clone(self.lock_records().entry(id).or_insert_with(|| Arc::new(record.clone())));
+        let known = self.lock_readers().keep_record(id, record);
         self.lock_index().learn(id, record);
         if *known == *record { known } else { Arc::new(record.clone()) }
     }
@@ -2686,6 +2684,7 @@ impl Inner {
             let mut runs = self.lock_runs();
             for id in claims {
                 readers.remove(*id);
+                readers.record_closed(*id);
                 if ids.contains(id) {
                     runs.insert(*id, Entry::Closed);
                 } else {

@@ -7,8 +7,6 @@
 //! itself and tells the damage.
 
 use logweaver_marks::span;
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -64,9 +62,6 @@ pub(crate) fn is_sound<S: ByteSource + ?Sized>(src: &S, info: &PieceInfo, page: 
 #[derive(Debug)]
 pub(crate) struct SharedPages {
     file: u64,
-    /// The rows its readers keep of their lists, by where the first page's entries start in the file: one list for all
-    /// the runs whose chunks it names. No more than the file's index holds
-    rows: Mutex<BTreeMap<u64, Arc<[IndexPage]>>>,
 }
 
 impl Default for SharedPages {
@@ -74,29 +69,11 @@ impl Default for SharedPages {
     fn default() -> Self {
         // a number no other file of the process has
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        Self {
-            file: NEXT.fetch_add(1, Ordering::Relaxed),
-            rows: Mutex::new(Marks::On.lock("index_rows"), BTreeMap::new()),
-        }
+        Self { file: NEXT.fetch_add(1, Ordering::Relaxed) }
     }
 }
 
 impl SharedPages {
-    /// `pages`, of a list of the piece that starts at `start` in the file, as one allocation with every reader that keeps
-    /// the same pages: the runs of one producer do.
-    pub(crate) fn rows(&self, start: u64, pages: Vec<IndexPage>) -> Arc<[IndexPage]> {
-        let Some((at, _)) = pages.first().and_then(IndexPage::span) else {
-            return pages.into();
-        };
-        let mut rows = self.rows.held("no panic holds the shared rows");
-        match rows.entry(start.saturating_add(at)) {
-            Entry::Occupied(kept) if kept.get()[..] == pages[..] => Arc::clone(kept.get()),
-            // a reader that leaves out some of the list keeps its own
-            Entry::Occupied(_) => pages.into(),
-            Entry::Vacant(free) => Arc::clone(free.insert(pages.into())),
-        }
-    }
-
     /// The entries of `page` of piece `info`: as read before, else read from `src` and checked against the page's row
     /// ([IndexPage::read_entries]).
     pub(crate) fn read<S: ByteSource + ?Sized>(
