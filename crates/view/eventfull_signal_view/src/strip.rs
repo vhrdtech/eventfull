@@ -227,7 +227,7 @@ fn cells_around(shift: u8, ticks: &Range<i64>, mut cells: Vec<Cell>) -> Cells {
     let (from, to) = (ticks.start >> shift, ((ticks.end - 1) >> shift) + 1);
     let past = (to - from) / 2 + 1;
     let first = (from - past).max(i64::MIN >> shift);
-    let end = (to + past).min((i64::MAX >> shift) + 1);
+    let end = (to + past).min((i64::MAX >> shift).saturating_add(1));
     cells.clear();
     cells.resize(usize::try_from(end - first).unwrap_or(0).min(2 * STRIP_CELLS_MAX), Cell::default());
     Cells { shift, first, cells, signals: 0 }

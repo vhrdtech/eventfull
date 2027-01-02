@@ -357,6 +357,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
 - Over another PC the times of late items are asked for in one request; coarse blocks count them (TL-378).
 - Orientation icons take late items, of other tracks too; a lane names a track that leaves some out (TL-388).
+- A folded scope zoomed in until a tick is longer than a point no longer panics in debug builds (TL-394).
 
 ## [0.133.0] - 2026-12-31
 
