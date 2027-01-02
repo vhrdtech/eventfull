@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use eventfull_core::{ItemRef, TrackId};
 
-use eventfull_store::{Missed, Store, StoreError, TrackShape, Tracks};
+use eventfull_store::{LayerPlace, Missed, Store, StoreError, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{ClockKey, TickSpan};
 use eventfull_view::events::EventLayers;
-use eventfull_view::{Selection, SelectionError};
+use eventfull_view::jump::StepClock;
+use eventfull_view::{MomentSpan, Selection, SelectionError};
 
 use crate::lane::reads::{LaneError, Readers};
+use crate::lane::routes::Routes;
 
 /// The form a selection is to take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,10 +59,19 @@ fn span_of(layers: EventLayers<'_, '_>, item: &ItemRef) -> Result<Option<TickSpa
     }
 }
 
+/// The clock of `facts`' track as the reference clock `main` sees it: the same, or through a map; none without one.
+fn clock_of((tracks, routes): (&Tracks, &mut Routes), facts: &TrackFacts, main: ClockKey) -> Option<StepClock<'static>> {
+    if facts.clock == main {
+        return Some(StepClock::Same);
+    }
+    let map = routes.get(tracks.clock_graph(), facts.run, facts.clock, main).ok()??;
+    Some(StepClock::Mapped(LayerPlace::new(Arc::clone(map))))
+}
+
 /// Does what `ask` asks over `tracks` on the reference clock `main`, unless `done` already answers it.
 pub(crate) fn convert(
     store: &Store,
-    (readers, tracks): (&mut Readers, &Tracks),
+    (readers, tracks, routes): (&mut Readers, &Tracks, &mut Routes),
     (ask, main): (Option<&ConvertAsk>, ClockKey),
     done: &mut Option<Converted>,
 ) {
@@ -72,34 +83,39 @@ pub(crate) fn convert(
         return;
     }
     let result = match ask.to {
-        ConvertTo::Range => ask.from.items_as_range(|item| {
+        ConvertTo::Range => ask.from.items_as_range_moments(|item| {
             let facts = tracks.stored_parts(item.track).next().ok_or(SelectionError::Unknown(*item))?;
-            if facts.clock != main {
-                return Err(SelectionError::OtherClock(item.track));
-            }
+            let other = SelectionError::OtherClock(item.track);
+            let Some(clock) = clock_of((tracks, routes), facts, main) else {
+                return Err(other);
+            };
             if !matches!(facts.kind, TrackShape::Events { .. }) {
                 return Err(SelectionError::Unknown(*item));
             }
             let layers = EventLayers::Many(readers.reads(store, facts).map_err(read(item.track))?);
-            span_of(layers, item)
+            let span = span_of(layers, item)
                 .map_err(|e| read(item.track)(LaneError::Store(e)))?
-                .ok_or(SelectionError::Unknown(*item))
+                .ok_or(SelectionError::Unknown(*item))?;
+            // an end the track's map does not reach has no place on the view's clock
+            let ends = clock.moment_on_view(span.start().0).zip(clock.moment_on_view(span.end().0));
+            ends.and_then(|(a, b)| MomentSpan::new(a, b)).ok_or(other)
         }),
         ConvertTo::Items => {
             // a range over every track passes over tracks on other clocks; one naming such a track is refused
             let every = ask.from.tracks().is_none();
             let ids = tracks.stored_tracks().map(|f| f.id);
-            ask.from.range_as_items(ids, |track, span: TickSpan, room| {
+            ask.from.range_as_items_moments(ids, |track, span, room| {
                 let Some(facts) = tracks.stored_parts(track).next().filter(|f| matches!(f.kind, TrackShape::Events { .. })) else {
                     return Ok(Vec::new());
                 };
-                if facts.clock != main {
+                let Some(clock) = clock_of((tracks, routes), facts, main) else {
                     return if every {
                         Ok(Vec::new())
                     } else {
                         Err(SelectionError::OtherClock(track))
                     };
-                }
+                };
+                let Some(span) = clock.lane_span(span) else { return Ok(Vec::new()) };
                 let layers = readers.reads(store, facts).map_err(read(track))?;
                 let layers = EventLayers::Many(layers);
                 let failed = |e| read(track)(LaneError::Store(e));

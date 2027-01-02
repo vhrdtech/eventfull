@@ -1755,7 +1755,8 @@ fn pointed_at(a: &TimeAxis, c: &Clock, (style, o): (RulerStyle, Orientation), (c
     let p = Pointed {
         along,
         clock: c,
-        cursor,
+        cursor: cursor.map(eventfull_time::Moment::at),
+        skim: None,
         date: DateStyle::Iso,
         wall_zero: None,
         second: None,
@@ -1865,6 +1866,7 @@ fn a_second_clock_s_time_stands_under_the_pointer_s() {
         along: 550.0,
         clock: &c,
         cursor: None,
+        skim: None,
         date: DateStyle::Iso,
         wall_zero: None,
         second: Some((&device, &own)),

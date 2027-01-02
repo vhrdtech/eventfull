@@ -3,7 +3,7 @@
 //! The axis has no direction: positions are points "along" it from its start edge, and a painter turns them into
 //! x (time across) or y (time down) by [Orientation].
 
-use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Moment, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::exact::{Grid, Instant};
@@ -266,14 +266,15 @@ impl TimeAxis {
         mode: IdleMode,
         o: &FoldOptions,
     ) -> Result<Self, WindowError> {
-        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
+        let s_per_px = window.span().get() / vp.len_px();
+        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?.for_zoom(s_per_px);
         let anchor = window.anchor();
         let mut axis = Self {
             anchor,
             grid,
             anchor_at: grid.tick(anchor.tick),
             len_px: vp.len_px(),
-            s_per_px: window.span().get() / vp.len_px(),
+            s_per_px,
             mode,
             pieces: Vec::new(),
             folds: Vec::new(),
@@ -289,13 +290,14 @@ impl TimeAxis {
     ///
     /// As [Self::new]; this axis is left as it was.
     pub fn renew(&mut self, clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<(), WindowError> {
-        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
+        let s_per_px = window.span().get() / vp.len_px();
+        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?.for_zoom(s_per_px);
         let anchor = window.anchor();
         self.anchor = anchor;
         self.grid = grid;
         self.anchor_at = grid.tick(anchor.tick);
         self.len_px = vp.len_px();
-        self.s_per_px = window.span().get() / vp.len_px();
+        self.s_per_px = s_per_px;
         self.mode = mode;
         self.fill(clock, &window, idle, &FoldOptions::default());
         Ok(())
@@ -476,6 +478,11 @@ impl TimeAxis {
     /// The time from the anchor to tick `t` of `clock`, the axis' clock.
     pub fn offset_of(&self, clock: &Clock, t: Tick) -> Option<FloatSecs> {
         self.anchor.offset_of(clock, t)
+    }
+
+    /// The time from the anchor to the exact place `m` of `clock`, the axis' clock (TL-396).
+    pub fn offset_of_moment(&self, clock: &Clock, m: Moment) -> Option<FloatSecs> {
+        crate::moments::offset_of(self.anchor, clock, m)
     }
 
     /// The clock's exact unit.

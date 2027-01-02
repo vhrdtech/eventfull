@@ -9,7 +9,7 @@ use eventfull_core::{Eviction, FactRef, FrameType, KeepWindow, NotOnDisk, RunId}
 use eventfull_datagen::can::{Fault, Frame as CanFrame};
 use eventfull_samples::media::{VIDEO_FRAME, VideoPacket, video_packets};
 use eventfull_store::{Hole, HoleWhy, ItemTimes, KeepHole, KeepHoleWhy, Missing};
-use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Moment, Tick, TickSpan};
 use eventfull_timeline::card::{self, ItemsCard, QUICK_WIDTH_PX_MAX};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_view::card::{
@@ -200,7 +200,7 @@ fn log_line() -> QuickCard<'static> {
         title: "motor",
         key: Some(KeyValue { value: "warning", unit: "", tone: Tone::Warn }),
         time: Some(TickSpan::instant(ms(3_400))),
-        cursor: Some(ms(3_520)),
+        cursor: Some(Moment::at(ms(3_520))),
         text: Some("Current limit reached on phase B, torque held at 3.2 N·m until the winding is under 90 °C again."),
         ..QuickCard::default()
     }
@@ -219,7 +219,7 @@ fn outcome() -> QuickCard<'static> {
         title: "upload",
         key: Some(KeyValue { value: "timed out", unit: "", tone: Tone::Error }),
         time: TickSpan::new(ms(1_000), ms(25_400)),
-        cursor: Some(ms(900)),
+        cursor: Some(Moment::at(ms(900))),
         last: Some(LastOfKind { kind: "upload", at: ms(-61_000) }),
         fields,
         ..QuickCard::default()
@@ -395,7 +395,7 @@ fn draw(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
         Shown::Items(e) => {
             let input = ItemsCard {
                 clock,
-                cursor: Some(Tick(0)),
+                cursor: Some(Moment::at(Tick(0))),
                 point: on.point,
                 count: e.count,
                 group: e.group.as_ref(),

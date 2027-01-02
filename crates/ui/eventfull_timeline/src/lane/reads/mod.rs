@@ -35,7 +35,7 @@ use eventfull_store::{
     LaneTrack, LateRead, LayerPlace, Missed, Missing, OpenedRun, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge,
     Store, StoreError, StoreSnapshot, StretchKind, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, TrackState, Tracks,
 };
-use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, ClockMap, Moment, Refit, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
 use eventfull_view::events::{CountScale, EventLane, EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
@@ -43,7 +43,10 @@ use eventfull_view::gone::GoneReads;
 use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest};
 use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::inspect::overview::{GridMeanRead, RunFigures, grid_mean};
-use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_neighbours, series_blocks, series_neighbours};
+use eventfull_view::jump::{
+    GridPart, NeighbourMoments, StepClock, StepMoment, event_neighbour_moments, grid_neighbour_moments, series_blocks,
+    series_neighbour_moments,
+};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::status::{StaleCause, StaleWhy, StoreFacts};
 use eventfull_view::unrecorded::Recorded;
@@ -1698,11 +1701,11 @@ impl<'r> Readers<'r> {
 
     /// Where the jumps of `facts`' lane go by `step` (TL-27): between its items, a series' samples or a grid's time
     /// steps.
-    pub(crate) fn neighbours(&mut self, store: &Store, facts: &TrackFacts, step: &Step<'_>) -> Result<Neighbours, LaneError> {
+    pub(crate) fn neighbours(&mut self, store: &Store, facts: &TrackFacts, step: &StepMoment<'_>) -> Result<NeighbourMoments, LaneError> {
         match facts.kind {
             TrackShape::Grid { .. } => {
                 let parts: Vec<GridPart> = self.grid_parts(store, facts)?.into_iter().map(|(_, p)| p).collect();
-                Ok(grid_neighbours(&parts, step)?)
+                Ok(grid_neighbour_moments(&parts, step)?)
             }
             TrackShape::Series { .. } => {
                 let s = self.series_of(store, facts)?;
@@ -1710,11 +1713,11 @@ impl<'r> Readers<'r> {
                     series_blocks(s.track.stretches(), &mut s.blocks);
                     s.blocks_fresh = true;
                 }
-                Ok(series_neighbours(s.track.stretches(), &s.blocks, step)?)
+                Ok(series_neighbour_moments(s.track.stretches(), &s.blocks, step)?)
             }
             TrackShape::Events { spans, .. } => {
                 let layers = self.reads(store, facts)?;
-                Ok(event_neighbours(EventLayers::Many(layers), spans, step)?)
+                Ok(event_neighbour_moments(EventLayers::Many(layers), spans, step)?)
             }
         }
     }
@@ -1747,18 +1750,25 @@ impl<'r> Readers<'r> {
         Ok(parts)
     }
 
-    /// The sample or item start of `facts`' track nearest `t`, on the track's clock (TL-156); None without one.
-    pub(crate) fn nearest(&mut self, store: &Store, facts: &TrackFacts, t: i64) -> Result<Option<Tick>, LaneError> {
+    /// The exact place of the sample or item start of `facts`' track nearest `m` of the view's clock, which sees the
+    /// track's as `clock` says (TL-156); None without one.
+    pub(crate) fn nearest(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        clock: &StepClock<'_>,
+        m: Moment,
+    ) -> Result<Option<Moment>, LaneError> {
         if matches!(facts.kind, TrackShape::Grid { .. }) {
             let index = self.grid(store, facts)?;
-            return Ok(grid_nearest(&index, t));
+            return clock.nearest_moment(m, |t| Ok(grid_nearest(&index, t)));
         }
         if matches!(facts.kind, TrackShape::Series { .. }) {
             let s = self.series_of(store, facts)?;
-            return Ok(eventfull_view::snap::series_nearest(s.track.stretches(), t));
+            return Ok(eventfull_view::snap::series_nearest_moment(s.track.stretches(), clock, m));
         }
         let layers = self.reads(store, facts)?;
-        Ok(eventfull_view::snap::event_nearest(EventLayers::Many(layers), t)?)
+        Ok(eventfull_view::snap::event_nearest_moment(EventLayers::Many(layers), clock, m)?)
     }
 
     /// Lays out `facts`' series track into `lane`.

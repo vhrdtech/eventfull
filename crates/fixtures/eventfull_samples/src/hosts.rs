@@ -79,21 +79,33 @@ fn write_run(
     (label, nonce): (&str, u64),
     steps: impl Iterator<Item = (i64, i64)>,
 ) -> Result<(RunId, TrackId), SampleError> {
-    let options = RunOptions { nonce, ..RunOptions::deterministic() };
-    let mut w = store.begin_run(&record(), options)?;
-    let number = w.add_clock(clock)?;
-    w.add_clock(&ns_clock()?)?;
-    w.add_map(map)?;
-    let def = track(label, number);
     let back = map.inverse().map_err(|_one_way| SampleError::Empty)?;
     let on_host = |t: i64| {
         back.convert(At::new(HOST, Tick(t)), Rounding::NearestEven)
             .map(|m| m.at.tick)
             .map_err(|_unmapped| SampleError::Empty)
     };
+    let steps = steps.map(|(start, end)| Ok((on_host(start)?, on_host(end)?)));
+    write_ticks(store, (clock, map), (label, nonce), steps)
+}
+
+/// As [write_run], the steps in ticks of the run's own clock.
+fn write_ticks(
+    store: &Store,
+    (clock, map): (&Clock, &ClockMap),
+    (label, nonce): (&str, u64),
+    steps: impl Iterator<Item = Result<(Tick, Tick), SampleError>>,
+) -> Result<(RunId, TrackId), SampleError> {
+    let options = RunOptions { nonce, ..RunOptions::deterministic() };
+    let mut w = store.begin_run(&record(), options)?;
+    let number = w.add_clock(clock)?;
+    w.add_clock(&ns_clock()?)?;
+    w.add_map(map)?;
+    let def = track(label, number);
     let mut h = w.add_events_track(&def)?;
-    for (start, end) in steps {
-        h.push(on_host(start)?, on_host(end)?, 0, label.as_bytes())?;
+    for step in steps {
+        let (start, end) = step?;
+        h.push(start, end, 0, label.as_bytes())?;
     }
     drop(h);
     let run = w.close(CloseAs::Closed)?.id;
@@ -125,4 +137,25 @@ pub fn write_beats(store: &Store, (from, every): (i64, i64), count: usize) -> Re
     let beats = core::iter::successors(Some(from), |t| t.checked_add(every)).map(|t| (t, t)).take(count);
     let (_, track) = write_run(store, (&b, &map_b()?), ("pc-b.beats", BEATS_NONCE), beats)?;
     Ok(track)
+}
+
+/// The clock of [write_edges]'s run.
+pub const EDGES: ClockKey = ClockKey(0x0ED6);
+
+/// Writes a run on a clock that divides a tick of the reference clock into `parts`; answers the run and its track.
+///
+/// `parts` is 1000 for 1 ps and 1,000,000 for 1 fs; tick 0 is the reference's. The track has an instant at each of
+/// `ticks`, in order, so that its lane has items between two ticks of a view on the reference clock.
+///
+/// # Errors
+///
+/// The store refused the run, or `parts` is 0.
+pub fn write_edges(store: &Store, parts: u32, ticks: &[i64]) -> Result<(RunId, TrackId), SampleError> {
+    let rate = Ratio64::new(1, u64::from(parts)).ok_or(SampleError::Empty)?;
+    let per_second = exact_units::Magnitude::checked_ratio(1_000_000_000 * u64::from(parts), 1).map_err(|_refused| SampleError::Empty)?;
+    let clock = crate::clock(EDGES, per_second, "scope")?;
+    let segment = MapSegment::new(Tick(0), None, Tick(0), rate, 0).ok_or(SampleError::Empty)?;
+    let map = ClockMap::new(EDGES, HOST, vec![segment]).map_err(|_refused| SampleError::Empty)?;
+    let at = ticks.iter().map(|t| Ok((Tick(*t), Tick(*t))));
+    write_ticks(store, (&clock, &map), ("scope.edges", EDGES.0), at)
 }

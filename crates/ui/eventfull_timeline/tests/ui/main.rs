@@ -19,6 +19,7 @@ mod edit;
 mod expected;
 mod facts_beside;
 mod filter;
+mod fine_clock;
 mod folds;
 mod follow_style;
 mod graphs;

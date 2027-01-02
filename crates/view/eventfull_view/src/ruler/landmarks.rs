@@ -1,11 +1,12 @@
 //! What the ruler marks under its spine: the spine's data and selection, the selection's extent and edges, and
 //! numbered markers.
 
+use eventfull_time::Moment;
 use exact_units::format::FIGURE_SPACE;
 
 use super::{
-    Clock, FloatSecs, Instant, LabelFit, Landmark, LandmarkKind, NBSP, Orientation, RULER_LEN_PX_MAX, Rounding, RulerInput, Sel, Slots,
-    Spans, SpineKind, SpineRun, THIN_SPACE, TimeAxis, gallop, in_window, wrap,
+    Clock, FloatSecs, LabelFit, Landmark, LandmarkKind, NBSP, Orientation, RULER_LEN_PX_MAX, Rounding, RulerInput, Sel, Slots, Spans,
+    SpineKind, SpineRun, THIN_SPACE, TimeAxis, gallop, in_window, wrap,
 };
 
 /// The spine's data stretches, at least a point long, those closer than a point merged, and the selection over them.
@@ -108,7 +109,7 @@ const EDGE_GAP_PX: f64 = 5.0;
 
 /// The instrument style's selection landmarks: its extent inside it (with its rate when it fits), its edges' offsets
 /// just outside.
-pub(super) fn selection_landmarks(lm: &Lm, s: Sel, off: &dyn Fn(Instant) -> Option<String>, taken: &mut Slots, out: &mut Vec<Landmark>) {
+pub(super) fn selection_landmarks(lm: &Lm, s: Sel, off: &dyn Fn(Moment) -> Option<String>, taken: &mut Slots, out: &mut Vec<Landmark>) {
     let placed = span_landmark(lm, s, 10.0, taken, out);
     let (Some(left), Some(right)) = (off(s.start), off(s.end)) else {
         return;
@@ -150,17 +151,16 @@ pub(super) fn marker_landmarks(
     lm: &Lm,
     axis: &TimeAxis,
     input: &RulerInput,
-    off: &dyn Fn(Instant) -> Option<String>,
+    off: &dyn Fn(Moment) -> Option<String>,
     taken: &mut Slots,
     out: &mut Vec<Landmark>,
 ) {
-    let g = axis.grid();
     for &(t, num) in input.markers {
         let Some(x) = axis.offset_of(input.clock, t).and_then(|s| axis.along_at(s)) else {
             continue;
         };
         let short = format!("M{num}");
-        let long = off(g.tick(t)).map(|o| format!("{short} {o}"));
+        let long = off(Moment::at(t)).map(|o| format!("{short} {o}"));
         let Some(text) = long.into_iter().chain([short]).find(|t| lm.fit.fits_across(t, false, lm.room_v)) else {
             continue;
         };

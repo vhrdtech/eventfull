@@ -6,16 +6,16 @@
 
 mod length;
 
-pub(crate) use length::{Fineness, HeldLength, long_time, seconds_per};
-pub use length::{HeldExtent, TimeText, duration, duration_of, duration_on};
+pub(crate) use length::{Extent, Fineness, HeldLength, long_time, seconds_per};
+pub use length::{HeldExtent, TimeText, duration, duration_exact, duration_of, duration_on};
 
 use std::fmt::{self, Write as _};
 
-use eventfull_time::{Clock, ClockOrigin, FloatSecs, Tick};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, Moment};
 
 use crate::digits::StackText;
-use crate::exact::{Grid, Instant, civil_from_days, div_round, group3, pow10};
-use crate::ruler::{MINUS, THIN_SPACE, exact_digits};
+use crate::exact::{Grid, Instant, civil_from_days, point_digits, pow10};
+use crate::ruler::{APPROX, MINUS, THIN_SPACE, exact_digits};
 
 /// Seconds in a minute, an hour and a day.
 const MIN_S: i128 = 60;
@@ -28,44 +28,87 @@ const CLOCK_DIGITS: u32 = 3;
 /// How finely a view's width is written: two decimals in every prefix.
 pub(crate) const WIDTH_DIGITS: Fineness = Fineness::Digits(3);
 
-/// Tick `t` of `clock` as a clock time: "0:00:03.400", "1:02:03.000", "2 d 3:04:05.000"; on a clock counting from the
-/// Unix epoch the UTC date and time of day, "2026-12-10 12:03:14.452".
+/// `t` of `clock`, a tick or an exact point between two, as a clock time.
+///
+/// It reads "0:00:03.400" or "2 d 3:04:05.000"; on a clock counting from the Unix epoch as the UTC date and time of
+/// day, "2026-12-10 12:03:14.452".
 ///
 /// `point` is the time one point of the screen covers: the fraction has milliseconds, and as many groups of three
-/// digits more as tell two points apart. Without it the fraction writes the tick exactly. It is never finer than the
-/// clock counts. A clock whose rate has no grid, or that counts places, gives the tick's number, "tick 12". Writing it allocates nothing.
-pub fn clock_time(clock: &Clock, t: Tick, point: Option<FloatSecs>) -> impl fmt::Display + '_ {
+/// digits more as tell two points apart. Without it the fraction writes the time exactly. A tick is never written finer
+/// than the clock counts. A point between ticks has as many digits as it needs, to attoseconds, and "~" stands before
+/// one that had to be rounded: for the room of the zoom, or as its decimal does not end (then three digits past the
+/// clock's). A clock whose rate has no grid, or that counts places, gives the tick's number, "tick 12". Writing it
+/// allocates nothing.
+pub fn clock_time(clock: &Clock, t: impl Into<Moment>, point: Option<FloatSecs>) -> impl fmt::Display + '_ {
+    let t = t.into();
     fmt::from_fn(move |f| {
         let Some(g) = Grid::of(clock) else {
-            return write!(f, "tick {}", t.0);
+            let mark = if t.tick().is_none() { "~" } else { "" };
+            return write!(f, "{mark}tick {}", t.floor().0);
         };
-        let at = g.tick(t);
+        let calendar = clock.origin() == ClockOrigin::UnixEpoch;
+        let wanted = point_digits(point.map(FloatSecs::get));
         let least = CLOCK_DIGITS.min(g.digits());
-        let wanted = match point.map(FloatSecs::get) {
-            Some(p) if p.is_finite() && p > 0.0 => {
-                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=18 first")]
-                let places = (-p.log10()).ceil().clamp(0.0, 18.0) as u32;
-                group3(places)
-            }
-            _ => exact_digits(at.sub, g.per_s()).unwrap_or(g.digits()),
+        let Some(tick) = t.tick() else {
+            return write_between(f, (t, &g), wanted, least, calendar);
         };
+        let at = g.tick(tick);
+        let wanted = wanted.unwrap_or_else(|| exact_digits(at.sub, g.per_s()).unwrap_or(g.digits()));
         let digits = wanted.clamp(least, g.digits());
-        write_time(f, (at, &g), digits, clock.origin() == ClockOrigin::UnixEpoch)
+        write_time(f, &Rounded::of((at, 0), (&g, 1), digits, calendar), digits, calendar)
     })
 }
 
-/// `at`, a time counted from the clock's origin, with `digits` fraction digits; `calendar`: the origin is the Unix
-/// epoch.
-fn write_time(f: &mut fmt::Formatter<'_>, (at, g): (Instant, &Grid), digits: u32, calendar: bool) -> fmt::Result {
-    // a time before the origin of a clock without a calendar counts back from it
-    let negative = !calendar && at.sec < 0;
-    let at = if negative { g.sub(Instant { sec: 0, sub: 0 }, at) } else { at };
-    let ten = pow10(digits);
-    // rounded half up to the digits shown, so 59.9996 s reads 0:01:00.000
-    let (frac, _) = div_round(at.sub, (g.per_s() / ten).max(1));
-    let secs = at.sec + frac / ten;
-    let frac = frac % ten;
-    if negative && (secs, frac) != (0, 0) {
+/// A point between two ticks: `wanted` digits at least `least`, and no more than it takes to write it exactly.
+fn write_between(f: &mut fmt::Formatter<'_>, (t, g): (Moment, &Grid), wanted: Option<u32>, least: u32, calendar: bool) -> fmt::Result {
+    let Some(p) = g.moment(t) else {
+        return write!(f, "{APPROX}tick {}", t.floor().0);
+    };
+    let digits = p.digits(wanted, least);
+    let shown = Rounded::of((p.at, p.rest), (&p.grid, p.den), digits, calendar);
+    if !shown.exact || p.cut {
+        f.write_char(APPROX)?;
+    }
+    write_time(f, &shown, digits, calendar)
+}
+
+/// A time rounded half up to the digits shown, so 59.9996 s reads 0:01:00.000.
+struct Rounded {
+    negative: bool,
+    // spirit-level: allow(C0033) exact time past i64 nanoseconds: exact_units stores no i128
+    secs: i128,
+    frac: i128,
+    exact: bool,
+}
+
+impl Rounded {
+    /// `at` units and `rest / den` of a unit more, from the clock's origin; `calendar`: the origin is the Unix epoch.
+    fn of((at, rest): (Instant, i128), (g, den): (&Grid, i128), digits: u32, calendar: bool) -> Self {
+        // a time before the origin of a clock without a calendar counts back from it
+        let negative = !calendar && at.sec < 0;
+        let (at, rest) = match (negative, rest) {
+            (false, _) => (at, rest),
+            (true, 0) => (g.sub(Instant { sec: 0, sub: 0 }, at), 0),
+            (true, _) => (g.sub(Instant { sec: 0, sub: 0 }, g.add(at, g.from_units(1))), den - rest),
+        };
+        let ten = pow10(digits);
+        let step = (g.per_s() / ten).max(1);
+        let (mut frac, left) = (at.sub / step, at.sub % step);
+        // half of the step or more: on the whole units, or on the part of one when they are one short of half
+        if 2 * left >= step || (2 * left + 1 == step && rest >= den - rest) {
+            frac += 1;
+        }
+        let exact = left == 0 && rest == 0;
+        let secs = at.sec + frac / ten;
+        let frac = frac % ten;
+        Self { negative: negative && (secs, frac) != (0, 0), secs, frac, exact }
+    }
+}
+
+/// `at` with `digits` fraction digits; `calendar`: its seconds count from the Unix epoch.
+fn write_time(f: &mut fmt::Formatter<'_>, at: &Rounded, digits: u32, calendar: bool) -> fmt::Result {
+    let (secs, frac) = (at.secs, at.frac);
+    if at.negative {
         f.write_char(MINUS)?;
     }
     let (days, rest) = (secs.div_euclid(DAY_S), secs.rem_euclid(DAY_S));

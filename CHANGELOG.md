@@ -23,14 +23,25 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `FarSource`: a `ViewSource` over a link that may be late, break, repeat and reorder (SRC-5).
 - `ProjectFile::with_state` reads a project's state in place, without a copy (SRC-4).
 - `Store::has_overview`: whether an overview is left of items that a keep rule dropped (SRC-4).
+- The cursor, selection, snaps, jumps and play hold exact points between ticks; calls in whole ticks stay (TL-396).
+- `ViewState`, `Selection`, `StepClock` and the jump and snap functions have exact calls, named with `_moment` (TL-396).
+- `MomentSpan`, a stretch between two exact points; its whole ticks are those around it (TL-396).
+- **Breaking:** `Shared::cursor_exact` and `skim_exact`; code that builds a `Shared` by all its fields adds them (TL-396).
+- **Breaking:** `NextMatch`, `WindowResponse`, `Click`, `CursorMove` and `TimelineResponse` carry exact places; literals add them (TL-396).
+- A click snaps to a track on another clock, and jumps and selections cross to it exactly (TL-396).
+- `LaneView::jump_moments` and `CommandEnv::step_moment` let a host's own lanes give exact stops (TL-396).
 - **Breaking:** `LaneActionGroup::Orientation` puts a host's entries in the Orientation group of a lane's menu; exhaustive matches add it (TL-389).
 - A lane's menu says a mounting off right angles as roll, pitch and yaw in degrees (TL-389).
 - `Turn::roll_pitch_yaw`, `Turn::words` and `AxisDirection::along` give a turn's angles, their words and a direction's axis (TL-389).
 - `Moment`, an exact point between two ticks, and `ExactTicks`, the exact difference of two (CORE-62, CORE-27).
+- Zoom reaches 1 fs; `clock_time` and `duration_exact` write exact points and differences (TL-201).
 - `MapSegment::map_moment`, `unmap_moment`, `ClockMap::convert_moment` and `convert_moment_back` convert one and tell where they rounded (CORE-62).
 - `MomentDef`, the wire form of a `Moment`; `eventfull_time` is on wire `w1.2` (CORE-62).
 - The settings of seven producers are on wire `w1.1`, unchanged, as they name `eventfull_time`'s types (CORE-62).
 - **Breaking:** `ConvertError::OneWay`; an exhaustive match adds it (CORE-62).
+- The readout bar, ruler, cards and jump tips say exact cursor and selection places between ticks (TL-396).
+- **Breaking:** `Pointed`, `QuickCard`, `LaneCard` and `ItemsCard` (their `cursor`), `CardLine::Distance` and `CardClock::distances` take a `Moment` (TL-396).
+- **Breaking:** `Pointed::skim` is new; `CardClock::moment` and `stretch_moments` write exact places (TL-396).
 - `Store::require_need` states for good what readers of a project must understand; `Store::project().needs()` lists it (CORE-290).
 - `ProjectOptions::needs_known` lists the needs a host understands; a project with another is refused by `NeedsRefused` (CORE-290).
 - A project with a need states core wire `w4.32`, so older builds refuse it; others stay as before (CORE-290).
@@ -289,6 +300,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A trim that would leave a piece with a damaged head first is refused; it left a folder that did not open (CORE-292).
 - Pieces left without the project's track are refused as `StateNotHeld`, and no open begins a new project in them (CORE-292).
 - A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
+- `ViewState::set_span` takes a femtosecond width far from the window's anchor (TL-201).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).

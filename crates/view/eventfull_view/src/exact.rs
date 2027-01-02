@@ -6,11 +6,19 @@
 //! then a whole number of units, so ticks, labels and offsets are exact. `K` is at most [DIGITS_MAX]; a clock whose
 //! `U` would pass `i128` gets no grid.
 
-use eventfull_time::{Clock, FloatSecs, Tick};
+use eventfull_time::{Clock, FloatSecs, Moment, Tick};
 pub use eventfull_time::{civil_from_days, days_from_civil};
 
 /// The most fraction digits the ruler shows: attoseconds.
 pub const DIGITS_MAX: u32 = 18;
+
+/// The fraction digits of the finest step drawn below a clock's tick: femtoseconds.
+pub(crate) const FINE_DIGITS: u32 = 15;
+/// A clock's tick spaced this many points or wider has the ruler's steps go below it, to femtoseconds.
+pub const SUB_TICK_PX: f64 = 500.0;
+
+/// Nanoseconds in a second.
+const NS_PER_S: i128 = 1_000_000_000;
 
 /// A time on a clock: `sec + sub / U` seconds from its origin, `0 <= sub < U`. As a difference of two instants it is
 /// a signed duration in the same form.
@@ -30,6 +38,8 @@ pub struct Grid {
     per_s: i128,
     /// Fraction digits `K`, a multiple of three: the digits that tell one tick from the next.
     digits: u32,
+    /// The digits that write a tick of the clock: [Self::digits], unless steps go below the tick.
+    tick_digits: u32,
     /// The finest step as `n · 10^-k` seconds (`k` 0 for whole seconds of `n`).
     finest: (i128, u32),
     /// Ticks per second of the clock, `num / den`.
@@ -61,6 +71,48 @@ pub fn group3(k: u32) -> u32 {
     k.div_ceil(3) * 3
 }
 
+/// A [Moment] on a grid of attoseconds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Placed {
+    /// The grid `at` counts on.
+    pub(crate) grid: Grid,
+    /// The instant at or below the moment.
+    pub(crate) at: Instant,
+    /// `rest / den` of a unit of `grid` lies past `at`.
+    pub(crate) rest: i128,
+    pub(crate) den: i128,
+    /// The fraction lost its last bits.
+    pub(crate) cut: bool,
+}
+
+impl Placed {
+    /// The fraction digits that write it; none where no count of them does.
+    pub(crate) fn exact_digits(&self) -> Option<u32> {
+        let finite = |d: &u32| self.rest == 0 && self.at.sub % (self.grid.per_s / pow10(*d)) == 0;
+        (0..=DIGITS_MAX).step_by(3).find(finite)
+    }
+
+    /// The fraction digits a text of it has where a point of the screen tells `wanted` apart, at least `least`: as many
+    /// as that, no more than write it exactly; without a `wanted`, all that write it, or three past the tick's.
+    pub(crate) fn digits(&self, wanted: Option<u32>, least: u32) -> u32 {
+        between_digits((self.exact_digits(), self.grid.tick_digits()), wanted, least)
+    }
+}
+
+/// [Placed::digits] of a number whose exact digits are `exact`, on a clock whose tick takes `tick`.
+pub(crate) fn between_digits((exact, tick): (Option<u32>, u32), wanted: Option<u32>, least: u32) -> u32 {
+    let most = exact.unwrap_or((tick + 3).min(DIGITS_MAX));
+    wanted.unwrap_or(most).min(exact.unwrap_or(DIGITS_MAX).max(tick)).max(least)
+}
+
+/// The fraction digits that tell two points `point` seconds apart, by threes; none without a positive `point`.
+pub(crate) fn point_digits(point: Option<f64>) -> Option<u32> {
+    let p = point.filter(|p| p.is_finite() && *p > 0.0)?;
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=18 first")]
+    let places = (-p.log10()).ceil().clamp(0.0, f64::from(DIGITS_MAX)) as u32;
+    Some(group3(places))
+}
+
 impl Grid {
     /// The grid of `clock`; `None` where its unit passes `i128`, and for a clock that counts places.
     pub fn of(clock: &Clock) -> Option<Self> {
@@ -87,7 +139,52 @@ impl Grid {
         let digits = group3(finest.1).min(DIGITS_MAX);
         let ten = pow10(digits);
         let per_s = (num / gcd(num, ten)).checked_mul(ten)?;
-        Some(Self { per_s, digits, finest, num, den })
+        Some(Self { per_s, digits, tick_digits: digits, finest, num, den })
+    }
+
+    /// This grid with units and steps down to `10^-digits` seconds; `None` past `i128`. A tick is still written with
+    /// [Self::tick_digits].
+    pub(crate) fn refined(&self, digits: u32) -> Option<Self> {
+        let digits = group3(digits).min(DIGITS_MAX).max(self.digits);
+        let ten = pow10(digits);
+        let per_s = (self.per_s / gcd(self.per_s, ten)).checked_mul(ten)?;
+        let finest = if self.finest.1 < digits { (1, digits) } else { self.finest };
+        Some(Self { per_s, digits, finest, ..*self })
+    }
+
+    /// The grid a ruler of `s_per_px` seconds a point steps on: down to femtoseconds once one tick of a clock of
+    /// nanoseconds or finer takes [SUB_TICK_PX] or more. A coarser clock's grid stays: a window inside its tick names
+    /// the tick.
+    pub(crate) fn for_zoom(self, s_per_px: f64) -> Self {
+        #[expect(clippy::cast_precision_loss, reason = "a zoom threshold, not a time")]
+        let tick_px = self.den as f64 / self.num as f64 / s_per_px;
+        if tick_px >= SUB_TICK_PX && self.num >= self.den.saturating_mul(NS_PER_S) {
+            self.refined(FINE_DIGITS).unwrap_or(self)
+        } else {
+            self
+        }
+    }
+
+    /// `m` on this grid refined to attoseconds; `None` past `i128`.
+    pub(crate) fn moment(&self, m: Moment) -> Option<Placed> {
+        let grid = self.refined(DIGITS_MAX)?;
+        let (num, den) = m.fraction();
+        let per_tick = grid.den * (grid.per_s / grid.num);
+        // a fraction too fine for its product with a tick's units loses its last bits, far below an attosecond
+        let mut shift = 0;
+        while (num >> shift).checked_mul(per_tick.unsigned_abs()).is_none() {
+            shift += 1;
+        }
+        let (num, den) = (num >> shift, (den >> shift).max(1));
+        let product = num * per_tick.unsigned_abs();
+        let (whole, rest) = (i128::try_from(product / den).ok()?, i128::try_from(product % den).ok()?);
+        let at = grid.add(grid.tick(m.floor()), grid.from_units(whole));
+        Some(Placed { grid, at, rest, den: i128::try_from(den).ok()?, cut: shift > 0 })
+    }
+
+    /// The fraction digits that write a tick of the clock.
+    pub(crate) fn tick_digits(&self) -> u32 {
+        self.tick_digits
     }
 
     /// Units per second.
@@ -160,12 +257,22 @@ impl Grid {
     /// The time from `b` to `a` in an `f64`, for drawing.
     pub fn between(&self, a: Instant, b: Instant) -> FloatSecs {
         let d = self.sub(a, b);
+        // just below 0 on a grid of femtoseconds, -1 s and a fraction would lose them
+        if d.sec == -1 && self.digits >= FINE_DIGITS {
+            return FloatSecs::of(-((self.per_s - d.sub) as f64 / self.per_s as f64));
+        }
         FloatSecs::of(d.sec as f64 + d.sub as f64 / self.per_s as f64)
     }
 
     /// The instant `offset` after `base`, rounded down (or up with `up`) to a unit.
     pub fn offset(&self, base: Instant, offset: FloatSecs, up: bool) -> Instant {
         let s = offset.get();
+        // below a second on a grid of femtoseconds the product keeps digits the floor of a negative value would lose
+        if s.abs() < 1.0 && self.digits >= FINE_DIGITS {
+            let units = s * self.per_s as f64;
+            let units = if up { units.ceil() } else { units.floor() };
+            return self.add(base, self.from_units(units as i128));
+        }
         let whole = s.floor();
         let frac = (s - whole) * self.per_s as f64;
         let frac = if up { frac.ceil() } else { frac.floor() };

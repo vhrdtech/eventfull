@@ -3,7 +3,7 @@
 
 use eventfull_core::RunId;
 use eventfull_store::{Hole, HoleWhy, KeepHoleWhy, LaneTrack};
-use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_time::{Clock, Moment, Rounding, Tick};
 use eventfull_view::absence::Absence;
 use eventfull_view::arrange::{Arrangement, Hit};
 use eventfull_view::events::EventLane;
@@ -61,6 +61,7 @@ impl Timeline {
         let (track, along) = (self.active_layer(s.track()?), f64::from(along));
         self.quiet_lane(track, along)?;
         let from = view.window().tick_at(view.clock(), axis.offset_at(along), Rounding::NearestEven).ok()?;
+        let from = Moment::at(from);
         Some(JumpAsk { track, from, span_bits: view.window().span().get().to_bits() })
     }
 
@@ -171,17 +172,19 @@ impl Timeline {
         let ask = self.request.empty.filter(|e| e.track == track)?;
         let found = self.shown.empty.as_ref().filter(|j| j.ask == ask)?.ends.as_ref().ok()?;
         let near = |name: &'static str| move |at: Tick| Near { name, at };
-        let around = (found.before.map(near(LAST)), found.after.map(near(NEXT)));
+        // the card's times are whole ticks
+        let (before, after) = (found.before.map(Moment::floor), found.after.map(Moment::floor));
+        let around = (before.map(near(LAST)), after.map(near(NEXT)));
         let status = self.lights.status(self.shown.tracks.track_of(track), self.shown.statuses.get(&track));
         let run = self.shown.tracks.get(track)?.run;
         let edge = self.request.edges.iter().find(|e| e.run == run && e.clock == clock.key()).map(|e| e.at);
         let pointed = Pointed {
             tape: self.tape().map(|t| (t, self.live_edge())),
             // results past the point show it was reached where the run gives no edge
-            reached: edge.max(found.after),
+            reached: edge.max(after),
             no_events: lane.empty,
             around,
-            ..Pointed::new(ask.from, &status)
+            ..Pointed::new(ask.from.floor(), &status)
         };
         let card = match pointed.why()? {
             NoData::Failed { reason } => NoDataCard::failed(reason),
@@ -191,7 +194,7 @@ impl Timeline {
             // time outside the project has no card yet; the rest was looked for before
             _ => return None,
         };
-        let hit = self.hit(track, card, clock, (found.before, found.after));
+        let hit = self.hit(track, card, clock, (before, after));
         Some(NoDataHit { quiet: true, ..hit })
     }
 

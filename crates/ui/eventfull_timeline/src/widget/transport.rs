@@ -3,7 +3,7 @@
 
 use egui::Ui;
 use eventfull_store::LaneTrack;
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Moment, Tick, TickSpan};
 use eventfull_view::{CursorBy, EdgesOf, ViewState, WindowError};
 
 use super::Timeline;
@@ -14,6 +14,8 @@ use crate::window::transport::{TransportAsk, TransportBar, blocked_why};
 pub struct Click {
     /// The tick under the pointer: the cursor is there, or where the layout's snap puts it (TL-156).
     pub tick: Tick,
+    /// The exact place (TL-396); [Self::tick] is the tick at or below it.
+    pub moment: Moment,
     /// The lane's track, the overlay layer the pointer reads where the lane draws several.
     pub track: Option<LaneTrack>,
 }
@@ -23,6 +25,8 @@ pub struct Click {
 pub struct CursorMove {
     /// Where it is now.
     pub to: Option<Tick>,
+    /// The exact place of [Self::to] (TL-396).
+    pub moment: Option<Moment>,
     /// Who moved it; a click wins over the playhead in the same frame.
     pub by: CursorBy,
 }
@@ -182,9 +186,9 @@ pub(super) fn ask(view: &mut ViewState, ask: Option<TransportAsk>, run: Option<T
             Done { changed: true, stopped: false }
         }
         TransportAsk::Stop => {
-            let before = view.cursor();
+            let before = view.cursor_moment();
             let changed = view.stop()?;
-            Done { changed, stopped: view.cursor() != before }
+            Done { changed, stopped: view.cursor_moment() != before }
         }
         TransportAsk::Rewind => {
             let Some(run) = run else { return Ok(Done::default()) };

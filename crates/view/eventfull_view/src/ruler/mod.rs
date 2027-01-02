@@ -30,18 +30,19 @@ pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };
 pub use pointer::{BESIDE_GAP, ClockTag, Pointed, PointerTag};
-pub(crate) use text::scaled_round;
 pub use text::{
     APPROX, DateStyle, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, RulerSize, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP,
     dmy_label, dmy_prefix, exact_digits, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
 };
+pub(crate) use text::{fmt_wall_moment, scaled_round};
 
-use eventfull_time::{Clock, ClockOrigin, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, Moment, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{IdleMode, Orientation, Piece, TimeAxis};
+use crate::moments::MomentSpan;
 use crate::spans::{Spans, gallop, within};
-use crate::time_text::{HeldExtent, duration_of, duration_on};
+use crate::time_text::{Extent, HeldExtent, duration_of, duration_on};
 
 /// Room a horizontal label needs beyond its width, in points.
 pub const LABEL_GAP_HORIZONTAL: f64 = 14.0;
@@ -938,9 +939,9 @@ fn put(
 struct Sel {
     along0: f64,
     along1: f64,
-    start: Instant,
-    end: Instant,
-    /// Its length in units of the grid, `None` past `i128`.
+    start: Moment,
+    end: Moment,
+    /// Its length in `per_s` parts of a second, `None` past `i128`.
     units: Option<i128>,
     per_s: i128,
     held: HeldExtent,
@@ -980,8 +981,38 @@ fn compact_offsets(placed: impl Iterator<Item = (Instant, f64)>, offsets: &Offse
     }
 }
 
+/// The exact places of what a [RulerInput] gives in whole ticks (TL-396).
+///
+/// They say where the cursor's flag, the selection and the reference are drawn; the ruler's texts and the combs that count
+/// from them go by the whole ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RulerMoments {
+    /// The cursor.
+    pub cursor: Option<Moment>,
+    /// The selected range.
+    pub selection: Option<MomentSpan>,
+    /// Where play began, while offsets count from it.
+    pub played_from: Option<Moment>,
+}
+
+impl RulerMoments {
+    /// The whole ticks of `input`.
+    fn of(input: &RulerInput) -> Self {
+        Self {
+            cursor: input.cursor.map(Moment::at),
+            selection: input.selection.map(MomentSpan::from),
+            played_from: input.played_from.map(Moment::at),
+        }
+    }
+}
+
 /// The ruler over `axis`, its labels fitted by `fit`.
 pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayout {
+    layout_at(axis, (input, &RulerMoments::of(input)), fit)
+}
+
+/// As [layout], its marks at the exact places `at`, one for each of `input`'s it holds.
+pub fn layout_at(axis: &TimeAxis, (input, at): (&RulerInput, &RulerMoments), fit: &LabelFit) -> RulerLayout {
     let clock = input.clock;
     let g = axis.grid();
     let len = axis.len_px().min(RULER_LEN_PX_MAX);
@@ -1005,7 +1036,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let (wall_ladder, off_ladder) = (ladder(g, calendar), ladder(g, false));
     let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
-    let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, input);
+    let Anchors { cursor, reference, ref_at, ref_exact, reference_along, sel } = anchors(axis, (input, at));
     let offsets = Offsets::new(g, ref_at, &runs, input.style);
 
     let dmy = calendar && input.date == DateStyle::DayMonthYear;
@@ -1070,7 +1101,9 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         out.wall_level = w.level;
     }
 
-    let fc = FlagCtx { g, calendar, dmy, style, fit, len, looping: input.looping };
+    let between = at.cursor.filter(|m| m.tick().is_none());
+    let exact = between.map(|m| fmt_wall_moment(m, g, calendar, (zero, Some(axis.s_per_px()))));
+    let fc = FlagCtx { g, calendar, dmy, style, fit, len, looping: input.looping, exact };
     let flag_at = cursor.and_then(|(t, s)| Some((to_wall(t), axis.along_at(s).filter(|x| *x <= len)?)));
     out.cursor = flag_at.map(|at| take_flag(at, &fc, &out.prefix, (&mut wall_slots, &mut off_slots)));
     if let Some(s) = sel {
@@ -1107,7 +1140,8 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     // the edge label fades in as the tick labels fade out, reading past their prefix while any is shown
     let shown = out.labels.iter().map(|l| l.alpha).fold(0.0, f64::max);
     if shown < 1.0
-        && let Some(e) = wall.as_ref().and_then(|w| w.edge.as_ref())
+        // below the clock's tick the labels stand close and are read in finer units than the edge label's tick
+        && let Some(e) = wall.as_ref().and_then(|w| w.edge.as_ref()).filter(|_| placed.is_empty() || g.digits() == g.tick_digits())
         && (placed.is_empty() || e.prefix == out.prefix)
     {
         let n = out.labels.len();
@@ -1127,7 +1161,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         if compact_v {
             compact_offsets(placed.into_iter().map(|(t, along)| (g.sub(t, zero), along)), &o, fit, &mut out);
         }
-        offset_side(axis, input, sel, &o, &runs, &off_steps, fit, &mut off_slots, &mut out);
+        offset_side(axis, input, (sel, ref_exact), &o, &runs, &off_steps, fit, &mut off_slots, &mut out);
     }
 
     if axis.mode() == IdleMode::TrueTime {
@@ -1179,7 +1213,7 @@ fn utc_instant(g: &Grid, ns: Tick) -> Instant {
 fn offset_side(
     axis: &TimeAxis,
     input: &RulerInput,
-    sel: Option<Sel>,
+    (sel, ref_exact): (Option<Sel>, Option<Instant>),
     offsets: &Offsets,
     runs: &[Run],
     off_steps: &Steps,
@@ -1211,7 +1245,7 @@ fn offset_side(
     if let Some(r) = level {
         out.offset_shared = offsets.shared_text(r);
     }
-    let off = |t: Instant| offsets.past(t, level);
+    let off = |t: Moment| offsets.past_at(ref_exact, t, level, axis.s_per_px());
     match style {
         RulerStyle::Instrument | RulerStyle::Unknown(_) => {
             spine(axis, input.clock, input.data, sel, &mut out.spine);
@@ -1278,20 +1312,23 @@ struct Anchors {
     reference: Reference,
     /// The instant offsets count from.
     ref_at: Instant,
+    /// The reference on [Grid::refined], where it lies between two ticks.
+    ref_exact: Option<Instant>,
     reference_along: Option<f64>,
     sel: Option<Sel>,
 }
 
-/// The cursor, the offsets' reference and the selection of `input` on `axis`.
-fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
+/// The cursor, the offsets' reference and the selection of `input` on `axis`, at the exact places `exact`.
+fn anchors(axis: &TimeAxis, (input, exact): (&RulerInput, &RulerMoments)) -> Anchors {
     let (clock, g) = (input.clock, axis.grid());
-    let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.offset_of(clock, t)?)));
+    let place = |t: Option<Tick>, m: Option<Moment>| Some((g.tick(t?), axis.offset_of_moment(clock, m?)?));
+    let cursor = place(input.cursor, exact.cursor);
     let at = |t: Tick| axis.offset_of(clock, t).map(|s| (g.tick(t), s));
     let pinned = match input.reference {
         OffsetReference::Pinned(t) => at(t),
         _ => None,
     };
-    let played = input.played_from.and_then(at);
+    let played = place(input.played_from, exact.played_from);
     let (reference, ref_at, reference_along) = match (input.reference, cursor, pinned) {
         (OffsetReference::Pinned(_), _, Some((t, s))) => (Reference::Pinned, t, axis.along_at(s)),
         (OffsetReference::CursorElseStart, _, _) if let Some((t, s)) = played => (Reference::PlayStart, t, axis.along_at(s)),
@@ -1299,21 +1336,32 @@ fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
         _ => (Reference::WindowStart, axis.instant_ceil(axis.start()), Some(0.0)),
     };
     let sel = input.selection.and_then(|s| {
-        let (a, b) = (axis.offset_of(clock, s.start())?, axis.offset_of(clock, s.end())?);
+        let at = exact.selection?;
+        let (a, b) = (axis.offset_of_moment(clock, at.start())?, axis.offset_of_moment(clock, at.end())?);
         let (along0, along1) = (axis.along_clamped(a), axis.along_clamped(b));
-        let (start, end) = (g.tick(s.start()), g.tick(s.end()));
-        let units = g.units(g.sub(end, start));
+        let (units, per_s) = if at.whole().is_some() {
+            (g.units(g.sub(g.tick(s.end()), g.tick(s.start()))), g.per_s())
+        } else {
+            let e = at.length().ok().and_then(|d| Extent::of(g, d, Some(axis.s_per_px())));
+            (e.map(|e| e.units), e.map_or(g.per_s(), |e| e.per_s))
+        };
         (along1 > along0).then_some(Sel {
             along0,
             along1,
-            start,
-            end,
+            start: at.start(),
+            end: at.end(),
             units,
-            per_s: g.per_s(),
+            per_s,
             held: input.extent,
         })
     });
-    Anchors { cursor, reference, ref_at, reference_along, sel }
+    let from = match reference {
+        Reference::Cursor => exact.cursor,
+        Reference::PlayStart => exact.played_from,
+        _ => None,
+    };
+    let ref_exact = from.filter(|m| m.tick().is_none()).and_then(|m| g.moment(m)).map(|p| p.at);
+    Anchors { cursor, reference, ref_at, ref_exact, reference_along, sel }
 }
 
 /// The length of `span` on `clock`, "34.7 s".
@@ -1331,6 +1379,8 @@ struct FlagCtx<'a> {
     len: f64,
     /// The flag holds the loop mark (TL-212).
     looping: bool,
+    /// The cursor's wall time where it lies between two ticks.
+    exact: Option<String>,
 }
 
 /// `text` without the prefix `lead` (its own [APPROX] aside), keeping a leading [APPROX]; `None` where it does not
@@ -1389,7 +1439,7 @@ fn wrap(text: &str, fits: &dyn Fn(&str) -> bool, points: bool) -> String {
 /// date where the prefix holds it; vertically past the prefix, on two lines (more only where two do not fit) where
 /// one is too wide.
 fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
-    let full = fmt_wall_exact(t, c.g, c.calendar);
+    let full = c.exact.clone().unwrap_or_else(|| fmt_wall_exact(t, c.g, c.calendar));
     let dmy = |p: &str, l: &str| if c.dmy { dmy_label(p, l) } else { l.to_owned() };
     if c.fit.orientation == Orientation::Vertical {
         let text = past_lead(&full, prefix).map_or_else(|| dmy("", &full), |rest| dmy(prefix, &rest));

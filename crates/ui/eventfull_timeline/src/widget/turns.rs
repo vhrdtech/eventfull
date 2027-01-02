@@ -108,7 +108,7 @@ impl Timeline {
             ..LaneCard::default()
         };
         // the cursor counts the view's clock: no distance from it on another one
-        let cursor = view.cursor().filter(|_| read.own.is_none());
+        let cursor = view.cursor_moment().filter(|_| read.own.is_none());
         Some((track, card.from_cursor(cursor), turn))
     }
 
@@ -137,7 +137,7 @@ impl Timeline {
                 .map(|(_, s)| s)
                 .find(|s| s.track().is_some_and(|t| self.active_layer(t) == *track))?;
             let lane = window::rect(min, a.body_now(slot).intersect(&a.clip_of(slot)));
-            let at = axis.offset_of(view.clock(), view.cursor()?).and_then(|s| axis.along_at(s))?;
+            let at = axis.offset_of_moment(view.clock(), view.cursor_moment()?).and_then(|s| axis.along_at(s))?;
             #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
             let along = at as f32;
             let at = match a.orientation {

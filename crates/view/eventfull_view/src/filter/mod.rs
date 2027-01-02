@@ -51,7 +51,7 @@ pub use eventfull_matches::{
 pub use items::FilteredItems;
 pub use lane::{FilterState, ItemPart, LaneParts, MATCH_MIN_PX, MatchCount, Numbering, Shade, TimePart};
 pub use late::{LATE_ITEMS_A_FRAME, LatePart, LateVerdicts};
-pub use next::{MatchEnds, NextMatch, NoMatch, Unjudged, item_matches, stretch_matches};
+pub use next::{MatchEnds, NextMatch, NoMatch, Unjudged, item_match_moments, item_matches, stretch_match_moments, stretch_matches};
 pub use shading::{ROW_MATCHES_MAX, Shading};
 
 /// The most runs a [LaneFilter] holds a result for.

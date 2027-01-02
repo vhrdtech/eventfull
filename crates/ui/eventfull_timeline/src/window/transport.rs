@@ -131,7 +131,7 @@ impl TransportBar {
         let stop_why = match view.stop_to() {
             _ if t.playing().is_some() => None,
             None => Some("nothing has played from here yet. Play first: Stop goes back to where play began."),
-            Some(s) if view.cursor() == Some(s) => Some("the playhead is where the last play began."),
+            Some(_) if view.cursor_moment() == view.stop_to_moment() => Some("the playhead is where the last play began."),
             Some(_) => None,
         };
         let none = view

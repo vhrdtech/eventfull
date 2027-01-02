@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use eventfull_time::{AxisAnchor, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Moment, Rounding, Tick, TickSpan};
 
 use super::ViewState;
+use crate::moments::Exact;
 use crate::spans::Spans;
 use crate::stretches::{EdgesOf, LaneEdges};
 use crate::transport::Speed;
@@ -53,7 +54,7 @@ impl ViewState {
         let ends = (self.stretches.as_slice().first(), self.stretches.as_slice().last());
         let (Some(first), Some(last)) = ends else { return Ok(false) };
         let again = if reverse { last.end() } else { first.start() };
-        let from = self.stands_at(reverse)?;
+        let from = self.stands_at(reverse)?.tick();
         if self.stretches.stretch_stop(from, reverse).is_none() {
             self.set_cursor(Some(again));
         }
@@ -92,7 +93,7 @@ impl ViewState {
     /// while paused. A host's player asks each frame.
     pub fn play_until(&mut self) -> Option<Tick> {
         let from = self.cursor?;
-        self.aim(from);
+        self.aim(from.tick());
         self.transport.until
     }
 
@@ -109,8 +110,8 @@ impl ViewState {
     /// `start` or before it.
     pub fn stands_off(&self, start: Tick) -> bool {
         match self.cursor {
-            Some(at) => at != start,
-            None => self.stands_at(false).is_ok_and(|at| at > start),
+            Some(at) => at.moment() != Moment::at(start),
+            None => self.stands_at(false).is_ok_and(|at| at.tick() > start),
         }
     }
 
@@ -118,7 +119,9 @@ impl ViewState {
     /// view of `run`, stopping at those `of` says: before the first one, the run's start. None where there is none that
     /// way. While it plays, one passed within the last half second counts as behind it.
     pub fn stretch_edge(&self, later: bool, of: EdgesOf, run: Option<TickSpan>) -> Option<Tick> {
-        let at = self.stands_at(false).ok()?;
+        let at = self.stands_at(false).ok()?.moment();
+        // from between two ticks, the tick before is behind and the one after ahead
+        let at = if later { at.floor() } else { at.ceil()? };
         let from = self.passed_from(at, later);
         if later {
             // what is being written ends where the run does now
@@ -164,11 +167,11 @@ impl ViewState {
     }
 
     /// Where a play begins: the cursor, else the edge of the window it plays from.
-    pub(super) fn stands_at(&self, reverse: bool) -> Result<Tick, WindowError> {
+    pub(super) fn stands_at(&self, reverse: bool) -> Result<Exact, WindowError> {
         if let Some(t) = self.cursor {
             return Ok(t);
         }
         let visible = self.visible()?;
-        Ok(if reverse { visible.end() } else { visible.start() })
+        Ok(if reverse { visible.end().into() } else { visible.start().into() })
     }
 }

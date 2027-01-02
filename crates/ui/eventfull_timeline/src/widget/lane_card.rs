@@ -36,7 +36,7 @@ impl Timeline {
             }
             _ => return None,
         };
-        Some((track, card.from_cursor(view.cursor())))
+        Some((track, card.from_cursor(view.cursor_moment())))
     }
 
     /// The card of series lane `track` of `host`'s slot with the pointer `across` points across it: one card for every

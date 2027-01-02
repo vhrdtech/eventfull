@@ -7,6 +7,10 @@
 //! A selection drawn as a shape (TL-207) keeps the [Shape] beside its range and items: the range is the shape's span
 //! over its lanes' tracks and the items those its outline covers, so a host that reads only the range and the items
 //! gets what the shape selected.
+//!
+//! The ends of a range are exact (TL-396): [Selection::range_moments] gives them where they lie between ticks of the
+//! reference clock, [Selection::range] the whole ticks around them. A range between whole ticks is the same selection
+//! whichever way it was made.
 
 use core::fmt;
 use core::ops::Range;
@@ -14,9 +18,10 @@ use std::sync::Arc;
 
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_store::StoreError;
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Moment, Tick, TickSpan};
 
 use crate::events::EventLayers;
+use crate::moments::MomentSpan;
 use crate::shape::Shape;
 
 /// The most items a selection made from the pointer or a conversion holds: a mark of more items, or a range holding
@@ -29,6 +34,8 @@ pub struct Selection {
     /// Shared, so views and the context copy a selection without copying its items.
     items: Arc<[ItemRef]>,
     range: Option<TickSpan>,
+    /// The range's exact ends; none where they are the whole ticks of the range.
+    exact: Option<MomentSpan>,
     /// The tracks the range covers, sorted and unique, never empty; none covers every track.
     tracks: Option<Arc<[TrackId]>>,
     /// The shape it was drawn as; none for a range or items alone. A change of the range lets it go.
@@ -88,22 +95,22 @@ fn sorted<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
 impl Selection {
     /// A selection of `items`, kept sorted and unique, and `range` over every track.
     pub fn new(items: impl IntoIterator<Item = ItemRef>, range: Option<TickSpan>) -> Self {
-        Self { items: sorted(items).into(), range, tracks: None, shape: None }
+        Self { items: sorted(items).into(), range, ..Self::default() }
     }
 
     /// One item.
     pub fn item(item: ItemRef) -> Self {
-        Self { items: Arc::new([item]), range: None, tracks: None, shape: None }
+        Self { items: Arc::new([item]), ..Self::default() }
     }
 
     /// A range alone, over every track.
     pub fn range_only(range: TickSpan) -> Self {
-        Self {
-            items: Arc::new([]),
-            range: Some(range),
-            tracks: None,
-            shape: None,
-        }
+        Self { range: Some(range), ..Self::default() }
+    }
+
+    /// A range with exact ends alone, over every track.
+    pub fn range_only_moments(range: MomentSpan) -> Self {
+        Self::default().with_range_moments(range)
     }
 
     /// A range alone over `tracks`; no tracks select nothing.
@@ -111,11 +118,17 @@ impl Selection {
         Self::default().with_range_on(range, tracks)
     }
 
+    /// A range with exact ends alone over `tracks`; no tracks select nothing.
+    pub fn range_on_moments(range: MomentSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
+        Self::default().with_range_on_moments(range, tracks)
+    }
+
     /// `shape` and the `items` it covers: the range is the shape's span over its tracks.
     pub fn shaped(shape: Shape, items: impl IntoIterator<Item = ItemRef>) -> Self {
         Self {
             items: sorted(items).into(),
             range: Some(shape.span()),
+            exact: None,
             tracks: Some(shape.tracks().into()),
             shape: Some(Arc::new(shape)),
         }
@@ -131,9 +144,14 @@ impl Selection {
         &self.items
     }
 
-    /// The selected range.
+    /// The selected range in whole ticks: of one with ends between ticks, the ticks around it ([MomentSpan::ticks]).
     pub fn range(&self) -> Option<TickSpan> {
         self.range
+    }
+
+    /// The selected range with its exact ends.
+    pub fn range_moments(&self) -> Option<MomentSpan> {
+        self.exact.or_else(|| self.range.map(MomentSpan::from))
     }
 
     /// The tracks the range covers, sorted; none when it covers every track, or when there is no range.
@@ -158,20 +176,36 @@ impl Selection {
         Self {
             items: Arc::clone(&self.items),
             range: Some(range),
-            tracks: None,
-            shape: None,
+            ..Self::default()
         }
     }
 
-    /// This selection with `range` in place of its own, on another clock (API-7): items and tracks kept, the shape
-    /// let go, its ticks being of the other clock.
+    /// This selection's items and `range`, its ends exact, over every track.
     #[must_use]
-    pub(crate) fn crossed(&self, range: Option<TickSpan>) -> Self {
-        Self {
+    pub fn with_range_moments(&self, range: MomentSpan) -> Self {
+        self.with_range(range.ticks()).ending_at(range)
+    }
+
+    /// This selection with the exact ends `range` of its range; none kept where they are its whole ticks.
+    fn ending_at(mut self, range: MomentSpan) -> Self {
+        self.exact = self.range.filter(|r| MomentSpan::from(*r) != range).map(|_| range);
+        self
+    }
+
+    /// This selection with `range` in place of its own, on another clock (API-7), in whole ticks and exactly: items and
+    /// tracks kept, the shape let go, its ticks being of the other clock.
+    #[must_use]
+    pub(crate) fn crossed(&self, range: Option<(TickSpan, MomentSpan)>) -> Self {
+        let on = Self {
             items: Arc::clone(&self.items),
-            range,
+            range: range.map(|(ticks, _)| ticks),
+            exact: None,
             tracks: range.and(self.tracks.clone()),
             shape: None,
+        };
+        match range {
+            Some((_, exact)) => on.ending_at(exact),
+            None => on,
         }
     }
 
@@ -180,19 +214,21 @@ impl Selection {
     pub fn with_range_on(&self, range: TickSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
         let tracks = sorted(tracks);
         if tracks.is_empty() {
-            return Self {
-                items: Arc::clone(&self.items),
-                range: None,
-                tracks: None,
-                shape: None,
-            };
+            return Self { items: Arc::clone(&self.items), ..Self::default() };
         }
         Self {
             items: Arc::clone(&self.items),
             range: Some(range),
+            exact: None,
             tracks: Some(tracks.into()),
             shape: None,
         }
+    }
+
+    /// This selection's items and `range`, its ends exact, over `tracks`; no tracks leave the items alone.
+    #[must_use]
+    pub fn with_range_on_moments(&self, range: MomentSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
+        self.with_range_on(range.ticks(), tracks).ending_at(range)
     }
 
     /// This selection and `items`, the range kept.
@@ -202,6 +238,7 @@ impl Selection {
         Self {
             items: items.into(),
             range: self.range,
+            exact: self.exact,
             tracks: self.tracks.clone(),
             shape: self.shape.clone(),
         }
@@ -220,6 +257,7 @@ impl Selection {
         Self {
             items: items.into(),
             range: self.range,
+            exact: self.exact,
             tracks: self.tracks.clone(),
             shape: self.shape.clone(),
         }
@@ -229,21 +267,20 @@ impl Selection {
     /// from `anchor` to `to` over `tracks` alone. The items stay.
     #[must_use]
     pub fn extended_to(&self, to: Tick, anchor: Tick, tracks: impl IntoIterator<Item = TrackId>) -> Self {
-        let (range, tracks) = match self.range {
-            Some(r) => {
-                let keep = if to.0.abs_diff(r.start().0) <= to.0.abs_diff(r.end().0) {
-                    r.end()
-                } else {
-                    r.start()
-                };
-                let Some(own) = self.tracks.as_deref() else {
-                    return self.with_range(span_between(keep, to));
-                };
-                (span_between(keep, to), sorted(own.iter().copied().chain(tracks)))
-            }
-            None => (span_between(anchor, to), sorted(tracks)),
+        self.extended_to_moment(to.into(), anchor.into(), tracks)
+    }
+
+    /// As [Self::extended_to], to and from an exact place.
+    #[must_use]
+    pub fn extended_to_moment(&self, to: Moment, anchor: Moment, tracks: impl IntoIterator<Item = TrackId>) -> Self {
+        let Some(r) = self.range_moments() else {
+            return self.with_range_on_moments(MomentSpan::between(anchor, to), tracks);
         };
-        self.with_range_on(range, tracks)
+        let range = MomentSpan::between(if r.is_nearer_start(to) { r.end() } else { r.start() }, to);
+        match self.tracks.as_deref() {
+            None => self.with_range_moments(range),
+            Some(own) => self.with_range_on_moments(range, own.iter().copied().chain(tracks)),
+        }
     }
 
     /// The items as one range: the hull of their spans and the range, over their tracks and the range's. A range over
@@ -253,19 +290,31 @@ impl Selection {
     ///
     /// No item selected, or what `span_of` refuses.
     pub fn items_as_range(&self, mut span_of: impl FnMut(&ItemRef) -> Result<TickSpan, SelectionError>) -> Result<Self, SelectionError> {
-        if self.items.is_empty() {
-            return Err(SelectionError::NoItems);
-        }
-        let mut hull = self.range;
+        self.items_as_range_moments(|i| span_of(i).map(MomentSpan::from))
+    }
+
+    /// As [Self::items_as_range], `span_of` giving the exact span of an item.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::items_as_range].
+    pub fn items_as_range_moments(
+        &self,
+        mut span_of: impl FnMut(&ItemRef) -> Result<MomentSpan, SelectionError>,
+    ) -> Result<Self, SelectionError> {
+        let mut hull = self.range_moments();
         for item in self.items.iter() {
             let s = span_of(item)?;
             hull = Some(hull.map_or(s, |h| h.hull(s)));
         }
-        let tracks = match (self.range, self.tracks.as_deref()) {
-            (Some(_), None) => None,
-            (_, own) => Some(sorted(self.items.iter().map(|i| i.track).chain(own.into_iter().flatten().copied())).into()),
-        };
-        Ok(Self { items: Arc::new([]), range: hull, tracks, shape: None })
+        let hull = hull.filter(|_| !self.items.is_empty()).ok_or(SelectionError::NoItems)?;
+        Ok(match (self.range, self.tracks.as_deref()) {
+            (Some(_), None) => Self::range_only_moments(hull),
+            (_, own) => {
+                let own = own.into_iter().flatten().copied();
+                Self::range_on_moments(hull, self.items.iter().map(|i| i.track).chain(own))
+            }
+        })
     }
 
     /// The range's items, as `items_on` gives them for each track of `every` it covers, the range let go.
@@ -280,10 +329,33 @@ impl Selection {
         mut items_on: impl FnMut(TrackId, TickSpan, usize) -> Result<Vec<ItemRef>, SelectionError>,
     ) -> Result<Self, SelectionError> {
         let range = self.range.ok_or(SelectionError::NoRange)?;
+        self.covered_items(every, |track, room| items_on(track, range, room))
+    }
+
+    /// As [Self::range_as_items], `items_on` taking the range with its exact ends.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::range_as_items].
+    pub fn range_as_items_moments(
+        &self,
+        every: impl IntoIterator<Item = TrackId>,
+        mut items_on: impl FnMut(TrackId, MomentSpan, usize) -> Result<Vec<ItemRef>, SelectionError>,
+    ) -> Result<Self, SelectionError> {
+        let range = self.range_moments().ok_or(SelectionError::NoRange)?;
+        self.covered_items(every, |track, room| items_on(track, range, room))
+    }
+
+    /// The items and those `items_on` gives for each track of `every` the range covers, the room left told to it.
+    fn covered_items(
+        &self,
+        every: impl IntoIterator<Item = TrackId>,
+        mut items_on: impl FnMut(TrackId, usize) -> Result<Vec<ItemRef>, SelectionError>,
+    ) -> Result<Self, SelectionError> {
         let mut items: Vec<ItemRef> = self.items.to_vec();
         for track in every.into_iter().filter(|t| self.covers(*t)) {
             let room = SELECTION_ITEMS_MAX.saturating_sub(items.len());
-            items.extend(items_on(track, range, room)?);
+            items.extend(items_on(track, room)?);
             if items.len() > SELECTION_ITEMS_MAX {
                 return Err(SelectionError::TooManyItems { max: SELECTION_ITEMS_MAX });
             }
@@ -309,11 +381,6 @@ impl Selection {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.range.is_none()
     }
-}
-
-/// The span from the earlier of `a` and `b` to the later.
-fn span_between(a: Tick, b: Tick) -> TickSpan {
-    TickSpan::new(a.min(b), a.max(b)).expect("the earlier tick comes first")
 }
 
 /// The ordinals of the items of `reads` that start in `span`, both its ends included, so the range

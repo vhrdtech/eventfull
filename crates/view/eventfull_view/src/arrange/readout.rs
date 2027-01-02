@@ -1,11 +1,12 @@
 //! The readout bar's fields (IX-3): the cursor, the selection, its extent and rate, and what the host adds, cut by
 //! priority to the bar's length; the view's width, which the bar's width button shows (TL-139).
 
-use eventfull_time::{AxisAnchor, ClockOrigin, FloatSecs, TickSpan};
+use eventfull_time::{AxisAnchor, ClockOrigin, FloatSecs, Moment, TickSpan};
 use exact_units::format::FIGURE_SPACE;
 
-use crate::exact::Grid;
-use crate::ruler::fmt_wall_exact;
+use crate::exact::{Grid, Instant};
+use crate::moments::offset_of;
+use crate::ruler::fmt_wall_moment;
 use crate::state::ViewState;
 use crate::time_text::{WIDTH_DIGITS, duration_of};
 
@@ -51,19 +52,18 @@ pub fn ranked_readout(view: &ViewState, extra: &[ReadoutField]) -> Vec<RankedFie
     let mut fields: Vec<RankedField> = Vec::new();
     let mut push = |rank, field| fields.push(RankedField { rank, field });
     let grid = Grid::of(clock);
-    if let (Some(g), Some(c)) = (grid.as_ref(), view.cursor()) {
-        push(0, ReadoutField::new("cursor", fmt_wall_exact(g.tick(c), g, calendar)));
+    let at = (Instant { sec: 0, sub: 0 }, Some(view.readout_point()));
+    if let (Some(g), Some(c)) = (grid.as_ref(), view.cursor_moment()) {
+        push(0, ReadoutField::new("cursor", fmt_wall_moment(c, g, calendar, at)));
     }
-    if let (Some(g), Some(s)) = (grid.as_ref(), view.selection().range()) {
-        let (a, b) = (g.tick(s.start()), g.tick(s.end()));
-        push(
-            3,
-            ReadoutField::new("selection", format!("{} → {}", fmt_wall_exact(a, g, calendar), fmt_wall_exact(b, g, calendar))),
-        );
-        if let Some(units) = g.units(g.sub(b, a)) {
+    if let (Some(g), Some(s)) = (grid.as_ref(), view.selection().range_moments()) {
+        let (a, b) = (fmt_wall_moment(s.start(), g, calendar, at), fmt_wall_moment(s.end(), g, calendar, at));
+        push(3, ReadoutField::new("selection", format!("{a} → {b}")));
+        if let Some(e) = view.extent_of(g, s) {
             let mut held = view.held_extent();
-            let length = held.length(units, g.per_s(), g.digits());
-            let value = match (held.rate(units, g.per_s()), held.rate_cells()) {
+            let length = held.exact_length(e);
+            let (units, per_s) = (e.units, e.per_s);
+            let value = match (held.rate(units, per_s), held.rate_cells()) {
                 (Some(r), _) => format!("{length} · {r}"),
                 (None, 0) => length.to_string(),
                 // past a second the rate leaves its room, so the fields after it stay
@@ -100,11 +100,12 @@ impl PartialEq for RunPlace {
 /// The playhead's place in `run` (TL-237); none where the clock cannot measure it.
 pub fn run_place(view: &ViewState, run: TickSpan) -> Option<RunPlace> {
     let start = AxisAnchor::new(view.clock().key(), run.start());
-    let from_start = |t| start.offset_of(view.clock(), t);
+    let from_start = |m| offset_of(start, view.clock(), m);
+    let looped = view.loop_span().and(view.loop_moments());
     Some(RunPlace {
-        at: from_start(view.cursor().unwrap_or(run.start()))?,
-        length: from_start(run.end())?,
-        looped: view.loop_span().and_then(|s| from_start(s.start()).zip(from_start(s.end()))),
+        at: from_start(view.cursor_moment().unwrap_or(Moment::at(run.start())))?,
+        length: from_start(Moment::at(run.end()))?,
+        looped: looped.and_then(|s| from_start(s.start()).zip(from_start(s.end()))),
     })
 }
 

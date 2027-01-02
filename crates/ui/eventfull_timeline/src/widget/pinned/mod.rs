@@ -20,7 +20,7 @@ use egui::{
 };
 use eventfull_core::{ItemRef, RunId};
 use eventfull_store::{HoleWhy, ItemTimes, LaneTrack};
-use eventfull_time::{Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, FloatSecs, Moment, Rounding, Tick, TickSpan};
 use eventfull_view::absence::Absence;
 use eventfull_view::arrange::{Area, Arrangement, Slot, SlotKind};
 use eventfull_view::card::{Mark, Row};
@@ -30,7 +30,7 @@ use eventfull_view::events::Checked;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::ruler::{MINUS, THIN_SPACE, YEAR_GROUP};
 use eventfull_view::series::Digits;
-use eventfull_view::time_text::{clock_time, duration, duration_on};
+use eventfull_view::time_text::{clock_time, duration, duration_exact, duration_on};
 use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 
 use self::items::{ItemList, Line, Read};
@@ -222,7 +222,7 @@ impl Pin {
 
     /// The times of the lone item, each by its name, every digit written; the cursor's distance while `cursor` counts
     /// the card's clock.
-    fn times(&self, cursor: Option<Tick>) -> Vec<(String, String)> {
+    fn times(&self, cursor: Option<Moment>) -> Vec<(String, String)> {
         let (Some(span), Some(Lone { times: it, tooltip })) = (self.span, &self.lone) else {
             return Vec::new();
         };
@@ -234,9 +234,19 @@ impl Pin {
         if span.end() != start {
             rows.push(("lasts".to_owned(), length(ticks(start, span.end()))));
         }
-        if let Some(c) = cursor {
-            let n = ticks(c, start);
-            rows.push((format!("{} cursor", side(n)), length(n)));
+        match cursor.map(|c| (c.tick(), c)) {
+            Some((Some(c), _)) => {
+                let n = ticks(c, start);
+                rows.push((format!("{} cursor", side(n)), length(n)));
+            }
+            Some((None, c)) => {
+                let start = Moment::at(start);
+                let (from, to, side) = if start >= c { (c, start, "after") } else { (start, c, "before") };
+                if let Ok(d) = to.checked_since(from) {
+                    rows.push((format!("{side} cursor"), duration_exact(&self.clock, d, None).to_string()));
+                }
+            }
+            None => {}
         }
         if let Some(l) = tooltip.items().find(|d| d.ordinal() == it.ordinal).and_then(|d| d.last()) {
             let n = ticks(l.at, start);
@@ -252,7 +262,7 @@ impl Pin {
     }
 
     /// The card as text, a line per row, tabs between a row's parts, its numbers [plain]; a group's items by `read`.
-    fn text(&self, cursor: Option<Tick>, read: Read<'_>) -> String {
+    fn text(&self, cursor: Option<Moment>, read: Read<'_>) -> String {
         let mut lines = vec![self.title().0];
         if let Some(it) = &self.lone {
             lines.extend(self.times(cursor).into_iter().map(|(name, value)| format!("{name}\t{value}")));
@@ -561,7 +571,7 @@ impl Timeline {
                 p.at = Some(first_place(ctx.content_rect(), target.as_ref(), a.orientation));
             }
             let there = self.shown.tracks.get(p.track).is_some() && p.span().and_then(|s| self.on_view(p, s, view)).is_some();
-            let cursor = view.cursor().filter(|_| p.clock.key() == view.clock().key());
+            let cursor = view.cursor_moment().filter(|_| p.clock.key() == view.clock().key());
             let id = self.card_id(p.number);
             let ink = self.colours.get(&p.track).map_or(theme.colors.ink3, |hue| theme.colors.lane(hue.colour));
             let (track, run, digits, clock) = (p.track, p.run, p.digits, p.clock.clone());
@@ -767,7 +777,7 @@ fn show(
     ui: &Ui,
     (id, theme, lane): (Id, &Theme, egui::Color32),
     (p, read): (&mut Pin, Read<'_>),
-    (cursor, there): (Option<Tick>, bool),
+    (cursor, there): (Option<Moment>, bool),
 ) -> Option<Asked> {
     let ctx = ui.ctx();
     let screen = ctx.content_rect();
@@ -800,7 +810,7 @@ fn contents(
     ui: &mut Ui,
     (theme, lane): (&Theme, egui::Color32),
     (p, read): (&mut Pin, Read<'_>),
-    (cursor, there, room): (Option<Tick>, bool, f32),
+    (cursor, there, room): (Option<Moment>, bool, f32),
 ) -> Option<Asked> {
     ui.style_mut().interaction.selectable_labels = true;
     let times = p.times(cursor);

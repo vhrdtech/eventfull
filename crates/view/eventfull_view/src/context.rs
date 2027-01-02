@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::StoreError;
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{ClockKey, Moment, Tick};
 
 use crate::events::EventLayers;
+use crate::moments::Exact;
 use crate::running::{Playhead, RunningPlay};
 use crate::selection::Selection;
 use crate::window::{Window, WindowError};
@@ -111,10 +112,18 @@ impl Highlight {
 }
 
 /// The state views linked to one [ViewContext] share, all on its clock.
+///
+/// The cursor and the skim stand here twice: as the whole tick every reader knows, and exactly where they lie between two
+/// ticks (TL-396). The exact one counts only while it belongs to the tick beside it ([Exact::tick]): a host that writes
+/// [Self::cursor] alone, to another tick or to none, puts the cursor on that tick, and the exact place goes. Writing the
+/// tick it stands on already changes nothing, so the exact place stays; [Self::set_cursor_moment] puts it on the tick
+/// itself.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shared {
     /// The cursor (playhead), where the view that plays last put it: [Self::playhead] says where it stands now.
     pub cursor: Option<Tick>,
+    /// The cursor's exact place, where that is not its tick itself: read by [Self::cursor_moment].
+    pub cursor_exact: Option<Exact>,
     /// The play under way in the view that moves the cursor; none while nothing plays. A cursor put by another view or
     /// the host ends it, until the view that plays goes on from there.
     pub play: Option<RunningPlay>,
@@ -122,6 +131,8 @@ pub struct Shared {
     pub hover: Option<Hover>,
     /// The time under the pointer in any linked view.
     pub skim: Option<Skim>,
+    /// Its exact place, where that is not its tick itself: read by [Self::skim_moment].
+    pub skim_exact: Option<Exact>,
     /// The selected items and range.
     pub selection: Selection,
     /// The window unpinned views show; none until a view or the host sets one.
@@ -139,10 +150,72 @@ impl Shared {
     /// Where the playhead stands now: by the play under way, else the cursor. A view that shows it asks each frame, and
     /// draws again while it moves.
     pub fn playhead(&self) -> Playhead {
-        match &self.play {
-            Some(play) if play.holds(self.cursor) => play.now(),
-            _ => Playhead { at: self.cursor, moves: false },
+        match self.held_play() {
+            Some(play) => play.now(),
+            None => Playhead { at: self.cursor, moves: false },
         }
+    }
+
+    /// Where the playhead stands now, exactly: as [Self::playhead].
+    pub fn playhead_moment(&self) -> Option<Moment> {
+        match self.held_play() {
+            Some(play) => play.place().0,
+            None => self.cursor_place(),
+        }
+        .map(Exact::moment)
+    }
+
+    /// The play under way, while the cursor is still its.
+    fn held_play(&self) -> Option<&RunningPlay> {
+        self.play.as_ref().filter(|p| p.holds(self.cursor_place()))
+    }
+
+    /// The cursor's exact place.
+    pub fn cursor_moment(&self) -> Option<Moment> {
+        self.cursor_place().map(Exact::moment)
+    }
+
+    /// Puts the cursor at an exact place, its tick beside it.
+    pub fn set_cursor_moment(&mut self, at: Option<Moment>) {
+        self.put_cursor(at.map(Exact::from));
+    }
+
+    /// The exact place of the time under the pointer.
+    pub fn skim_moment(&self) -> Option<Moment> {
+        self.skim_place().map(Exact::moment)
+    }
+
+    /// The cursor as a tick and exactly.
+    pub(crate) fn cursor_place(&self) -> Option<Exact> {
+        place(self.cursor, self.cursor_exact)
+    }
+
+    /// The skim as a tick and exactly, and the view it is in.
+    pub(crate) fn skimmed(&self) -> Option<(Exact, Option<ViewId>)> {
+        self.skim_place().zip(self.skim).map(|(at, s)| (at, s.by))
+    }
+
+    /// The skim as a tick and exactly.
+    fn skim_place(&self) -> Option<Exact> {
+        place(self.skim.map(|s| s.at), self.skim_exact)
+    }
+
+    pub(crate) fn put_cursor(&mut self, at: Option<Exact>) {
+        self.cursor = at.map(Exact::tick);
+        self.cursor_exact = at.filter(|e| !e.is_whole());
+    }
+
+    pub(crate) fn put_skim(&mut self, skim: Option<(Exact, Option<ViewId>)>) {
+        self.skim = skim.map(|(e, by)| Skim { at: e.tick(), by });
+        self.skim_exact = skim.map(|(e, _)| e).filter(|e| !e.is_whole());
+    }
+
+    /// Lets an exact place go that belongs to another tick than the one beside it, so that it never counts again once
+    /// the tick comes back.
+    fn settle(&mut self) {
+        let (cursor, skim) = (self.cursor, self.skim.map(|s| s.at));
+        self.cursor_exact = self.cursor_exact.filter(|e| Some(e.tick()) == cursor);
+        self.skim_exact = self.skim_exact.filter(|e| Some(e.tick()) == skim);
     }
 
     /// Drops the selected and the hovered item `keep` refuses; true when anything went.
@@ -154,6 +227,11 @@ impl Shared {
         }
         changed
     }
+}
+
+/// `tick` with its `exact` place, where that belongs to it; the tick itself else.
+fn place(tick: Option<Tick>, exact: Option<Exact>) -> Option<Exact> {
+    tick.map(|t| exact.filter(|e| e.tick() == t).unwrap_or_else(|| t.into()))
 }
 
 /// A shared, versioned [Shared] on one reference clock; clones point at the same state.
@@ -220,6 +298,7 @@ impl ViewContext {
         let mut g = self.lock();
         let mut next = g.shared.clone();
         f(&mut next);
+        next.settle();
         if let Some(w) = &next.window
             && w.clock() != g.clock
         {
@@ -280,6 +359,7 @@ impl ViewContext {
         let current = g.version == seen;
         let mut next = g.shared.clone();
         f(&mut next);
+        next.settle();
         if next != g.shared {
             g.shared = next;
             g.version += 1;
@@ -296,7 +376,7 @@ impl ViewContext {
             g.shared.hover = None;
         }
         if skim {
-            g.shared.skim = None;
+            g.shared.put_skim(None);
         }
         let play = g.shared.play.as_ref().is_some_and(|p| p.by() == id);
         if play {
@@ -400,15 +480,25 @@ impl ViewLink {
     /// Sets the time under this view's pointer; `None` clears the shared skim only when this view set it. Returns the
     /// shared skim after.
     pub fn set_skim(&mut self, at: Option<Tick>) -> Option<Skim> {
+        self.put_skim(at.map(Exact::from)).map(|(e, by)| Skim { at: e.tick(), by })
+    }
+
+    /// As [Self::set_skim], at an exact place.
+    pub fn set_skim_moment(&mut self, at: Option<Moment>) -> Option<Skim> {
+        self.put_skim(at.map(Exact::from)).map(|(e, by)| Skim { at: e.tick(), by })
+    }
+
+    /// [Self::set_skim] of a tick and its exact place; the shared skim after, and whose it is.
+    pub(crate) fn put_skim(&mut self, at: Option<Exact>) -> Option<(Exact, Option<ViewId>)> {
         let id = self.id;
         let mut after = None;
         self.push(|s| {
             match at {
-                Some(at) => s.skim = Some(Skim { at, by: Some(id) }),
-                None if s.skim.is_some_and(|k| k.by == Some(id)) => s.skim = None,
+                Some(at) => s.put_skim(Some((at, Some(id)))),
+                None if s.skim.is_some_and(|k| k.by == Some(id)) => s.put_skim(None),
                 None => {}
             }
-            after = s.skim;
+            after = s.skimmed();
         });
         after
     }
