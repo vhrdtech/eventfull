@@ -158,7 +158,7 @@ pub(super) fn frame(
         paint(ui, theme, (r, o), (steps, end), (enabled, resp.hovered()));
         let tip = match &target {
             Ok(t) => {
-                let at = clock_time(view.clock(), t.floor(), Some(point));
+                let at = clock_time(view.clock(), *t, Some(point));
                 match crate::input::key_label(ui.ctx(), key_id(steps, end)) {
                     Some(key) => format!("{what} at {at} ({key})"),
                     None => format!("{what} at {at}"),

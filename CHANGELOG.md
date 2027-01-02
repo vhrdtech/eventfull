@@ -40,6 +40,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `MomentDef`, the wire form of a `Moment`; `eventfull_time` is on wire `w1.2` (CORE-62).
 - The settings of seven producers are on wire `w1.1`, unchanged, as they name `eventfull_time`'s types (CORE-62).
 - **Breaking:** `ConvertError::OneWay`; an exhaustive match adds it (CORE-62).
+- The readout bar, ruler, cards and jump tips say exact cursor and selection places between ticks (TL-396).
+- **Breaking:** `Pointed`, `QuickCard`, `LaneCard` and `ItemsCard` (their `cursor`), `CardLine::Distance` and `CardClock::distances` take a `Moment` (TL-396).
+- **Breaking:** `Pointed::skim` is new; `CardClock::moment` and `stretch_moments` write exact places (TL-396).
 - `Store::require_need` states for good what readers of a project must understand; `Store::project().needs()` lists it (CORE-290).
 - `ProjectOptions::needs_known` lists the needs a host understands; a project with another is refused by `NeedsRefused` (CORE-290).
 - A project with a need states core wire `w4.32`, so older builds refuse it; others stay as before (CORE-290).
@@ -300,6 +303,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A missing piece file reads as lost after a reopen to write, no longer as let go of (CORE-277).
 - Pieces behind one that a power failure tore are read, and the run goes on behind them (CORE-277).
 - A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
+- `ViewState::set_span` takes a femtosecond width far from the window's anchor (TL-201).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).

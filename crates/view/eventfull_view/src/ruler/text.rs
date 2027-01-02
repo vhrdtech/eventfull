@@ -4,8 +4,8 @@
 //! one without it is the value itself.
 
 use super::ladder::{DAY_S, Rung};
-use crate::exact::{Grid, Instant, civil_from_days, div_round, gcd, group3, pow10};
-use eventfull_time::push_fmt;
+use crate::exact::{Grid, Instant, civil_from_days, div_round, gcd, group3, point_digits, pow10};
+use eventfull_time::{Moment, push_fmt};
 
 /// Groups fraction digits by three.
 pub const THIN_SPACE: char = '\u{2009}';
@@ -200,6 +200,30 @@ pub fn fmt_wall_exact(t: Instant, g: &Grid, calendar: bool) -> String {
     let least = g.tick_digits();
     let d = exact_digits(t.sub, g.per_s()).map_or(least, |d| d.max(least));
     fmt_wall(t, g, WallShape::Fraction(d), calendar)
+}
+
+/// The wall time of `m`, a tick or a point between two, `zero` past the clock's, where a point of the screen covers
+/// `point` seconds.
+///
+/// A tick reads as [fmt_wall_exact]. Between two ticks it has the digits the zoom tells apart, at least the ticks', and
+/// no more than write it exactly; [APPROX] before one that had to be rounded.
+pub(crate) fn fmt_wall_moment(m: Moment, g: &Grid, calendar: bool, (zero, point): (Instant, Option<f64>)) -> String {
+    let placed = match m.tick() {
+        Some(t) => return fmt_wall_exact(g.add(g.tick(t), zero), g, calendar),
+        None => g.moment(m),
+    };
+    let Some(p) = placed else {
+        return fmt_wall_exact(g.add(g.tick(m.floor()), zero), g, calendar);
+    };
+    let digits = p.digits(point_digits(point), g.tick_digits());
+    let zero = p.grid.from_units(g.units(zero).unwrap_or(0) * (p.grid.per_s() / g.per_s()));
+    let text = fmt_wall(p.grid.add(p.at, zero), &p.grid, WallShape::Fraction(digits), calendar);
+    let lost = p.cut || p.rest != 0;
+    if lost && !text.starts_with(APPROX) {
+        format!("{APPROX}{text}")
+    } else {
+        text
+    }
 }
 
 /// Seconds `t` from the clock's origin with `digits` fraction digits: "1234.560 s".

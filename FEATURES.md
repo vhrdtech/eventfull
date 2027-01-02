@@ -4151,7 +4151,8 @@ checked against the code on 3 Dec 2026.
     under 0.8. The readout bar's Δ has every decimal of its clock's tick, the ruler's three; `ViewState::held_extent`
     keeps them. A packet row's Δ has three digits at most, for its narrow column.
   - `clock_time` takes a `Moment`, `duration_exact` an `ExactTicks` (CORE-62). The view zooms to 1 fs; on clocks of
-    1 ns or finer the ruler steps below the tick.
+    1 ns or finer the ruler steps below the tick. `ViewState::set_span` far from the window's anchor re-anchors near the
+    place that stays, so a femtosecond width is taken hours in.
   - A decoder's value in seconds reads as a duration from one minute up.
   - Where: `eventfull_view/src/time_text/mod.rs` (`clock_time`), `time_text/length.rs` (`TimeText`, `HeldLength`,
     `HeldExtent`), `series/scale.rs`, `decode/fields.rs`, `eventfull_timeline/src/card/mod.rs`.
@@ -4464,9 +4465,10 @@ checked against the code on 3 Dec 2026.
   - A place converts through its run's map. One that the map rounds is used as rounded. One that it refuses, or that leaves the clock's range, is no stop, no snap and no cursor in a linked view (`OffMap`). It is never moved to the map's edge.
   - Still in whole ticks, as `eventfull_core` saves ticks: shapes (TL-207), edits of user items, the editor's clipboard and comments. So are the ends of runs and stretches, a run placed by hand on its track's clock, `view.go_to`, and the card where a lane has no data.
   - A layout saves no cursor and no selection. A host that keeps them has `MomentDef`.
-  - Open: lanes of digital signals jump on the view's clock only; the ruler's and the readout's texts go by whole ticks.
-  - Where: `eventfull_view/src/moments.rs`, `state/mod.rs`, `selection.rs`, `jump.rs`, `snap.rs`, `filter/next.rs`, `context.rs`, `through.rs`, `running.rs`; `eventfull_timeline/src/window/select.rs`, `widget/settings.rs`, `widget/convert.rs`, `widget/list/mod.rs`.
-  - Tested: view `tests/it/fine_clock.rs`; kittest `tests/ui/fine_clock.rs`, on a 1 ps clock and at 2 h 30 min of a 1 fs clock.
+  - Texts say exact places: the readout bar, the ruler's cursor flag, pointer tag and selection labels, jump tips, and the cursor's, selection's and play's cards. Between ticks a text has the digits the zoom tells apart, at least the clock tick's, `~` where rounded; on whole ticks it is unchanged. The bar, which has no screen to ask, takes a thousandth of the window as a point.
+  - Open: lanes of digital signals jump on the view's clock only. The ruler's offset labels of markers count from the exact cursor, its comb labels from the tick. Comments, the item table and the inspector say the whole ticks they store.
+  - Where: `eventfull_view/src/moments.rs`, `arrange/readout.rs`, `ruler/`, `card/text.rs`, `state/mod.rs`, `selection.rs`, `jump.rs`, `snap.rs`, `filter/next.rs`, `context.rs`, `through.rs`, `running.rs`; `eventfull_timeline/src/window/select.rs`, `widget/settings.rs`, `widget/convert.rs`, `widget/list/mod.rs`.
+  - Tested: view `tests/it/fine_clock.rs`; kittest `tests/ui/fine_clock.rs`, on a 1 ps clock and at 2 h 30 min of a 1 fs clock; view `tests/it/readout.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

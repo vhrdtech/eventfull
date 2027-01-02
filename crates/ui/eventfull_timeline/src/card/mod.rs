@@ -16,7 +16,7 @@ use std::sync::Arc;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Frame, Galley, Label, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextWrapMode, Ui, pos2, vec2};
 use eventfull_store::ItemTimes;
-use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Moment, Tick, TickSpan};
 use eventfull_view::card::{
     CARD_TEXT_LINES_MAX, CardClock, CardLine, Distance, Foot, GroupCard, KeyValue, Mark, QuickCard, Row, Tone, WhenText,
 };
@@ -541,7 +541,7 @@ pub struct ItemsCard<'a> {
     /// The clock their ticks count.
     pub clock: &'a Clock,
     /// The cursor on that clock, which a lone item's distance is measured from.
-    pub cursor: Option<Tick>,
+    pub cursor: Option<Moment>,
     /// The time a point of the screen covers, which sets how finely their times read; none writes them exactly.
     pub point: Option<FloatSecs>,
     /// How many items are under the pointer: a lone item, or a group's.

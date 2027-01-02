@@ -1,10 +1,11 @@
 //! A card's times, distances and numbers as texts: exact first, as a card stands still (TL-55).
 
-use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Moment, Tick, TickSpan};
 
 use super::{LastOfKind, Row};
+use crate::moments::MomentSpan;
 use crate::no_data::Near;
-use crate::time_text::{TimeText, clock_time, duration_on};
+use crate::time_text::{TimeText, clock_time, duration_exact, duration_on};
 
 /// The clock a card's ticks count, and how finely it tells a point in time.
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +45,35 @@ impl CardClock<'_> {
         }
     }
 
+    /// The time line of the exact point `m`: [Self::item] of a tick, else to what a point of the screen tells apart.
+    pub fn moment(&self, m: Moment) -> WhenText {
+        match m.tick() {
+            Some(t) => WhenText { when: self.item(TickSpan::instant(t)).when, lasts: None },
+            None => WhenText {
+                when: clock_time(self.clock, m, self.point).to_string(),
+                lasts: None,
+            },
+        }
+    }
+
+    /// [Self::stretch] of a stretch whose ends may lie between ticks.
+    pub fn stretch_moments(&self, t: MomentSpan) -> WhenText {
+        if let Some(whole) = t.whole() {
+            return self.stretch(whole);
+        }
+        let time = |m: Moment| clock_time(self.clock, m, self.point);
+        let when = if t.is_instant() {
+            time(t.start()).to_string()
+        } else {
+            format!("{} \u{2026} {}", time(t.start()), time(t.end()))
+        };
+        let lasts = (!t.is_instant()).then(|| t.length().ok()).flatten();
+        WhenText {
+            when,
+            lasts: lasts.map(|d| duration_exact(self.clock, d, self.point)),
+        }
+    }
+
     /// The time line of a point or a stretch `t`, an end at the first or last tick open: "0:03.4", "0:03.1 … 0:03.7",
     /// "since 0:03.1".
     pub fn stretch(&self, t: TickSpan) -> WhenText {
@@ -72,19 +102,25 @@ impl CardClock<'_> {
 
     /// How far an item's `start` is from the cursor and from the last item of its kind, each with its sign: plus after
     /// it, minus before it.
-    pub fn distances<'t>(&self, start: Tick, cursor: Option<Tick>, last: Option<LastOfKind<'t>>) -> [Option<Distance<'t>>; 2] {
+    pub fn distances<'t>(&self, start: Tick, cursor: Option<Moment>, last: Option<LastOfKind<'t>>) -> [Option<Distance<'t>>; 2] {
         [
-            cursor.map(|c| Distance {
-                length: self.between(c, start).distance(),
-                side: "",
-                from: "cursor",
-            }),
+            cursor
+                .and_then(|c| self.length_from(c, start))
+                .map(|length| Distance { length: length.distance(), side: "", from: "cursor" }),
             last.map(|l| Distance {
                 length: self.between(l.at, start).distance(),
                 side: "last",
                 from: l.kind,
             }),
         ]
+    }
+
+    /// The length from `from` to the tick `to`, from the exact place.
+    fn length_from(&self, from: Moment, to: Tick) -> Option<TimeText> {
+        match from.tick() {
+            Some(t) => Some(self.between(t, to)),
+            None => Some(duration_exact(self.clock, Moment::at(to).checked_since(from).ok()?, self.point)),
+        }
     }
 
     /// How far a point `at` without data is after the first of `around` and before the second.
@@ -185,12 +221,20 @@ mod tests {
         let on = CardClock { clock: &clock, point: None };
         let last = Some(LastOfKind { kind: "0x123", at: Tick(990_000) });
         assert_eq!(
-            said(on.distances(Tick(1_000_000), Some(Tick(998_800)), last)),
+            said(on.distances(Tick(1_000_000), Some(Moment::at(Tick(998_800))), last)),
             ["+1.2 ms||cursor", "+10 ms|last|0x123"]
         );
-        assert_eq!(said(on.distances(Tick(1_000), Some(Tick(3_700)), None)), ["\u{2212}2.7 ms||cursor"], "before it");
-        assert_eq!(said(on.distances(Tick(7), Some(Tick(7)), None)), ["0 s||cursor"], "at it");
-        assert_eq!(on.distances(Tick(i64::MAX), Some(Tick(i64::MIN)), None).iter().flatten().count(), 1, "the furthest");
+        assert_eq!(
+            said(on.distances(Tick(1_000), Some(Moment::at(Tick(3_700))), None)),
+            ["\u{2212}2.7 ms||cursor"],
+            "before it"
+        );
+        assert_eq!(said(on.distances(Tick(7), Some(Moment::at(Tick(7))), None)), ["0 s||cursor"], "at it");
+        assert_eq!(
+            on.distances(Tick(i64::MAX), Some(Moment::at(Tick(i64::MIN))), None).iter().flatten().count(),
+            1,
+            "the furthest"
+        );
     }
 
     /// TL-325: a point without data is so long after one neighbour and before the other.

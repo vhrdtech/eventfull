@@ -108,7 +108,7 @@ impl Timeline {
             ..LaneCard::default()
         };
         // the cursor counts the view's clock: no distance from it on another one
-        let cursor = view.cursor().filter(|_| read.own.is_none());
+        let cursor = view.cursor_moment().filter(|_| read.own.is_none());
         Some((track, card.from_cursor(cursor), turn))
     }
 

@@ -11,7 +11,7 @@ use exact_units::{Fixed, Fraction, Prefix, Unit as _};
 
 use super::{DAY_S, HOUR_S, MIN_S};
 use crate::digits::StackText;
-use crate::exact::{DIGITS_MAX, gcd, group3, pow10};
+use crate::exact::{DIGITS_MAX, Grid, between_digits, gcd, group3, point_digits, pow10};
 use crate::ruler::{APPROX, EXACT_DIGITS_MAX, MINUS, THIN_SPACE, exact_digits, scaled_round};
 
 /// A count of whole seconds.
@@ -145,6 +145,35 @@ pub fn duration_exact(clock: &Clock, d: ExactTicks, point: Option<FloatSecs>) ->
             TimeText { secs, rounded: rounded || !exact, ..text }
         }
         None => text,
+    }
+}
+
+/// An exact length as a live readout takes it: `units / per_s` seconds, written to `decimals` of a second.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Extent {
+    pub(crate) units: i128,
+    pub(crate) per_s: i128,
+    pub(crate) decimals: u32,
+    /// The value was rounded to those decimals.
+    pub(crate) rounded: bool,
+}
+
+impl Extent {
+    /// `d` ticks of the clock of `grid` where a point of the screen covers `point` seconds: the decimals the zoom tells
+    /// apart, no fewer than the clock's and no more than write it exactly. None past `i128`.
+    pub(crate) fn of(grid: &Grid, d: ExactTicks, point: Option<f64>) -> Option<Self> {
+        let (num, den) = d.fraction();
+        let rate = grid.rate();
+        let rate = (u64::try_from(rate.0).ok()?, u64::try_from(rate.1).ok()?);
+        let (secs, cut) = exact_secs((i128::from(d.floor().0), num, den), rate);
+        let exact = match secs {
+            Secs::Units { units, per_s } if !cut => exact_digits((units % per_s).abs(), per_s),
+            Secs::Units { .. } | Secs::Float(_) => None,
+        };
+        let decimals = between_digits((exact, grid.tick_digits()), point_digits(point), grid.digits());
+        let (n, whole) = secs.steps(pow10(decimals), SECOND)?;
+        let units = if secs.is_negative() { -n } else { n };
+        Some(Self { units, per_s: pow10(decimals), decimals, rounded: cut || !whole })
     }
 }
 
@@ -505,15 +534,20 @@ pub(crate) struct HeldLength {
 impl HeldLength {
     /// The length `d` at the readout's width: "\u{2007}\u{2007}998 µs", "1 001 µs", "1.200 ms".
     pub(crate) fn show(&mut self, d: FloatSecs, fine: Fineness) -> impl fmt::Display + use<> {
-        self.lay_out(Secs::Float(d.get()), fine)
+        self.lay_out(Secs::Float(d.get()), fine, false)
     }
 
     /// The length of `units / per_s` seconds, `per_s` above zero, as [Self::show].
     pub(crate) fn show_units(&mut self, units: i128, per_s: i128, fine: Fineness) -> impl fmt::Display + use<> {
-        self.lay_out(Secs::Units { units, per_s }, fine)
+        self.lay_out(Secs::Units { units, per_s }, fine, false)
     }
 
-    fn lay_out(&mut self, secs: Secs, fine: Fineness) -> impl fmt::Display + use<> {
+    /// As [Self::show_units], with a "~" before it where `rounded`.
+    fn show_marked(&mut self, units: i128, per_s: i128, fine: Fineness, rounded: bool) -> impl fmt::Display + use<> {
+        self.lay_out(Secs::Units { units, per_s }, fine, rounded)
+    }
+
+    fn lay_out(&mut self, secs: Secs, fine: Fineness, rounded: bool) -> impl fmt::Display + use<> {
         let parts = match self.parts {
             Some(parts) => parts.follow(secs.as_f64().abs()),
             None => secs.steps(1, SECOND).map_or(Parts::Days, |(s, _)| Parts::of(s)),
@@ -521,6 +555,9 @@ impl HeldLength {
         self.parts = Some(parts);
         let mut t = StackText::<TEXT_BYTES>::new();
         // the text is far shorter than its room; one that did not fit would be cut, not lost
+        if rounded {
+            t.write_char(APPROX).ok();
+        }
         self.write(&mut t, (secs, parts), fine).ok();
         let count = t.as_str().chars().count();
         self.cells = self.cells.max(count);
@@ -597,20 +634,27 @@ pub struct HeldExtent {
 
 impl HeldExtent {
     /// The extent of `units / per_s` seconds down to `decimals` of a second: "\u{2007}23.500 000 ms".
+    #[cfg(test)]
     pub(crate) fn length(&mut self, units: i128, per_s: i128, decimals: u32) -> impl fmt::Display + use<> {
         let decimals = u8::try_from(decimals).unwrap_or(u8::MAX);
         self.length.show_units(units, per_s, Fineness::Decimals(decimals))
+    }
+
+    /// As [Self::length] of an exact length, "~" before one that was rounded.
+    pub(crate) fn exact_length(&mut self, e: Extent) -> impl fmt::Display + use<> {
+        let decimals = u8::try_from(e.decimals).unwrap_or(u8::MAX);
+        self.length.show_marked(e.units, e.per_s, Fineness::Decimals(decimals), e.rounded)
+    }
+
+    /// Takes in the exact extent `e`, as [Self::measure].
+    pub(crate) fn measure_exact(&mut self, e: Extent) {
+        let _ = (self.exact_length(e), self.short(e.units, e.per_s), self.rate(e.units, e.per_s));
     }
 
     /// The extent to three decimals of its unit, for the ruler, which has no room for all: "\u{2007}\u{2007}\u{2007}23.500 ms",
     /// "1 min 03.450 s"; from an hour up its two largest units.
     pub(crate) fn short(&mut self, units: i128, per_s: i128) -> impl fmt::Display + use<> {
         self.short.show_units(units, per_s, Fineness::Thousandths(4))
-    }
-
-    /// Takes in the extent of `units / per_s` seconds, for the texts written later from a copy.
-    pub(crate) fn measure(&mut self, units: i128, per_s: i128, decimals: u32) {
-        let _ = (self.length(units, per_s, decimals), self.short(units, per_s), self.rate(units, per_s));
     }
 
     /// The rate of one event over `units / per_s` seconds, "\u{2007}\u{2007}\u{2007}42.55 Hz"; None past a second.
