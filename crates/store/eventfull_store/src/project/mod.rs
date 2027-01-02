@@ -2790,8 +2790,10 @@ pub(crate) fn entry_digests(files: &Arc<dyn StoreFiles>, path: &Path) -> Result<
     Ok(out)
 }
 
-/// Bytes of a project file's start read for its id, and at most so many after the first piece's head block when that is
-/// longer: the head, then the definition blocks before the first record. A head has a row of 96 bytes for each track of the
+/// Bytes of a project file's start read for its id.
+///
+/// At most so many are read after the first piece's head block when that is longer: the head, then the definition blocks before the
+/// first record. A head has a row of 96 bytes for each track of the
 /// pieces before it, so that one cut late in a long project is hundreds of KiB, at most [PIECE_HEAD_BYTES_MAX].
 pub const HEAD_BYTES_MAX: u64 = 64 << 10;
 
