@@ -2219,9 +2219,13 @@ checked against the code on 3 Dec 2026.
     per piece of the file for 13 tracks: each reader files every piece's definitions and pages for itself.
   - Runs times pieces is the cost that grows. To do: let the file's index give a run the pieces that hold anything of it.
   - The records of all runs asked for stay in memory for good (`Inner::records`), in no bound.
-- 🐛 **CORE-294 open-past-one-piece-slow**
-  - `Store::open` of 600 closed runs of 48 tracks and one (62 MB, one piece) takes 1.8 s, of 800 such runs (113 MB, past one
-    piece of 64 MiB) 20 s, again at each opening. Seen with `tests/it/kept_runs.rs`'s `passes`; where it goes is not known.
+- ✅ **CORE-294 open-past-one-piece-slow**
+  - `Store::open` of a project file past one piece took time by its tracks times the blocks each piece carries over: 800 runs of 48
+    tracks (113 MB) 19 s, 600 such runs in one piece (62 MB) 2 s. Now both take about 2 s.
+  - The cause was ww_tape's resume: for each track a piece's head lists, it walked what the piece carries from the start. Fixed
+    there as READ-16, in the lock since ww_tape a3cf787d.
+  - Tested: `eventfull_store/tests/it/kept_runs.rs` (`an_open_past_one_piece_costs_what_the_runs_do`: bytes allocated at 20 and 80
+    passes in two pieces; fails with ww_tape f927d24d).
 - ✅ **CORE-290 project-needs**
   - A project states what whoever reads it must understand beside eventfull: needs, short names a host gives, as `fine-clocks`
     for runs whose clocks tick in 1 fs, which an older build of the host would show a million times too long.
