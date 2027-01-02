@@ -99,6 +99,10 @@ fn one_file_joined_of_pieces_with_a_long_head_opens() {
     assert_opens(&to, kept);
     let bytes = std::fs::read(&to).expect("its bytes");
     let store = Store::open(&to, StoreOptions::deterministic()).expect("opens to write");
+    let moved = root.path().join("moved.wwt");
+    store.transfer(&moved).expect("transfer");
+    assert!(head_len(&moved) < HEAD_BYTES_MAX, "a transfer writes a first piece with no piece before it");
+    assert_opens(&moved, kept);
     let gone = run_of(store.project(), 2, 8);
     store.delete_run(gone).expect("removed");
     store.compact().expect("compact");
