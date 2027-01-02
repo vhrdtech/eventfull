@@ -4,7 +4,9 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
-use eventfull_core::{EntryRef, FactRef, ItemRef, KeepRule, KeepWindow, NamedByOwned, OnHungJudge, OnKeptFull, RunId, TrackId};
+use eventfull_core::{
+    Actor, ActorId, EntryRef, FactRef, ItemRef, KeepRule, KeepWindow, NamedByOwned, OnHungJudge, OnKeptFull, RunId, TrackId, UndoKinds,
+};
 use eventfull_samples::keep::{KEEP_ITEM_EVERY, KeepSample};
 use eventfull_store::{Judge, KeepAsk};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
@@ -378,6 +380,31 @@ fn a_key_keeps_what_just_happened() {
     let entry = h.state().made();
     assert!(matches!(entry, EntryRef::Fact(FactRef { .. })), "{entry:?}");
     h.state().sample.store.undo_entry(entry).expect("undone");
+    assert_eq!(h.state().kept(), []);
+}
+
+/// A host without an editor names who keeps: the key's keep and a stretch let go are theirs, and their undo takes back each.
+#[test]
+fn a_host_names_who_keeps() {
+    const PERSON: Actor = Actor { id: ActorId(7), session: 1 };
+    let mut h = harness(recorded([]), Mode::Light);
+    h.state_mut().timeline.as_mut().expect("a timeline").set_keep_actor(Some(PERSON));
+    let newest_by = |h: &Harness<'_, S>| h.state().sample.store.undo_next_by(PERSON, UndoKinds::NONE).map(|u| u.edit);
+    assert_eq!(newest_by(&h), None);
+
+    key(&mut h, Key::K, Modifiers::SHIFT);
+    let EntryRef::Fact(kept) = h.state().made() else {
+        panic!("a fact of the run")
+    };
+    assert_eq!(newest_by(&h), Some(EntryRef::Fact(kept)));
+
+    let said = h.state_mut().timeline.as_mut().expect("a timeline").let_kept_go(kept);
+    assert!(matches!(said, EditEvent::Made(entry) if newest_by(&h) == Some(entry)), "{said:?}");
+    assert_eq!(h.state().kept(), []);
+
+    h.state().sample.store.undo_as(PERSON).expect("undone");
+    assert_eq!(h.state().kept().len(), 1);
+    h.state().sample.store.undo_as(PERSON).expect("undone");
     assert_eq!(h.state().kept(), []);
 }
 

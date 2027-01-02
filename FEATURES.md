@@ -4325,6 +4325,7 @@ checked against the code on 3 Dec 2026.
   - The lane's head has a sign while a rule is in force, in the warning colour where something needs a look: a judge past half of its wait, data gone unseen, the recording stopped, kept data at its limit, stretches refused. Its card has the settings and the numbers of `Store::keep_now`, its menu keeps what just happened.
   - Keep by hand: `keep.selection` and the selection's menu keep the selected stretch, `keep.just_happened` (Shift+K) what every window holds now, up to the newest item (`Store::newest_start`). Hosts call `Timeline::keep_selection`, `keep_what_happened` and `let_kept_go`. Each is an entry an undo takes back; a stretch let go stays one more window, so an undo in that time loses nothing.
   - Of several runs, or more than 256 tracks of one, each has an entry of its own, so as many undos.
+  - Who keeps by hand is the actor the host names (`Timeline::set_keep_actor`), else the editor's, else the store's own.
   - Bars that lie closer than a point are drawn as one: the shapes are bounded by the lane's length, not by the stretches. A lane's rule and stretches are read four times a second at most.
   - Limits: a lane with other tracks laid over it shows what its own track keeps; a lane that shows another run for a while shows none. The sign has no room on a narrow head, whose card says it instead.
   - Where: `eventfull_view/src/holes.rs`, `gone.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.

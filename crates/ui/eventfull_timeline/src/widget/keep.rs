@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{CursorIcon, Painter, Popup, Rect, Role, Sense, SetOpenCommand, Stroke, Ui, WidgetInfo};
-use eventfull_core::{FactRef, ItemRef, KEPT_SPANS_MAX, KeepRule, KeptSpan, RunId};
+use eventfull_core::{Actor, FactRef, ItemRef, KEPT_SPANS_MAX, KeepRule, KeptSpan, RunId};
 use eventfull_store::{KeepNow, KeptSpanOf, LaneTrack, LayerPlace, Store, TrackFacts};
 use eventfull_time::{Clock, ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_view::arrange::{Arrangement, Hit};
@@ -75,6 +75,8 @@ pub(super) struct Keeps {
     edited: bool,
     /// The stretch whose menu is open.
     menu: Option<(LaneTrack, KeptUnder)>,
+    /// Who keeps by hand, as the host named them.
+    actor: Option<Actor>,
 }
 
 /// What a lane was read for: another needs another read at once.
@@ -500,9 +502,14 @@ impl Timeline {
         }
     }
 
-    /// Who keeps by hand: the person who edits, else the store's own.
-    fn keeps_as(&self) -> Option<eventfull_core::Actor> {
-        self.editing.as_ref().map(|e| e.editor.actor())
+    /// Names who keeps by hand and lets go here (TL-395), with an editor or without one: their undo then takes it back, and
+    /// no other edit of theirs. With None it is the editor's actor ([Self::set_editor]), else the store's own.
+    pub fn set_keep_actor(&mut self, actor: Option<Actor>) {
+        self.keeps.actor = actor;
+    }
+
+    fn keeps_as(&self) -> Option<Actor> {
+        self.keeps.actor.or_else(|| self.editing.as_ref().map(|e| e.editor.actor()))
     }
 
     /// Keeps `spans`, those of one run as one stretch; refused for `none` where there is none. Of several runs the event names
