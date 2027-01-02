@@ -120,8 +120,11 @@ fn same_device(_a: &tempfile::TempDir, _b: &tempfile::TempDir) -> bool {
 /// Creates a project file at `path` and returns its id.
 fn project_file(path: &Path) -> ProjectId {
     std::fs::create_dir_all(path.parent().expect("a file in a folder")).expect("its folder");
-    let options = ProjectOptions::new(Actor { id: ActorId(1), session: 1 }, "test");
-    drop(ProjectFile::create(path, options).expect("a project"));
+    let mut options = ProjectOptions::new(Actor { id: ActorId(1), session: 1 }, "test");
+    options.needs_known = eventfull_store::KnownNeeds::All;
+    let project = ProjectFile::create(path, options).expect("a project");
+    project.require_need("any").expect("a move takes a project whatever it needs of its reader");
+    drop(project);
     ProjectFile::read_id(path).expect("its id")
 }
 
@@ -340,7 +343,10 @@ fn a_cancel_before_the_copy_is_placed_leaves_the_source_as_it_was() {
 }
 
 fn test_options() -> ProjectOptions {
-    ProjectOptions::new(Actor { id: ActorId(1), session: 2 }, "test")
+    ProjectOptions {
+        needs_known: eventfull_store::KnownNeeds::All,
+        ..ProjectOptions::new(Actor { id: ActorId(1), session: 2 }, "test")
+    }
 }
 
 #[test]

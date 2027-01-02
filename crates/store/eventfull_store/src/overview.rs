@@ -363,6 +363,19 @@ impl Store {
         out
     }
 
+    /// Whether the overview left of track `track` of run `run` says something of items `first` to `end`, `end` not among them.
+    /// Reads nothing of it.
+    pub fn has_overview(&self, (run, track): (RunId, TrackId), (first, end): (u64, u64)) -> bool {
+        if let Some(store) = self.inner.unsaved_store(run) {
+            return store.has_overview((run, track), (first, end));
+        }
+        let has = |keep: &eventfull_core::KeepState| {
+            let parts = keep.overviews.get(&track)?;
+            parts.range(..end).next_back().map(|(_, part)| part.end > first)
+        };
+        self.inner.with_overview((run, track), has).flatten().unwrap_or(false)
+    }
+
     /// The bytes that the overview of what went of track `track` of run `run` takes; 0 without one.
     pub fn overview_bytes(&self, (run, track): (RunId, TrackId)) -> Bytes<u64> {
         if let Some(store) = self.inner.unsaved_store(run) {

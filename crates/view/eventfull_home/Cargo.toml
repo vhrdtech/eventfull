@@ -1,0 +1,34 @@
+[package]
+name = "eventfull_home"
+description = "An open project answering windows, here and over links: asks to pages of one version with stamps, a grant for each window, every limit"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+# the stamp of an answer
+blake3 = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_marks_api = { workspace = true, features = ["std"] }
+eventfull_query = { workspace = true }
+eventfull_source = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true }
+# questions come and answers go as JSON
+serde_json = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_samples = { workspace = true }
+eventfull_source_testkit = { workspace = true }
+eventfull_testalloc = { workspace = true }
+
+[lints]
+workspace = true

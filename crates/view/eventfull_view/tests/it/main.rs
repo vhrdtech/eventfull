@@ -24,6 +24,7 @@ mod events;
 mod events_through;
 mod evolution;
 mod filter;
+mod fine_clock;
 mod folds;
 mod follow;
 mod frames;

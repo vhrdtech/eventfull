@@ -16,6 +16,32 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `KeepNow` has `unsynced`, `behind` and `waits`, what the writer waited for (`WriterWaits`); literals add them (CORE-277).
 - **Breaking:** `OpLog` tells the thread of each operation and holds syncs back; `FileOp` and `Loses` have new variants (CORE-277).
+- `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w0.0` (SRC-2).
+- `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
+- `eventfull_home`: `LocalSource` answers a window from an open store, `Answerer` gives the pages (SRC-4).
+- `Home` answers many windows over links, each with a `Grant` that can change while connected, within `HomeLimits` (SRC-4).
+- `FarSource`: a `ViewSource` over a link that may be late, break, repeat and reorder (SRC-5).
+- `ProjectFile::with_state` reads a project's state in place, without a copy (SRC-4).
+- `Store::has_overview`: whether an overview is left of items that a keep rule dropped (SRC-4).
+- The cursor, selection, snaps, jumps and play hold exact points between ticks; calls in whole ticks stay (TL-396).
+- `ViewState`, `Selection`, `StepClock` and the jump and snap functions have exact calls, named with `_moment` (TL-396).
+- `MomentSpan`, a stretch between two exact points; its whole ticks are those around it (TL-396).
+- **Breaking:** `Shared::cursor_exact` and `skim_exact`; code that builds a `Shared` by all its fields adds them (TL-396).
+- **Breaking:** `NextMatch`, `WindowResponse`, `Click`, `CursorMove` and `TimelineResponse` carry exact places; literals add them (TL-396).
+- A click snaps to a track on another clock, and jumps and selections cross to it exactly (TL-396).
+- `LaneView::jump_moments` and `CommandEnv::step_moment` let a host's own lanes give exact stops (TL-396).
+- **Breaking:** `LaneActionGroup::Orientation` puts a host's entries in the Orientation group of a lane's menu; exhaustive matches add it (TL-389).
+- A lane's menu says a mounting off right angles as roll, pitch and yaw in degrees (TL-389).
+- `Turn::roll_pitch_yaw`, `Turn::words` and `AxisDirection::along` give a turn's angles, their words and a direction's axis (TL-389).
+- `Moment`, an exact point between two ticks, and `ExactTicks`, the exact difference of two (CORE-62, CORE-27).
+- `MapSegment::map_moment`, `unmap_moment`, `ClockMap::convert_moment` and `convert_moment_back` convert one and tell where they rounded (CORE-62).
+- `MomentDef`, the wire form of a `Moment`; `eventfull_time` is on wire `w1.2` (CORE-62).
+- The settings of seven producers are on wire `w1.1`, unchanged, as they name `eventfull_time`'s types (CORE-62).
+- **Breaking:** `ConvertError::OneWay`; an exhaustive match adds it (CORE-62).
+- `Store::require_need` states for good what readers of a project must understand; `Store::project().needs()` lists it (CORE-290).
+- `ProjectOptions::needs_known` lists the needs a host understands; a project with another is refused by `NeedsRefused` (CORE-290).
+- A project with a need states core wire `w4.32`, so older builds refuse it; others stay as before (CORE-290).
+- **Breaking:** New variants `Call::Need`, `SlotKey::Needs`, `Slot::Needs`, `UserRefusal::Need` and `StoreError::Needs`; exhaustive matches add them (CORE-290).
 - `NotedFiles::of_writer` and `NotedFiles::bytes_read` count what a store opened to write reads (CORE-289).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
@@ -271,6 +297,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drop under a keep rule no longer takes longer the longer the run is (CORE-277).
 - A missing piece file reads as lost after a reopen to write, no longer as let go of (CORE-277).
 - Pieces behind one that a power failure tore are read, and the run goes on behind them (CORE-277).
+- A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).
 - A read over a range that only touches a gap no longer tells an empty hole at its edge (CORE-288).

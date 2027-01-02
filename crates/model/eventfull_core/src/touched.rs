@@ -261,7 +261,8 @@ impl<'m> Gather<'m> {
             | CallOwned::MirrorFailed(_)
             | CallOwned::EndMirror(_)
             | CallOwned::PutBlob(_)
-            | CallOwned::DropBlobs(_) => {}
+            | CallOwned::DropBlobs(_)
+            | CallOwned::Need(_) => {}
         }
         self.add(call.path_edits().iter().filter_map(|e| track_of_path(e.path()?)));
     }

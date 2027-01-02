@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use eventfull_core::{NotOnDisk, RunId};
+use eventfull_core::{NotOnDisk, RunId, TrackId};
 use eventfull_store::{
     CloseAs, CloseWaits, EventsChain, FileOp, HoleWhy, InputOptions, KeepHoleWhy, LineageOptions, Loses, OpLog, RunClosed, RunOptions,
     Store, StoreError, StoreWriter,
@@ -250,6 +250,10 @@ fn giving_up_names_what_is_lost() {
             store.overview((run, rx_id()), all, std::num::NonZeroU32::MIN).spans().iter().map(|s| s.count).sum()
         };
         assert_eq!(counted(store), lost.len() as u64, "what did not fit leaves its overview");
+        let has = |first, end| store.has_overview((run, rx_id()), (first, end));
+        assert!(has(ITEMS - 1, ITEMS) && has(0, ITEMS), "of what went");
+        assert!(!has(0, 1) && !has(ITEMS, ITEMS + 1), "and of nothing else");
+        assert!(!store.has_overview((run, TrackId(1)), (0, ITEMS)), "nor of another track");
         let Full { root, log, store } = full;
         drop((store, log));
         let store = open(root.path());

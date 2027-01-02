@@ -281,7 +281,7 @@ impl Timeline {
         let strip = self.overviews.cells(origin, a).into_iter().find(|c| c.rect.contains(p))?;
         let StripCell { key, label, members, place, tracks, more: left, rect } = strip;
         let clock = view.clock();
-        let cursor = view.cursor().and_then(|t| axis.along_at(axis.offset_of(clock, t)?));
+        let cursor = view.cursor_moment().and_then(|m| axis.along_at(axis.offset_of_moment(clock, m)?));
         let mut lines: Vec<Line> = tracks
             .iter()
             .take(GROUP_LANES_MAX)

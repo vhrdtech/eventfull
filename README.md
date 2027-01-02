@@ -30,6 +30,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_feed`](crates/model/eventfull_feed) | model | A block feed of eventfull: sends and receives the tracks of a run as tape blocks, over any carrier, without I/O or a clock |
 | [`eventfull_feed_api`](crates/model/eventfull_feed_api) | model | The contract of a block feed of eventfull: tape blocks between two programs in bounded frames, with their definitions, gaps and marks |
 | [`eventfull_look`](crates/model/eventfull_look) | model | How items of a type are shown, as data: the line in a lane, the details, the class, the severity and the fields, without code of the module that made them |
+| [`eventfull_marks_api`](crates/model/eventfull_marks_api) | model | The contract between a window and whoever answers it about a project: tracks, runs, clocks, user items, items of lanes and types, checked and within named limits |
 | [`eventfull_matches`](crates/model/eventfull_matches) | model | Which items or stretches of a track match a filter: judged in pieces in any order, shared snapshots, verdict, count and next match of any range |
 | [`eventfull_module_api`](crates/model/eventfull_module_api) | model | What a module of eventfull says about itself: its shape, the contracts it serves, its settings groups and needs, checked before use |
 | [`eventfull_orientation`](crates/model/eventfull_orientation) | model | Orientations for eventfull: how a track's numbers say one, saved with the project, and any such convention turned into one unit quaternion |
@@ -39,6 +40,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_show_api`](crates/model/eventfull_show_api) | model | The contract for showing the items of a track in eventfull: a batch of items with their type in, a label, a colour, a row, a value and details for each out, and the summary of a group |
 | [`eventfull_signal`](crates/model/eventfull_signal) | model | Digital signals for eventfull: levels, changes in batches, gaps, and the interface every reader of logic goes through, with wires picked and signals joined |
 | [`eventfull_sound`](crates/model/eventfull_sound) | model | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
+| [`eventfull_source`](crates/model/eventfull_source) | model | A project as a window sees it, wherever it lies: one trait, the source over a link to another PC, the pages of an answer checked, an app's own edits laid over |
 | [`eventfull_step_api`](crates/model/eventfull_step_api) | model | The contract of the step modules of eventfull: a table and settings in, tables, bands, marks and notes out, each output column with its relation to the input |
 | [`eventfull_table_api`](crates/model/eventfull_table_api) | model | What the contracts of steps and readers of eventfull share: tables in blocks of typed cells, conditions, notes, settings drawn on an axis, errors, limits |
 | [`eventfull_time`](crates/model/eventfull_time) | model | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull |
@@ -65,6 +67,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_store`](crates/store/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_dataset_view`](crates/view/eventfull_dataset_view) | view | What a table or a grid without time looks like, without egui: plots of any column against any other, maps and cuts, families, limits |
 | [`eventfull_export`](crates/view/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
+| [`eventfull_home`](crates/view/eventfull_home) | view | An open project answering windows, here and over links: asks to pages of one version with stamps, a grant for each window, every limit |
 | [`eventfull_query`](crates/view/eventfull_query) | view | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
 | [`eventfull_query_mcp`](crates/view/eventfull_query_mcp) | view | eventfull_query's questions as MCP tools over any byte stream, for agents |
 | [`eventfull_signal_view`](crates/view/eventfull_signal_view) | view | Digital signals as lanes, without egui: logic levels, buses with their values, scopes folded into a strip, jumps between changes |
@@ -147,6 +150,7 @@ Steps on tables and readers of files can be modules of your own: [Write a module
 | [`eventfull_sample_decoders`](crates/fixtures/eventfull_sample_decoders) | fixtures | Decoders of eventfull_samples' tracks for eventfull_view: CAN frames as labels, colour categories and packets; generated video as a frame source |
 | [`eventfull_samples`](crates/fixtures/eventfull_samples) | fixtures | Seeded sample runs of eventfull written to a store in a scratch folder, for the gallery, tests and benches |
 | [`eventfull_signal_testkit`](crates/fixtures/eventfull_signal_testkit) | fixtures | What signals of eventfull are tested with: a naive model of a signal, the promises of SignalRead as tests, a comparison of every answer over random signals |
+| [`eventfull_source_testkit`](crates/fixtures/eventfull_source_testkit) | fixtures | Tests only: what every source of a window promises, as tests over a made-up project |
 | [`eventfull_store_consumer`](crates/fixtures/eventfull_store_consumer) | fixtures | Tests only: what an application does with a store, compiled and documented at the compiler's default depth of proofs |
 | [`eventfull_store_ops`](crates/fixtures/eventfull_store_ops) | fixtures | Tests only: operations on a store as data, a naive model of what they leave, and a check of a memory store and a file store against it |
 | [`eventfull_table_testkit`](crates/fixtures/eventfull_table_testkit) | fixtures | What step and reader modules of eventfull are tested with: made curves cut in every way, files cut short and damaged, runs stopped at every call |

@@ -7,10 +7,10 @@
 
 use egui::{CursorIcon, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use eventfull_store::{LaneTrack, TrackShape};
-use eventfull_time::{FloatSecs, Tick, TickSpan};
+use eventfull_time::{FloatSecs, Moment};
 use eventfull_view::filter::NoMatch;
 use eventfull_view::time_text::clock_time;
-use eventfull_view::{Direction, Orientation, ViewState, WindowError};
+use eventfull_view::{Direction, MomentSpan, Orientation, ViewState, WindowError};
 
 use super::list::{Jump, JumpAsk};
 use crate::theme::Theme;
@@ -158,7 +158,7 @@ pub(super) fn frame(
         paint(ui, theme, (r, o), (steps, end), (enabled, resp.hovered()));
         let tip = match &target {
             Ok(t) => {
-                let at = clock_time(view.clock(), *t, Some(point));
+                let at = clock_time(view.clock(), t.floor(), Some(point));
                 match crate::input::key_label(ui.ctx(), key_id(steps, end)) {
                     Some(key) => format!("{what} at {at} ({key})"),
                     None => format!("{what} at {at}"),
@@ -173,7 +173,7 @@ pub(super) fn frame(
         }
     }
     match go {
-        Some(t) => view.reveal(TickSpan::instant(t)).map(|()| true),
+        Some(t) => view.reveal_moment(MomentSpan::instant(t)).map(|()| true),
         None => Ok(false),
     }
 }
@@ -189,7 +189,7 @@ fn key_id(steps: Steps, end: End) -> &'static str {
 }
 
 /// Where the match of `lane`'s filter at `end` is, or why there is none.
-fn match_target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Tick, String> {
+fn match_target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Moment, String> {
     let asked = JumpAsk::of(lane.track, view).map_err(|e| format!("No jumps: {e}"))?;
     let Some(j) = answer.filter(|j| j.ask == asked) else {
         return Err("Looking for this track's data around the view…".to_owned());
@@ -199,15 +199,15 @@ fn match_target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: E
         End::After => Direction::Forward,
     };
     let found = match &j.matches {
-        Some(Ok(ends)) => ends.found(dir).map(|(_, at)| at),
+        Some(Ok(ends)) => ends.found_moment(dir).map(|(_, at)| at),
         Some(Err(why)) => Err(why.clone()),
         None => Err(NoMatch::NoFilter),
     };
     found.map_err(|why| why.to_string())
 }
 
-/// Where the jump of `end` on `lane` goes from [ViewState::step_from], or why it goes nowhere.
-fn target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Tick, String> {
+/// Where the jump of `end` on `lane` goes from [ViewState::step_from_moment], or why it goes nowhere.
+fn target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Moment, String> {
     let asked = JumpAsk::of(lane.track, view).map_err(|e| format!("No jumps: {e}"))?;
     let Some(j) = answer.filter(|j| j.ask == asked) else {
         return Err("Looking for this track's data around the view…".to_owned());
@@ -217,7 +217,7 @@ fn target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) ->
         End::Before => (n.before, "before"),
         End::After => (n.after, "after"),
     };
-    let mark = if view.cursor() == Some(asked.from) {
+    let mark = if view.cursor_moment() == Some(asked.from) {
         "the cursor"
     } else {
         "the middle of the view"

@@ -13,16 +13,20 @@
 //!
 //! From a stop, the next one lies [STOP_GAP_PX] on or more: items drawn as one mark take one step. Every lookup is a
 //! few binary searches, whatever the track's length.
+//!
+//! A lane on a finer clock than the view's has stops between two ticks of the view's clock. A [StepMoment] goes by their
+//! exact places (TL-396), so each of three edges in one nanosecond is a stop of its own; a [Step] goes by whole ticks.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_store::{GridIndex, LayerPlace, LayerStretch, StoreError};
-use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ExactTicks, Moment, Rounding, Tick, TickSpan, Ticks};
 use exact_units::Ratio64;
 
 use crate::Window;
 use crate::events::EventLayers;
+use crate::moments::MomentSpan;
 use crate::series::DOTS_FROM_PX;
 
 /// The least distance on screen from a stop to the one a step goes to, in points: items nearer draw as one mark.
@@ -42,6 +46,27 @@ pub struct Neighbours {
     pub after: Option<Tick>,
     /// Samples lie too close to step one by one: the jumps go by round times.
     pub coarse: bool,
+}
+
+/// The exact places a lane's jumps go to, on the view's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NeighbourMoments {
+    /// Where the previous jump goes; None when the lane has no stop before.
+    pub before: Option<Moment>,
+    /// Where the next jump goes; None when the lane has no stop after.
+    pub after: Option<Moment>,
+    /// Samples lie too close to step one by one: the jumps go by round times.
+    pub coarse: bool,
+}
+
+impl From<Neighbours> for NeighbourMoments {
+    fn from(n: Neighbours) -> Self {
+        Self {
+            before: n.before.map(Moment::at),
+            after: n.after.map(Moment::at),
+            coarse: n.coarse,
+        }
+    }
 }
 
 /// How ticks of a lane's clock and of the view's go into each other.
@@ -79,6 +104,72 @@ impl StepClock<'_> {
         }
     }
 
+    /// Whether the two clocks are joined exactly: by being one, or by a map. Two windows side by side are not.
+    pub(crate) fn is_exact(&self) -> bool {
+        !matches!(self, Self::Own { .. })
+    }
+
+    /// The exact place of tick `t` of the lane's clock on the view's; None where the map does not reach. Without a map it
+    /// is the nearest tick, as [Self::on_view].
+    pub fn moment_on_view(&self, t: i64) -> Option<Moment> {
+        match self {
+            Self::Same => Some(Moment::at(Tick(t))),
+            Self::Mapped(p) => image(p, t),
+            Self::Own { .. } => self.on_view(t).map(|t| Moment::at(Tick(t))),
+        }
+    }
+
+    /// The first tick of the lane's clock whose place is at or after `m`.
+    pub(crate) fn lane_from(&self, m: Moment) -> Option<i64> {
+        match self {
+            Self::Mapped(p) => Some(first_where(p, m, |on| on >= m)),
+            _ => self.lane_after(m.ceil()?.0),
+        }
+    }
+
+    /// The last tick of the lane's clock whose place is at or before `m`.
+    pub(crate) fn lane_to(&self, m: Moment) -> Option<i64> {
+        match self {
+            Self::Mapped(p) => first_where(p, m, |on| on > m).checked_sub(1),
+            _ => self.lane_before(m.floor().0),
+        }
+    }
+
+    /// The ticks of the lane's clock whose places lie in `span`, both its ends included; none where none do.
+    pub fn lane_span(&self, span: MomentSpan) -> Option<TickSpan> {
+        TickSpan::new(Tick(self.lane_from(span.start())?), Tick(self.lane_to(span.end())?))
+    }
+
+    /// The exact place nearest `m` of those `nearest` gives for a tick of the lane's clock: a lane's samples or items. None
+    /// where it gives none, and where the lane's map does not reach.
+    ///
+    /// # Errors
+    ///
+    /// Those of `nearest`.
+    pub fn nearest_moment<E>(&self, m: Moment, mut nearest: impl FnMut(i64) -> Result<Option<Tick>, E>) -> Result<Option<Moment>, E> {
+        let (before, after) = (self.lane_to(m), self.lane_from(m));
+        let mut near = |t: Option<i64>| -> Result<Option<Moment>, E> {
+            let Some(t) = t else { return Ok(None) };
+            Ok(nearest(t)?.and_then(|t| self.moment_on_view(t.0)))
+        };
+        let a = near(before)?;
+        if before == after {
+            return Ok(a);
+        }
+        // between two ticks of a lane on a coarser clock each side may have another place nearest
+        let far = |x: &Moment| x.lossy_since(m).abs();
+        Ok([a, near(after)?].into_iter().flatten().min_by(|x, y| far(x).total_cmp(&far(y))))
+    }
+
+    /// The tick of the lane's clock whose place is nearest `m`, the earlier on a tie.
+    pub(crate) fn lane_nearest(&self, m: Moment) -> Option<i64> {
+        let on = |t: Option<i64>| t.and_then(|t| Some((t, self.moment_on_view(t)?)));
+        match (on(self.lane_to(m)), on(self.lane_from(m))) {
+            (Some((a, before)), Some((b, after))) => Some(if after.lossy_since(m) < m.lossy_since(before) { b } else { a }),
+            (a, b) => a.or(b).map(|(t, _)| t),
+        }
+    }
+
     /// Tick `t` of the lane's clock on the view's; None where the map does not reach.
     pub fn on_view(&self, t: i64) -> Option<i64> {
         match self {
@@ -87,6 +178,35 @@ impl StepClock<'_> {
             Self::Own { view, lane } => across(lane, view, t, Rounding::NearestEven),
         }
     }
+}
+
+/// The exact place of tick `t` of `place`'s run's clock.
+fn image(place: &LayerPlace, t: i64) -> Option<Moment> {
+    let map = place.map();
+    map.convert_moment(map.from(), Moment::at(Tick(t))).ok().map(|m| m.moment)
+}
+
+/// The first tick of the lane's clock whose place `holds`, which once true stays so and is false before the tick at or
+/// below `m`. A tick no segment holds counts as the next segment's first.
+fn first_where(p: &LayerPlace, m: Moment, holds: impl Fn(Moment) -> bool) -> i64 {
+    let at = |t: i64| {
+        image(p, t).or_else(|| {
+            let segments = p.map().segments();
+            segments.get(segments.partition_point(|s| s.a0().0 <= t)).and_then(|s| image(p, s.a0().0))
+        })
+    };
+    let floor = m.floor().0;
+    // every tick placed in the tick of `m` lies between the two
+    let (mut lo, mut hi) = (p.from_track(floor), p.from_track(floor.saturating_add(1)));
+    while lo < hi {
+        let mid = lo.midpoint(hi);
+        if at(mid).is_none_or(&holds) {
+            hi = mid;
+        } else {
+            lo = mid.saturating_add(1);
+        }
+    }
+    lo
 }
 
 /// Tick `t` of the first clock and window as the tick as many seconds into the second's.
@@ -158,6 +278,86 @@ impl Step<'_> {
             None => after(prev)?.filter(|t| *t < from),
         };
         Ok(Neighbours { before: back.map(Tick), after: to.map(Tick), coarse: false })
+    }
+}
+
+/// A step that counts from an exact place and goes to exact places (TL-396).
+#[derive(Debug, Clone)]
+pub struct StepMoment<'a> {
+    /// The place on the view's clock it counts from.
+    pub from: Moment,
+    /// The scale and the clocks; its [Step::from] is not read.
+    pub step: Step<'a>,
+}
+
+impl<'a> StepMoment<'a> {
+    /// The step `step` from `from`.
+    pub fn new(step: Step<'a>, from: Moment) -> Self {
+        Self { from, step: Step { from: from.floor(), ..step } }
+    }
+
+    /// The least way on from a stop, [STOP_GAP_PX], in ticks of the view's clock: whole ones, at least one, but a part of
+    /// one on a lane whose clock a map joins.
+    fn gap(&self) -> ExactTicks {
+        /// Parts of a tick the gap is rounded up to.
+        const PARTS: f64 = 4_294_967_296.0;
+        let t = STOP_GAP_PX * self.step.view_ticks_per_px;
+        let whole = ExactTicks::from(Ticks(ticks(t)));
+        if !matches!(self.step.clock, StepClock::Mapped(_)) || t.is_nan() || t >= 1.0 {
+            return whole;
+        }
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a part below 1 in 2^32")]
+        let parts = (t * PARTS).ceil().max(1.0) as u128;
+        ExactTicks::new(Ticks(0), parts, PARTS as u128).unwrap_or(whole)
+    }
+
+    /// The stops of `stops`, on the lane's clock, before and after [Self::from], by [Step]'s rule.
+    fn neighbours(&self, stops: &impl Stops) -> Result<NeighbourMoments, StoreError> {
+        let (from, clock) = (self.from, &self.step.clock);
+        if !clock.is_exact() {
+            let on = self.step.neighbours(stops)?;
+            let Some(up) = from.ceil().filter(|_| from.tick().is_none()) else {
+                return Ok(on.into());
+            };
+            // between two ticks, the one below is behind
+            let back = Step { from: up, ..self.step.clone() }.neighbours(stops)?;
+            return Ok(Neighbours { before: back.before, ..on }.into());
+        }
+        let after = |m: Moment| -> Result<Option<Moment>, StoreError> {
+            let Some(at) = clock.lane_from(m) else { return Ok(None) };
+            Ok(stops.at_or_after(at)?.and_then(|s| clock.moment_on_view(s)))
+        };
+        let before = |m: Moment| -> Result<Option<Moment>, StoreError> {
+            let Some(at) = clock.lane_to(m) else { return Ok(None) };
+            Ok(stops.at_or_before(at)?.and_then(|s| clock.moment_on_view(s)))
+        };
+        let (next, prev) = if after(from)? == Some(from) {
+            let gap = self.gap();
+            // a sum no moment holds goes by whole ticks, never past the clock's ends
+            let whole = Ticks(gap.floor().0.saturating_add(1));
+            (
+                from.checked_add(gap)
+                    .unwrap_or_else(|_| Moment::at(from.floor().checked_add(whole).unwrap_or(Tick(i64::MAX)))),
+                from.checked_sub(gap)
+                    .unwrap_or_else(|_| Moment::at(from.floor().checked_sub(whole).unwrap_or(Tick(i64::MIN)))),
+            )
+        } else {
+            (from, from)
+        };
+        // where only stops nearer than the gap are left, the farthest of them
+        let to = match after(next)? {
+            Some(t) => Some(t),
+            None => before(next)?,
+        };
+        let back = match before(prev)? {
+            Some(t) => Some(t),
+            None => after(prev)?,
+        };
+        Ok(NeighbourMoments {
+            before: back.filter(|t| *t < from),
+            after: to.filter(|t| *t > from),
+            coarse: false,
+        })
     }
 }
 
@@ -242,6 +442,15 @@ impl Stops for EventStops<'_, '_> {
 ///
 /// The store failed a read.
 pub fn event_neighbours(layers: EventLayers<'_, '_>, spans: bool, step: &Step<'_>) -> Result<Neighbours, StoreError> {
+    step.neighbours(&EventStops { layers, spans })
+}
+
+/// As [event_neighbours], by exact places.
+///
+/// # Errors
+///
+/// The store failed a read.
+pub fn event_neighbour_moments(layers: EventLayers<'_, '_>, spans: bool, step: &StepMoment<'_>) -> Result<NeighbourMoments, StoreError> {
     step.neighbours(&EventStops { layers, spans })
 }
 
@@ -369,6 +578,13 @@ fn sample_neighbours(samples: &impl Samples, step: &Step<'_>) -> Result<Neighbou
     Ok(Neighbours { coarse: stops.cell.is_some(), ..step.neighbours(&stops)? })
 }
 
+/// As [sample_neighbours], by exact places.
+fn sample_neighbour_moments(samples: &impl Samples, step: &StepMoment<'_>) -> Result<NeighbourMoments, StoreError> {
+    let at = step.step.clock.lane_from(step.from).unwrap_or(step.from.floor().0);
+    let stops = SampleStops::new(samples, at, step.step.lane_ticks_per_px);
+    Ok(NeighbourMoments { coarse: stops.cell.is_some(), ..step.neighbours(&stops)? })
+}
+
 /// The places in `stretches` of the stretches that start a block, in order: the first, and each one after a gap.
 ///
 /// A gap lies between two stretches when the second neither joins the first ([LayerStretch::joins]) nor starts within
@@ -452,6 +668,19 @@ impl Samples for SeriesSamples<'_> {
 /// None of its own: as the other kinds.
 pub fn series_neighbours(stretches: &[LayerStretch], blocks: &[usize], step: &Step<'_>) -> Result<Neighbours, StoreError> {
     sample_neighbours(&SeriesSamples { stretches, blocks }, step)
+}
+
+/// As [series_neighbours], by exact places: those of the samples' ticks.
+///
+/// # Errors
+///
+/// None of its own: as the other kinds.
+pub fn series_neighbour_moments(
+    stretches: &[LayerStretch],
+    blocks: &[usize],
+    step: &StepMoment<'_>,
+) -> Result<NeighbourMoments, StoreError> {
+    sample_neighbour_moments(&SeriesSamples { stretches, blocks }, step)
 }
 
 /// One run's time steps of a grid track over a stretch of ticks it owns.
@@ -582,4 +811,13 @@ impl Samples for GridSteps<'_> {
 /// None of its own: as the other kinds.
 pub fn grid_neighbours(parts: &[GridPart], step: &Step<'_>) -> Result<Neighbours, StoreError> {
     sample_neighbours(&GridSteps(parts), step)
+}
+
+/// As [grid_neighbours], by exact places.
+///
+/// # Errors
+///
+/// None of its own: as the other kinds.
+pub fn grid_neighbour_moments(parts: &[GridPart], step: &StepMoment<'_>) -> Result<NeighbourMoments, StoreError> {
+    sample_neighbour_moments(&GridSteps(parts), step)
 }

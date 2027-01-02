@@ -206,7 +206,7 @@ fn every_producers_settings_read_back_from_the_file_alone() {
         let krate = made.krate;
         let (settings, described) = settings_of(&path, made.run);
         assert_eq!((settings.ty.krate.crate_id.as_str(), settings.ty.path.as_str()), (krate, "Settings"));
-        assert_eq!(settings.ty.wire, Some(WireVersion::new(1, 0)), "{krate}: the settings' wire version");
+        assert_eq!(settings.ty.wire, Some(WireVersion::new(1, 1)), "{krate}: the settings' wire version");
         let read = rows(&settings, &described).unwrap_or_else(|| panic!("{krate}: the settings' type is not known"));
         for (name, value) in made.rows {
             let found = read.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());

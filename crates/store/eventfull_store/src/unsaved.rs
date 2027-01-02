@@ -292,6 +292,8 @@ impl Inner {
         let id = *claims.first().expect("a run's claims start with its own id");
         let project = ProjectFile::memory_as(self.options.project.clone(), MemoryBound::dropping(bytes_max), project_of(id))?;
         let store = Arc::new(Store::of_memory(project, &self.options, Arc::clone(&self.verdicts)));
+        // before the run's data, which may be what they were stated for
+        store.project().inner().take_needs_of(self.project.inner())?;
         self.unsaved.bound.join(store.project().inner());
         let writer = RunWriter::begin_noted_in(store.project(), run, options, note, Arc::clone(&self.verdicts))?;
         let unsaved = Arc::new(UnsavedRun {
@@ -669,6 +671,8 @@ impl Store {
         let files = crate::layout::files_dir(&home);
         std::fs::create_dir_all(&files).map_err(crate::error::io("making the project's folder of files", &files))?;
         let file = crate::layout::saved_run_file(&files, u.run());
+        // those stated since it began
+        u.store.project().inner().take_needs_of(self.project().inner())?;
         u.store.project().inner().save_to(&file)?;
         self.inner.references.register(Arc::clone(&u.store));
         u.saved.store(true, Ordering::Release);

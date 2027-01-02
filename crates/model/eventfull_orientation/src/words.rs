@@ -1,4 +1,4 @@
-//! A convention in words: `wxyz, body to world, Z up`.
+//! A convention in words: `wxyz, body to world, Z up`, and a turn: `roll 10.0°, pitch 0.0°, yaw 30.0°`.
 
 use crate::{About, AngleUnit, Axis, AxisDirection, Direction, FormOwned, OrientationOwned, PartAtOwned, SourceOwned, Turn};
 
@@ -121,15 +121,35 @@ impl FormOwned {
 /// How a mounting is told: where the thing's nose and top point along the sensor's axes, `sensor turned: nose -Y, top Z`.
 fn mounting_words(mounting: Turn) -> String {
     let along = |of: [f64; 3]| {
-        let [x, y, z] = mounting.back().turned(of);
-        let near = |v: f64| (v.abs() - 1.0).abs() < 1e-3;
-        let named = [(x, "X"), (y, "Y"), (z, "Z")].into_iter().find(|(v, _)| near(*v));
-        named.map(|(v, name)| if v < 0.0 { format!("-{name}") } else { name.to_owned() })
+        Some(match AxisDirection::along(mounting.back().turned(of))? {
+            AxisDirection::PlusX => "X",
+            AxisDirection::MinusX => "-X",
+            AxisDirection::PlusY => "Y",
+            AxisDirection::MinusY => "-Y",
+            AxisDirection::PlusZ => "Z",
+            AxisDirection::MinusZ => "-Z",
+            AxisDirection::Unknown(_) => return None,
+        })
     };
     match (along([1.0, 0.0, 0.0]), along([0.0, 0.0, 1.0])) {
         (Some(nose), Some(top)) if nose == "X" && top == "Z" => "sensor straight".to_owned(),
         (Some(nose), Some(top)) => format!("sensor's {nose} to the nose, its {top} to the top"),
         _ => format!("sensor turned by {:.1}\u{b0}", Turn::NONE.angle_to(mounting).to_degrees()),
+    }
+}
+
+/// `radians` in degrees to a tenth, with a true minus sign and no zero or half turn that has one.
+fn degrees(radians: f64) -> String {
+    let text = format!("{:.1}", radians.to_degrees().abs());
+    let is_minus = radians < 0.0 && text != "0.0" && text != "180.0";
+    format!("{}{text}\u{b0}", if is_minus { "\u{2212}" } else { "" })
+}
+
+impl Turn {
+    /// Its angles in words, to a tenth of a degree: `roll 10.0°, pitch −5.0°, yaw 30.0°` ([Self::roll_pitch_yaw]).
+    pub fn words(self) -> String {
+        let [roll, pitch, yaw] = self.roll_pitch_yaw().map(degrees);
+        format!("roll {roll}, pitch {pitch}, yaw {yaw}")
     }
 }
 

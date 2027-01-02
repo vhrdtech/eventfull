@@ -62,6 +62,7 @@ pub mod map_track;
 mod marks;
 pub mod measure;
 pub(crate) mod merge;
+pub mod needs;
 pub mod notify;
 #[cfg(feature = "fakes")]
 mod op_log;
@@ -165,6 +166,7 @@ pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
 pub use marks::Marks;
 pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
+pub use needs::{KnownNeeds, NeedsRefused};
 #[cfg(feature = "fakes")]
 pub use op_log::{FileOp, HeldDisk, Loses, OpLog};
 pub use open_series::OpenSeries;

@@ -70,6 +70,9 @@ pub enum StoreError {
     /// The disk refused data that is in memory only as its run was closed: it stays there, and the run is not closed until the same
     /// close is called again and finds the room ([RunWriter::close](crate::RunWriter::close)).
     CloseWaits(Box<crate::CloseWaits>),
+    /// The project needs of its reader what the host does not know, or the host states a need it does not list
+    /// ([needs](crate::needs)).
+    Needs(Box<crate::NeedsRefused>),
 }
 
 impl StoreError {
@@ -699,6 +702,7 @@ impl core::fmt::Display for StoreError {
             Self::State(r) => write!(f, "{r}"),
             Self::PathType(r) => write!(f, "{r}"),
             Self::CloseWaits(w) => write!(f, "{w}"),
+            Self::Needs(r) => write!(f, "{r}"),
             Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run is no longer held: a bound or a keep rule let go of it"),
         }
     }
@@ -720,6 +724,7 @@ impl std::error::Error for StoreError {
             Self::State(r) => Some(r.as_ref()),
             Self::PathType(r) => Some(r.as_ref()),
             Self::CloseWaits(w) => Some(w.as_ref()),
+            Self::Needs(r) => Some(r.as_ref()),
             _ => None,
         }
     }

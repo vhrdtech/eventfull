@@ -5,16 +5,22 @@
 //! ([crate::Layout::cursor_snap]), says where the cursor goes from it. A period counts from tick 0 of the view's clock:
 //! on a wall clock every millisecond of the second, on a boot clock every millisecond since the boot. Keys, commands and
 //! the playhead put the cursor where they say; only the pointer snaps.
+//!
+//! Lanes may count a finer clock than the view's (TL-396). A sample or an item then gives its exact place through its
+//! run's map, and the pointer, free, a tick of the finest clock shown that the zoom tells apart ([free_moment]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use eventfull_store::{LayerStretch, StoreError};
-use eventfull_time::{Clock, Tick};
+use eventfull_store::{LayerPlace, LayerStretch, StoreError};
+use eventfull_time::{AxisAnchor, Clock, ClockMap, FloatSecs, Moment, Rounding, Tick};
 use shrink_wrap::prelude::*;
 
 use eventfull_core::TrackId;
 
 use crate::events::EventLayers;
+use crate::jump::StepClock;
+use crate::moments::moment_at;
 
 /// Nanoseconds in a second.
 const NS_PER_S: u128 = 1_000_000_000;
@@ -144,6 +150,63 @@ pub fn event_nearest(layers: EventLayers<'_, '_>, t: i64) -> Result<Option<Tick>
         (b, a) => b.or(a),
     }
     .map(Tick))
+}
+
+/// As [series_nearest] of a lane that counts `clock`: the exact place of the sample nearest `m` of the view's clock. None
+/// without samples, and where the lane's map does not reach.
+pub fn series_nearest_moment(stretches: &[LayerStretch], clock: &StepClock<'_>, m: Moment) -> Option<Moment> {
+    let near = clock.nearest_moment(m, |t| Ok::<_, core::convert::Infallible>(series_nearest(stretches, t)));
+    near.unwrap_or_else(|never| match never {})
+}
+
+/// As [event_nearest] of a lane that counts `clock`: the exact place of the item start nearest `m` of the view's clock.
+/// None without items, and where the lane's map does not reach.
+///
+/// # Errors
+///
+/// The store failed a read.
+pub fn event_nearest_moment(layers: EventLayers<'_, '_>, clock: &StepClock<'_>, m: Moment) -> Result<Option<Moment>, StoreError> {
+    clock.nearest_moment(m, |t| event_nearest(layers, t))
+}
+
+/// A clock of a lane shown and its route to the view's clock, for the places the pointer may put the cursor on.
+#[derive(Debug, Clone)]
+pub struct FineClock {
+    place: LayerPlace,
+    /// The length of one of its ticks.
+    tick: FloatSecs,
+}
+
+impl FineClock {
+    /// `clock` with its route to the view's clock; None for a clock that counts places.
+    #[expect(clippy::cast_precision_loss, reason = "a length on screen")]
+    pub fn new(clock: &Clock, route: Arc<ClockMap>) -> Option<Self> {
+        let (num, den) = clock.ticks_per_second()?.parts();
+        Some(Self {
+            place: LayerPlace::new(route),
+            tick: FloatSecs::of(den as f64 / num as f64),
+        })
+    }
+}
+
+/// Where the pointer puts the cursor, free, at `offset` from `anchor` on the view's `clock`, one point being `per_px`.
+///
+/// It lands on the nearest tick of the finest clock of `fine` whose ticks lie a point apart or more, at its exact place
+/// (TL-396): at most half a point from the pointer. Where no finer clock has such ticks, or its map does not reach there, it
+/// lands on the nearest tick of the view's clock, at any zoom. None for an offset past the clock's ticks.
+pub fn free_moment(clock: &Clock, anchor: AxisAnchor, (offset, per_px): (FloatSecs, FloatSecs), fine: &[FineClock]) -> Option<Moment> {
+    let own = anchor.same_clock(clock)?.per_tick;
+    let mut told: Vec<&FineClock> = fine.iter().filter(|f| f.tick.get() < own && f.tick.get() >= per_px.get()).collect();
+    told.sort_by(|a, b| a.tick.get().total_cmp(&b.tick.get()));
+    let place = told.into_iter().find_map(|f| {
+        let m = moment_at(anchor, clock, offset)?;
+        // only where the map holds the pointer itself: its nearest tick may else be a segment away
+        let map = f.place.map();
+        map.convert_moment_back(map.to(), m).ok()?;
+        let lane = StepClock::Mapped(f.place.clone());
+        lane.moment_on_view(lane.lane_nearest(m)?)
+    });
+    place.or_else(|| anchor.tick_at(clock, offset, Rounding::NearestEven).map(Moment::at))
 }
 
 #[cfg(test)]

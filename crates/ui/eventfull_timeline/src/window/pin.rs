@@ -2,7 +2,7 @@
 //! a pin on the ruler and across the lanes, and takes the next click on either as the time.
 
 use egui::{CursorIcon, PointerButton, Pos2, Ui};
-use eventfull_time::Tick;
+use eventfull_time::{Moment, Tick};
 use eventfull_view::{ViewState, WindowError};
 
 use super::{WindowInput, select};
@@ -29,18 +29,18 @@ impl TimePin {
 ///
 /// # Errors
 ///
-/// A tick the view's clock does not reach.
+/// A place the view's clock does not reach.
 pub(super) fn picked(
     ui: &Ui,
     origin: Pos2,
     view: &ViewState,
     input: &WindowInput,
     over: [&egui::Response; 2],
-) -> Result<Option<Tick>, WindowError> {
+) -> Result<Option<Moment>, WindowError> {
     if over.iter().any(|r| r.hovered()) {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
     let released = |r: &&egui::Response| r.clicked() || r.drag_stopped_by(PointerButton::Primary);
     let at = over.into_iter().find(released).and_then(egui::Response::interact_pointer_pos);
-    at.map(|p| select::tick_at(origin, view, input, p)).transpose()
+    at.map(|p| select::moment_at(origin, view, input, p)).transpose()
 }

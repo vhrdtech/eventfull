@@ -1,0 +1,36 @@
+[package]
+name = "eventfull_marks_api"
+description = "The contract between a window and whoever answers it about a project: tracks, runs, clocks, user items, items of lanes and types, checked and within named limits"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types: line 0, a design still open. Both sides compare the hash of the contract (SRC-2)
+[package.metadata.wire_weaver]
+wire = "w0.0"
+
+[features]
+# The owned types and the checks of what a peer sent
+std = ["eventfull_core/std", "eventfull_time/std", "exact_units/std", "shrink_wrap/std", "ww_api/std", "ww_tape/std", "ww_version/std"]
+
+[dependencies]
+# runs, user items and their ids, as a project holds them
+eventfull_core = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap"] }
+exact_units = { workspace = true, features = ["shrink_wrap", "information", "dimensionless"] }
+shrink_wrap = { workspace = true }
+ww_api = { workspace = true }
+# the definition of a track
+ww_tape = { workspace = true }
+ww_version = { workspace = true }
+
+[dev-dependencies]
+eventfull_marks_api = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

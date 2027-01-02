@@ -3,10 +3,10 @@
 //! moves it along time, one from an end of its range moves that end (TL-295).
 
 use egui::{CursorIcon, Modifiers, PointerButton, Pos2, Rect, Ui};
-use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Moment, Rounding, Tick};
 use eventfull_view::arrange::{Arrangement, Slot};
 use eventfull_view::shape::{Band, Shape, ShapeKind, ShapePath, meets_rect, shifted};
-use eventfull_view::{Orientation, Selection, TimeAxis, ViewState, Window, WindowError};
+use eventfull_view::{MomentSpan, Orientation, Selection, TimeAxis, ViewState, Window, WindowError};
 
 use super::{CURSOR_GRAB_PX, WindowInput, along_cursor, hover_pos, rect};
 
@@ -58,15 +58,15 @@ pub struct Outline {
 struct Moving {
     /// The selection as it was.
     base: Selection,
-    /// The tick the pointer took it at.
-    from: Tick,
+    /// The place the pointer took it at.
+    from: Moment,
 }
 
 /// A range drag's state from where it began.
 #[derive(Debug, Clone)]
 struct Drag {
     /// The end that stays.
-    anchor: Tick,
+    anchor: Moment,
     /// The slot it began on.
     slot: usize,
     /// The slot it is over now, kept while the pointer is outside the lanes.
@@ -127,6 +127,24 @@ pub(super) fn tick_at(origin: Pos2, view: &ViewState, input: &WindowInput, p: Po
     Ground::of(origin, view, input).tick_at(p)
 }
 
+/// The place under `p` on the view's clock, held to the lanes' ends: a tick of the finest clock shown that the zoom tells
+/// apart (TL-396).
+pub(super) fn moment_at(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Result<Moment, WindowError> {
+    view.free_moment(offset_at(origin, input, p), FloatSecs::of(input.axis.s_per_px()))
+}
+
+/// The place under `p` itself, held to the lanes' ends: on no clock's tick.
+pub(super) fn under(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Result<Moment, WindowError> {
+    view.moment_at(offset_at(origin, input, p))
+}
+
+/// The time from the axis' anchor under `p`, held to the lanes' ends.
+fn offset_at(origin: Pos2, input: &WindowInput, p: Pos2) -> FloatSecs {
+    let a = input.arrangement;
+    let along = f64::from(a.along_at(p.x - origin.x, p.y - origin.y)).clamp(0.0, f64::from(a.along_len()));
+    input.axis.offset_at(along)
+}
+
 /// What a drag from `p` takes of the selection: an end of its range, else the whole of it; none beside it. A selected
 /// range is taken where it is washed and only by the range tool, a shape inside its outline by any tool.
 fn taken(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Option<Does> {
@@ -141,7 +159,7 @@ fn taken(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Option
         };
         return input.outlines.iter().any(on).then_some(Does::Move);
     }
-    let range = selection.range().filter(|_| input.tool.kind().is_none())?;
+    let range = selection.range_moments().filter(|_| input.tool.kind().is_none())?;
     let a = input.arrangement;
     let washed = selection.tracks().is_none()
         || a.visible_slots()
@@ -151,10 +169,13 @@ fn taken(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Option
     }
     let along = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
     let axis = input.axis;
-    let (s0, s1) = (axis.offset_of(view.clock(), range.start())?, axis.offset_of(view.clock(), range.end())?);
+    let (s0, s1) = (
+        axis.offset_of_moment(view.clock(), range.start())?,
+        axis.offset_of_moment(view.clock(), range.end())?,
+    );
     let (a0, a1) = (axis.along_clamped(s0), axis.along_clamped(s1));
     // an end past the window is not on screen to take
-    let shows = |s: eventfull_time::FloatSecs| (axis.start().get()..=axis.end().get()).contains(&s.get());
+    let shows = |s: FloatSecs| (axis.start().get()..=axis.end().get()).contains(&s.get());
     // a narrow range keeps its middle third to move it by
     let inner = ((a1 - a0) / 3.0).clamp(0.0, END_GRAB_PX);
     if shows(s0) && (a0 - END_GRAB_PX..=a0 + inner).contains(&along) {
@@ -244,41 +265,56 @@ pub(super) fn move_drag(
     {
         let moving = Moving {
             base: view.selection().clone(),
-            from: tick_at(origin, view, input, p)?,
+            from: moment_at(origin, view, input, p)?,
         };
         ui.data_mut(|d| d.insert_temp(key, moving));
     }
     let Some((moving, p)) = ui.data(|d| d.get_temp::<Moving>(key)).zip(lanes.interact_pointer_pos()) else {
         return Ok((false, None));
     };
-    let by = tick_at(origin, view, input, p)?.0.saturating_sub(moving.from.0);
+    let to = moment_at(origin, view, input, p)?;
+    let by = to.floor().0.saturating_sub(moving.from.floor().0);
     let base = &moving.base;
     if let Some(shape) = base.shape() {
         let moved = shape.moved(by).filter(|s| view.selection().shape() != Some(s));
         return Ok((false, moved));
     }
-    let Some(range) = base.range() else {
+    let Some(range) = base.range_moments() else {
         return Ok((false, None));
     };
-    let ends = |a: Tick, b: Tick| TickSpan::new(a.min(b), a.max(b));
-    let to = |t: Tick| Tick(t.0.saturating_add(by));
-    let span = match does {
-        Does::MoveStart => ends(to(range.start()), range.end()),
-        Does::MoveEnd => ends(range.start(), to(range.end())),
-        _ => shifted(range, by),
-    };
-    let Some(span) = span else {
+    let Some(span) = moved_range(range, (moving.from, to), does) else {
         return Ok((false, None));
     };
     let selection = match base.tracks() {
-        Some(tracks) => base.with_range_on(span, tracks.iter().copied()),
-        None => base.with_range(span),
+        Some(tracks) => base.with_range_on_moments(span, tracks.iter().copied()),
+        None => base.with_range_moments(span),
     };
     if *view.selection() == selection {
         return Ok((false, None));
     }
     view.select(selection);
     Ok((true, None))
+}
+
+/// `range` moved as `does` says by as much as the pointer moved, `from` one place `to` another; none where it would leave
+/// the clock, or where no exact place holds it: the selection stays then.
+fn moved_range(range: MomentSpan, (from, to): (Moment, Moment), does: Does) -> Option<MomentSpan> {
+    if let (Some(whole), Some(from), Some(to)) = (range.whole(), from.tick(), to.tick()) {
+        let by = to.0.saturating_sub(from.0);
+        let moved = |t: Tick| Moment::at(Tick(t.0.saturating_add(by)));
+        return match does {
+            Does::MoveStart => Some(MomentSpan::between(moved(whole.start()), range.end())),
+            Does::MoveEnd => Some(MomentSpan::between(range.start(), moved(whole.end()))),
+            _ => shifted(whole, by).map(MomentSpan::from),
+        };
+    }
+    let by = to.checked_since(from).ok()?;
+    let moved = |m: Moment| m.checked_add(by).ok();
+    match does {
+        Does::MoveStart => Some(MomentSpan::between(moved(range.start())?, range.end())),
+        Does::MoveEnd => Some(MomentSpan::between(range.start(), moved(range.end())?)),
+        _ => MomentSpan::new(moved(range.start())?, moved(range.end())?),
+    }
 }
 
 /// A range drag on `lanes` selects from where it began to the pointer, on the tracks of the slots between; with Shift
@@ -298,10 +334,10 @@ pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowIn
         let Some(slot) = slot_at(p) else {
             return Ok(false);
         };
-        let at = tick_at(origin, view, input, p)?;
+        let at = moment_at(origin, view, input, p)?;
         let shift = ui.input(|i| i.modifiers.shift);
         let base = if shift { view.selection().clone() } else { Selection::default() };
-        let anchor = base.range().map_or(at, |r| far_end(r, at));
+        let anchor = base.range_moments().map_or(at, |r| r.far_end(at));
         ui.data_mut(|d| d.insert_temp(key, Drag { anchor, slot, over: slot, base }));
     }
     let Some(mut drag) = ui.data(|d| d.get_temp::<Drag>(key)) else {
@@ -311,15 +347,14 @@ pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowIn
         return Ok(false);
     };
     drag.over = slot_at(p).unwrap_or(drag.over);
-    let to = tick_at(origin, view, input, p)?;
-    let span = TickSpan::new(drag.anchor.min(to), drag.anchor.max(to)).expect("the earlier tick comes first");
+    let span = MomentSpan::between(drag.anchor, moment_at(origin, view, input, p)?);
     let (lo, hi) = (drag.slot.min(drag.over), drag.slot.max(drag.over));
     let crossed = a.slots.get(lo..=hi).into_iter().flatten().flat_map(|s| s.tracks().iter().copied());
     let base = &drag.base;
     let selection = if base.range().is_some() && base.tracks().is_none() {
-        base.with_range(span)
+        base.with_range_moments(span)
     } else {
-        base.with_range_on(span, base.tracks().unwrap_or_default().iter().copied().chain(crossed.map(|l| input.track_of(l))))
+        base.with_range_on_moments(span, base.tracks().unwrap_or_default().iter().copied().chain(crossed.map(|l| input.track_of(l))))
     };
     ui.data_mut(|d| d.insert_temp(key, drag));
     if *view.selection() == selection {
@@ -327,15 +362,6 @@ pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowIn
     }
     view.select(selection);
     Ok(true)
-}
-
-/// The end of `r` farther from `t`: the one a Shift-drag keeps.
-fn far_end(r: TickSpan, t: Tick) -> Tick {
-    if t.0.abs_diff(r.start().0) <= t.0.abs_diff(r.end().0) {
-        r.end()
-    } else {
-        r.start()
-    }
 }
 
 /// Points across the lanes' content of screen point `p`, the window drawn at `origin`: its scroll added, so a scroll

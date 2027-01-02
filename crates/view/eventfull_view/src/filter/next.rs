@@ -2,12 +2,13 @@
 
 use eventfull_core::RunId;
 use eventfull_store::StoreError;
-use eventfull_time::Tick;
+use eventfull_time::{Moment, Tick};
 
 use super::{FilterRefused, FilteredItems, LaneFilter, LaneParts};
 use crate::Direction;
 use crate::digits::Grouped;
-use crate::jump::Step;
+use crate::jump::{Step, StepMoment};
+use crate::moments::Exact;
 
 /// What a search for a match passed over that is not judged yet: a match may still come up there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub enum Unjudged {
 pub struct NextMatch {
     /// Its start on the view's clock; None without a match that way.
     pub at: Option<Tick>,
+    /// The exact place of [Self::at] (TL-396).
+    pub moment: Option<Moment>,
     /// The item, on a lane of items: its run and its number there.
     pub item: Option<(RunId, u64)>,
     /// What between the tick and it, or the lane's end, is not judged yet.
@@ -104,11 +107,77 @@ impl MatchEnds {
     ///
     /// No match that way.
     pub fn found(&self, dir: Direction) -> Result<(Option<(RunId, u64)>, Tick), NoMatch> {
-        let end = match dir {
+        let end = self.end(dir);
+        end.at.map(|at| (end.item, at)).ok_or(NoMatch::NoneFound(dir, end.unjudged))
+    }
+
+    /// As [Self::found], with the exact place of its start.
+    ///
+    /// # Errors
+    ///
+    /// No match that way.
+    pub fn found_moment(&self, dir: Direction) -> Result<(Option<(RunId, u64)>, Moment), NoMatch> {
+        let end = self.end(dir);
+        end.moment.map(|at| (end.item, at)).ok_or(NoMatch::NoneFound(dir, end.unjudged))
+    }
+
+    fn end(&self, dir: Direction) -> &NextMatch {
+        match dir {
             Direction::Forward => &self.after,
             Direction::Backward => &self.before,
-        };
-        end.at.map(|at| (end.item, at)).ok_or(NoMatch::NoneFound(dir, end.unjudged))
+        }
+    }
+}
+
+/// What a search for matches steps by, on the lane's clock.
+trait Sides {
+    /// The first tick of the lane's clock after the place stepped from.
+    fn lane_after(&self) -> Option<i64>;
+    /// The last tick of the lane's clock before it.
+    fn lane_before(&self) -> Option<i64>;
+    /// Tick `t` of the lane's clock, found in `dir`, on the view's.
+    fn on_view(&self, t: i64, dir: Direction) -> Option<Exact>;
+}
+
+impl Sides for Step<'_> {
+    fn lane_after(&self) -> Option<i64> {
+        Step::lane_after(self)
+    }
+
+    fn lane_before(&self) -> Option<i64> {
+        Step::lane_before(self)
+    }
+
+    fn on_view(&self, t: i64, dir: Direction) -> Option<Exact> {
+        let t = Tick(self.clock.on_view(t)?);
+        // a place on the view's clock is rounded: it stays on its side of the tick asked for
+        Some(match dir {
+            Direction::Forward => t.max(self.after()).into(),
+            Direction::Backward => t.min(self.before()).into(),
+        })
+    }
+}
+
+impl Sides for StepMoment<'_> {
+    fn lane_after(&self) -> Option<i64> {
+        if !self.step.clock.is_exact() {
+            return self.step.lane_after();
+        }
+        self.step.clock.lane_to(self.from)?.checked_add(1)
+    }
+
+    fn lane_before(&self) -> Option<i64> {
+        if !self.step.clock.is_exact() {
+            return self.step.lane_before();
+        }
+        self.step.clock.lane_from(self.from)?.checked_sub(1)
+    }
+
+    fn on_view(&self, t: i64, dir: Direction) -> Option<Exact> {
+        if !self.step.clock.is_exact() {
+            return self.step.on_view(t, dir);
+        }
+        self.step.clock.moment_on_view(t).map(Exact::from)
     }
 }
 
@@ -119,11 +188,24 @@ impl MatchEnds {
 ///
 /// The store failed a read.
 pub fn item_matches(by: FilteredItems<'_, '_>, step: &Step<'_>) -> Result<MatchEnds, StoreError> {
+    items_beside(by, step)
+}
+
+/// As [item_matches], by exact places.
+///
+/// # Errors
+///
+/// The store failed a read.
+pub fn item_match_moments(by: FilteredItems<'_, '_>, step: &StepMoment<'_>) -> Result<MatchEnds, StoreError> {
+    items_beside(by, step)
+}
+
+fn items_beside(by: FilteredItems<'_, '_>, step: &impl Sides) -> Result<MatchEnds, StoreError> {
     let layers = by.layers;
     let (first, end) = (layers.first_ordinal().unwrap_or_default(), layers.end_ordinal());
-    let on_view = |o: Option<u64>| -> Result<Option<Tick>, StoreError> {
+    let on_view = |o: Option<u64>, dir: Direction| -> Result<Option<Exact>, StoreError> {
         let start = o.map(|o| layers.start(o)).transpose()?.flatten();
-        Ok(start.and_then(|t| step.clock.on_view(t)).map(Tick))
+        Ok(start.and_then(|t| step.on_view(t, dir)))
     };
     let from = match step.lane_after() {
         Some(t) => layers.lower_bound(t)?.max(first),
@@ -135,27 +217,41 @@ pub fn item_matches(by: FilteredItems<'_, '_>, step: &Step<'_>) -> Result<MatchE
         None => first,
     };
     let back = by.match_before(to)?;
-    let ends = |o: Option<u64>, at: Option<Tick>, passed: core::ops::Range<u64>| -> Result<NextMatch, StoreError> {
+    let ends = |o: Option<u64>, at: Option<Exact>, passed: core::ops::Range<u64>| -> Result<NextMatch, StoreError> {
         Ok(NextMatch {
-            at,
+            at: at.map(Exact::tick),
+            moment: at.map(Exact::moment),
             item: o.map(|o| by.item(o)).transpose()?.flatten(),
             unjudged: Unjudged::items(by.not_judged(&passed)?),
         })
     };
     Ok(MatchEnds {
-        // a place on the view's clock is rounded: it stays on its side of the tick asked for
-        before: ends(back, on_view(back)?.map(|t| t.min(step.before())), back.map_or(first, |o| o + 1)..to)?,
-        after: ends(next, on_view(next)?.map(|t| t.max(step.after())), from..next.unwrap_or(end))?,
+        before: ends(back, on_view(back, Direction::Backward)?, back.map_or(first, |o| o + 1)..to)?,
+        after: ends(next, on_view(next, Direction::Forward)?, from..next.unwrap_or(end))?,
     })
 }
 
 /// The starts of the matching stretches of a lane of a value over time on both sides of `step`.
 pub fn stretch_matches((parts, filter): (&LaneParts, &LaneFilter), step: &Step<'_>) -> MatchEnds {
-    let ends = |at: Option<Tick>, unjudged| NextMatch { at, item: None, unjudged };
+    stretches_beside((parts, filter), step)
+}
+
+/// As [stretch_matches], by exact places.
+pub fn stretch_match_moments((parts, filter): (&LaneParts, &LaneFilter), step: &StepMoment<'_>) -> MatchEnds {
+    stretches_beside((parts, filter), step)
+}
+
+fn stretches_beside((parts, filter): (&LaneParts, &LaneFilter), step: &impl Sides) -> MatchEnds {
+    let ends = |at: Option<Exact>, unjudged| NextMatch {
+        at: at.map(Exact::tick),
+        moment: at.map(Exact::moment),
+        item: None,
+        unjudged,
+    };
     let after = match step.lane_after().map(|t| Tick(t.saturating_sub(1))) {
         Some(from) => {
             let next = parts.stretch_after(filter, from);
-            let at = next.and_then(|t| step.clock.on_view(t.0)).map(|t| Tick(t).max(step.after()));
+            let at = next.and_then(|t| step.on_view(t.0, Direction::Forward));
             ends(at, Unjudged::time(parts.is_time_judged(filter, from, next.unwrap_or(Tick(i64::MAX)))))
         }
         None => ends(None, Unjudged::None),
@@ -163,7 +259,7 @@ pub fn stretch_matches((parts, filter): (&LaneParts, &LaneFilter), step: &Step<'
     let before = match step.lane_before().map(|t| Tick(t.saturating_add(1))) {
         Some(from) => {
             let back = parts.stretch_before(filter, from);
-            let at = back.and_then(|t| step.clock.on_view(t.0)).map(|t| Tick(t).min(step.before()));
+            let at = back.and_then(|t| step.on_view(t.0, Direction::Backward));
             ends(at, Unjudged::time(parts.is_time_judged(filter, back.unwrap_or(Tick(i64::MIN)), from)))
         }
         None => ends(None, Unjudged::None),

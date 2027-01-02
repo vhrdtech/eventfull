@@ -3,7 +3,7 @@
 use core::fmt;
 
 use eventfull_core::{ItemRef, TrackId};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Moment, Tick, TickSpan};
 
 use crate::colour::LaneColour;
 use crate::filter::NoMatch;
@@ -11,6 +11,7 @@ use crate::icons::LaneForm;
 use crate::input::{WIDGET, default_chord};
 use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
+use crate::moments::MomentSpan;
 use crate::numbers::LaneNumbers;
 use crate::overlay::OverlayStyle;
 use crate::selection::Selection;
@@ -323,6 +324,14 @@ pub enum Direction {
     Backward,
 }
 
+/// The tick a step in `dir` from `m` counts from in whole ticks: the one it leaves behind.
+fn tick_from(m: Moment, dir: Direction) -> Tick {
+    match dir {
+        Direction::Forward => m.floor(),
+        Direction::Backward => m.ceil().unwrap_or(Tick(i64::MAX)),
+    }
+}
+
 /// What a command needs to know of the data behind the view, all on the view's reference clock.
 pub trait CommandEnv {
     /// The span every shown track covers.
@@ -343,6 +352,25 @@ pub trait CommandEnv {
     fn step_match(&self, from: Tick, dir: Direction) -> Result<(Option<ItemRef>, Tick), NoMatch> {
         let _ = (from, dir);
         Err(NoMatch::NoFilter)
+    }
+    /// As [Self::step], by exact places (TL-396): a host whose items lie between two ticks of the view's clock gives each
+    /// as a stop of its own here.
+    ///
+    /// By default [Self::step], from the tick at or below `from` going forward and from the one at or above it going back.
+    fn step_moment(&self, from: Moment, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, MomentSpan)> {
+        self.step(tick_from(from, dir), dir, current).map(|(item, span)| (item, span.into()))
+    }
+    /// As [Self::step_error], by exact places; by default [Self::step_error] as [Self::step_moment] asks [Self::step].
+    fn step_error_moment(&self, from: Moment, dir: Direction, current: Option<&ItemRef>) -> Option<(ItemRef, MomentSpan)> {
+        self.step_error(tick_from(from, dir), dir, current).map(|(item, span)| (item, span.into()))
+    }
+    /// As [Self::step_match], by exact places; by default [Self::step_match] as [Self::step_moment] asks [Self::step].
+    ///
+    /// # Errors
+    ///
+    /// Why the step goes nowhere.
+    fn step_match_moment(&self, from: Moment, dir: Direction) -> Result<(Option<ItemRef>, Moment), NoMatch> {
+        self.step_match(tick_from(from, dir), dir).map(|(item, at)| (item, Moment::at(at)))
     }
     /// The tracks the view shows.
     fn tracks(&self) -> &[TrackInfo];
@@ -523,10 +551,10 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::GoTo(t) => view.go_to(*t)?,
         Command::PinView(p) => view.set_pinned(*p),
         Command::ViewerFullscreen => view.set_viewer_fullscreen(!view.viewer_fullscreen()),
-        Command::NextItem => step(view, Direction::Forward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
-        Command::PreviousItem => step(view, Direction::Backward, CommandError::NoItem, |a, b, c| env.step(a, b, c))?,
-        Command::NextError => step(view, Direction::Forward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
-        Command::PreviousError => step(view, Direction::Backward, CommandError::NoError, |a, b, c| env.step_error(a, b, c))?,
+        Command::NextItem => step(view, Direction::Forward, CommandError::NoItem, |a, b, c| env.step_moment(a, b, c))?,
+        Command::PreviousItem => step(view, Direction::Backward, CommandError::NoItem, |a, b, c| env.step_moment(a, b, c))?,
+        Command::NextError => step(view, Direction::Forward, CommandError::NoError, |a, b, c| env.step_error_moment(a, b, c))?,
+        Command::PreviousError => step(view, Direction::Backward, CommandError::NoError, |a, b, c| env.step_error_moment(a, b, c))?,
         Command::NextMatch => step_match(view, Direction::Forward, env)?,
         Command::PreviousMatch => step_match(view, Direction::Backward, env)?,
         Command::ClearSelection => view.select(Selection::default()),
@@ -608,29 +636,29 @@ fn step(
     view: &mut ViewState,
     dir: Direction,
     none: CommandError,
-    find: impl FnOnce(Tick, Direction, Option<&ItemRef>) -> Option<(ItemRef, TickSpan)>,
+    find: impl FnOnce(Moment, Direction, Option<&ItemRef>) -> Option<(ItemRef, MomentSpan)>,
 ) -> Result<(), CommandError> {
     let current = match view.selection().items() {
         [one] => Some(*one),
         _ => None,
     };
-    let from = match view.cursor() {
-        Some(t) => t,
-        None => view.visible()?.start(),
+    let from = match view.cursor_moment() {
+        Some(m) => m,
+        None => Moment::at(view.visible()?.start()),
     };
     let (item, span) = find(from, dir, current.as_ref()).ok_or(none)?;
-    view.focus(item, span)?;
+    view.focus_moment(item, span)?;
     Ok(())
 }
 
 /// Goes to the match `env` finds from the cursor (else the window's middle) in `dir`: its item is selected, and the
 /// cursor stands on its start.
 fn step_match(view: &mut ViewState, dir: Direction, env: &dyn CommandEnv) -> Result<(), CommandError> {
-    let (item, at) = env.step_match(view.step_from()?, dir).map_err(CommandError::NoMatch)?;
-    let span = TickSpan::instant(at);
+    let (item, at) = env.step_match_moment(view.step_from_moment()?, dir).map_err(CommandError::NoMatch)?;
+    let span = MomentSpan::instant(at);
     match item {
-        Some(item) => view.focus(item, span)?,
-        None => view.reveal(span)?,
+        Some(item) => view.focus_moment(item, span)?,
+        None => view.reveal_moment(span)?,
     }
     Ok(())
 }

@@ -14,7 +14,7 @@ use std::time::Duration;
 use egui::{RectAlign, Ui};
 use eventfull_core::TrackId;
 use eventfull_store::Tracks;
-use eventfull_time::{FloatSecs, Tick};
+use eventfull_time::{FloatSecs, Moment};
 use eventfull_view::arrange::HeadStep;
 use eventfull_view::events::PICK_MIN_PX_DEFAULT;
 use eventfull_view::lanes::{Entry, Lanes};
@@ -55,8 +55,18 @@ const POPOVER_GAP_PX: f32 = 2.0;
 /// The popover's width.
 const POPOVER_PX: f32 = 260.0;
 
-/// A snap to a track's samples, asked of the layout: the track, the pointer's tick and the ask's number.
-pub(crate) type SnapAsk = (TrackId, Tick, u64);
+/// A snap to a track's samples, asked of the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SnapAsk {
+    /// The track.
+    pub track: TrackId,
+    /// The place to look around: the pointer's own.
+    pub from: Moment,
+    /// Where the cursor goes without a sample: the tick the pointer put it on.
+    pub free: Moment,
+    /// The ask's number.
+    pub number: u64,
+}
 
 /// Snaps to a track's samples on their way through the layout.
 #[derive(Debug, Default)]
@@ -72,21 +82,21 @@ pub(super) struct Snapping {
 pub(super) enum Snapped {
     /// Nothing: the cursor is where the pointer, a key or the playhead put it.
     Not,
-    /// The pointer's tick waits for the layout: the cursor stayed where it was.
+    /// The pointer's place waits for the layout: the cursor stayed where it was.
     Waiting,
-    /// The cursor went to a snapped tick: a period's at once, or a sample the layout answered with.
+    /// The cursor went to a snapped place: a period's at once, or a sample the layout answered with.
     Moved,
 }
 
 impl Snapping {
-    /// Puts the cursor where `snap` says when the pointer moved it from `before` this frame (`moved`); `ask` is the
-    /// request's snap, `answered` the shown list's answer to an ask.
+    /// Puts the cursor where `snap` says when the pointer moved it from `before` this frame (`moved`), and for a track's samples where the
+    /// pointer itself is (`at`), if it is between ticks the cursor may not have moved by; `ask` is the request's snap, `answered` the shown list's answer to an ask.
     pub(super) fn frame(
         &mut self,
         view: &mut ViewState,
         snap: CursorSnap,
-        (before, moved): (Option<Tick>, bool),
-        (ask, answered): (&mut Option<SnapAsk>, Option<(SnapAsk, Option<Tick>)>),
+        (before, moved, at): (Option<Moment>, bool, Option<Moment>),
+        (ask, answered): (&mut Option<SnapAsk>, Option<(SnapAsk, Option<Moment>)>),
     ) -> Snapped {
         let track = match snap {
             CursorSnap::Samples { track } => track,
@@ -109,19 +119,19 @@ impl Snapping {
             }
         };
         let mut out = Snapped::Not;
-        if let Some(t) = view.cursor().filter(|_| moved) {
+        if let Some(free) = view.cursor_moment().filter(|_| moved || at.is_some()) {
             self.asked += 1;
-            *ask = Some((track, t, self.asked));
-            view.set_cursor(before);
+            *ask = Some(SnapAsk { track, from: at.unwrap_or(free), free, number: self.asked });
+            view.set_cursor_moment(before);
             out = Snapped::Waiting;
         }
         // an answer for this track newer than the last taken: the latest ask's, or one a drag already left
-        if let Some(((t, at, n), to)) = answered.filter(|((t, _, n), _)| *t == track && *n > self.applied) {
-            self.applied = n;
-            if *ask == Some((t, at, n)) {
+        if let Some((asked, to)) = answered.filter(|(a, _)| a.track == track && a.number > self.applied) {
+            self.applied = asked.number;
+            if *ask == Some(asked) {
                 *ask = None;
             }
-            view.set_cursor(Some(to.unwrap_or(at)));
+            view.set_cursor_moment(Some(to.unwrap_or(asked.free)));
             out = Snapped::Moved;
         }
         out

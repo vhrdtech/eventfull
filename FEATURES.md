@@ -72,6 +72,10 @@ checked against the code on 3 Dec 2026.
 | `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
+| `eventfull_marks_api` | The contract of a window with whoever answers it about a project: asks, pages, stamps, news, the messages of a link, every limit. no_std, builds for WASM. |
+| `eventfull_source` | A project as a window sees it, wherever it lies: the trait `ViewSource`, `FarSource` over a link, pages joined and checked, an app's own edits over the answers. Builds for WASM. |
+| `eventfull_home` | An open project that answers windows: asks to pages, `Home` for windows over links with a grant each, the source of a window in the same program. Builds for WASM. |
+| `eventfull_source_testkit` | Tests only: what every `ViewSource` promises, as tests over a made-up project. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
 | `eventfull_query_mcp` | Those questions as MCP tools for agents, over any byte stream: replies of a bounded size, texts of a file marked as data. |
 | `eventfull_project_args` | The command line of `ef`, a type per command with the question it asks, live completion. |
@@ -155,6 +159,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-27 sub-ns-timebase**
   - Each track counts ticks of its own exact-rate `Clock` (CORE-62), 1 ps included; a run defines several
     (`RunWriter::add_clock`).
+  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62). The view's cursor, selection, snaps and jumps hold it (TL-396).
   - A view that ends past a clock's last tick (2 h 34 min at 1 fs) reads up to that tick (`ClockMap::pieces`, `image`).
   - Open: tracks across epochs (`EpochChain`, `WideTick`) for captures past an i64 of ticks (about 106 days at 1 ps).
 - 🚧 **CORE-28 clock-domains**
@@ -385,8 +390,11 @@ checked against the code on 3 Dec 2026.
     `EpochChain`, `AxisAnchor`; no_std, wasm32.
   - One-way maps (`ClockMap::one_way`) map several source ranges onto one and convert forward only; `ClockMap::pieces`
     gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
-  - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
-  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
+  - `Moment`: an exact point between ticks, a tick and a fraction. `MapSegment::map_moment`, `ClockMap::convert_moment` and
+    their way back refuse what the map lacks and tell where they rounded; `ExactTicks` is the difference of two.
+  - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.2`, CORE-135).
+  - `MomentDef` is the wire form of a `Moment`, with one encoding for equal moments; a bad fraction does not decode.
+  - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `moments.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
     `UserItem`s, media and hints types.
@@ -2181,6 +2189,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `kept_timeline.rs` (puts beside a question, a model replaced), `rounds_tests.rs` (bytes read and layers made at 50
     and 400 runs), `project_index/read_on_tests.rs` (random histories and damage against a whole read),
     `eventfull_store_ops/src/layers.rs` (random entries against layers made from nothing), `eventfull_core/tests/it/layers.rs`.
+- ✅ **CORE-290 project-needs**
+  - A project states what whoever reads it must understand beside eventfull: needs, short names a host gives, as `fine-clocks`
+    for runs whose clocks tick in 1 fs, which an older build of the host would show a million times too long.
+  - `Store::require_need` states one, on the disk before it returns, for good: no undo, and it goes into every new piece, compact,
+    gather, copy and saved run. A host may state only what it lists in `ProjectOptions::needs_known` (`KnownNeeds`, none by default).
+  - A host that does not list a need is refused by name (`NeedsRefused::Unknown`): an open to write or to read, one of a project
+    that references it, and a follower that meets the need. Stating the first raises the project to core wire `w4.32`, which refuses
+    builds from before needs.
+  - Each is an entry of the project track (`Call::Need`) and all of them a slot, so the state carries them by itself. At most 64
+    of at most 64 bytes (`[a-z0-9.-]`). `ef`, `eventfull_query` and a move between locations take any: they go by definitions.
+  - Not asked: a run or a stream file read by itself, `ProjectFile::read_state` (which gives the needs) and `check`.
+  - Where: `eventfull_core/src/needs.rs`, `eventfull_store/src/needs.rs`, `follow.rs`, `references.rs`. Tested:
+    `tests/it/needs.rs` of both (each survival, a kill at every block after the call, the same bytes without one).
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.
@@ -2298,6 +2319,12 @@ checked against the code on 3 Dec 2026.
   - With `KeepOnDisk::KeptWhileRecording`, the default, the window of a track in a project file is in memory. A kept piece goes to
     the track's folder once it is closed: written beside under `.part`, synced, renamed, the folder synced, then let go in memory.
     With no recording to disk nothing is written, and what is kept stays in memory below `kept_max`.
+  - Measured for an hour at 200 MB/s on an NVMe disk with a 2 GiB window and a 200 ms stretch kept a minute (`eventfull_benchmarks
+    keep-soak`, 2 Jan 2027). Every kept stretch read back bit for bit and everything else was a named hole.
+    With the window in memory the rate held, memory stayed near 2.2 GiB, 8 GB were written and the close took 27 s.
+    With `Window` 730 GB were written in 59 minutes and the writer fell seconds behind, up to 92 s beside other builds.
+  - Open: the thread that writes samples syncs the project file (12 ms on average, single waits of 0.4 s), and the time of a drop
+    grows with the run (the worst wait a minute from 0.15 to 2 s in 45 minutes). The project file grows 1.3 to 4 MiB a minute.
   - `KeepOnDisk::Window` writes the whole window once; `KeepRuleSet::writes_window` says it. `KeepOnDisk::Nothing` is refused in a
     project file (`NoKeepRule::NothingOnDisk`).
   - Readers of the process look in memory first, then in the folder, so a piece that moves is never missing and never there twice.
@@ -4252,7 +4279,8 @@ checked against the code on 3 Dec 2026.
     `the_cursor_snap_is_set_by_command`; kittest `tests/ui/settings.rs` (`the_track_dropdown_opens_inside_the_popover`,
     `the_gear_sits_beside_the_orientation_switch`)
     and its `view_settings` snapshot.
-  - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
+  - A track on another clock snaps through its run's map, to the exact place (TL-396).
+  - Open: the snap applies to clicks and cursor drags, not to the hover line.
 - ✅ **TL-157 fixed-width-numbers**
   - A series lane's and a heat map's numbers stand still as they change: a place for the sign and for every integer
     digit of the range's larger bound, one count of decimals, one prefix. A value past the bound takes the room it
@@ -4355,6 +4383,8 @@ checked against the code on 3 Dec 2026.
   - An icon lane draws a series of 3, 4 or 9 channels, the fields of a struct's items, or three or four tracks beside each other, each read at the icon's tick, through a clock map where one exists. The cursor's icon turns the shorter way between two samples where the lane's readout interpolates.
   - A wrong length is drawn normalised with a mark, and the head tells it. No value, a gap and a length of zero draw a dash. A mirrored matrix, a convention that does not read, names its own track or one not there, and one of a newer version are told, never guessed, and a newer one is never replaced.
   - The lane menu's Orientation button, beside Draw as, puts or removes the convention; off, it says why. Tracks beside a track of one or two channels are looked for only while its menu is open. A group under Look changes it: form, order, each part's number, axes, unit, direction, world up and how the sensor sits. The track's info says it in words.
+  - Where the mounting is at no right angle, a row above those of the sensor's axes says its roll, pitch and yaw to a tenth of a degree. Within 0.05° of a right angle the rows are marked instead.
+  - A host's entries (TL-176) with `LaneActionGroup::Orientation` stand under these rows: settings and plain lines, checked, or off with a reason. A choice comes back as `TimelineResponse::lane_action`. A lane without a convention shows them in the group too.
   - A host takes the menu's change with `Timeline::set_path_writer` and writes it under its person, whose undo then takes it back. Without one the store's own actor writes it.
   - `IconPainter::model` draws the thing by its name. Without a model it draws three axes: an arrow with a tail for the nose, a ring for the left, a crossbar for the top.
   - A field's path names a place in an array, a tuple or a struct of unnamed fields (`q.0`), as filters and analyses take it too. Arrays of at most `ELEMENTS_LISTED_MAX` elements are listed (`eventfull_field/src/field/mod.rs`).
@@ -4365,6 +4395,7 @@ checked against the code on 3 Dec 2026.
   - The built-in model tells its sides by shape and by colour: a long nose, a fin on top, an orange left side, a violet right one.
   - An app hands in its own with `GpuLanes::set_model(name, model)`, from triangles and edges in memory (`Model`, `Scene`, `Mesh`). The name is the track's label, with the orientation's own name after a dot where it has one. A name without a model shows the built-in one. A model with nothing to draw or a broken mesh is refused, and the name keeps what it showed.
   - `GpuLanes::set_track_model(track, model)` names one track by its id, before the name: tracks of one label show different models.
+  - A model whose axes differ from the thing's is turned by the host before it is handed in.
   - Over an orientation's icons the hover card shows the thing 160 points large as it stands at the pointer, in the same frame. A series lane drawn as data shows it below its values. A series turns the shorter way between samples where the lane's readout interpolates; an item's turn holds until the next.
   - Numbers that say no turn draw as in the lane, with the reason in words below.
   - A track on another clock is read at its own tick there: through its map to the view's clock, or on the axis of its lane group. The card's time is on the view's clock, or on the group's own. In a hole of the map there is no model.
@@ -4418,6 +4449,17 @@ checked against the code on 3 Dec 2026.
   - Limits: a lane with other tracks laid over it shows what its own track keeps; a lane that shows another run for a while shows none. The sign has no room on a narrow head, whose card says it instead.
   - Where: `eventfull_view/src/holes.rs`, `gone.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.
   - Tested: `eventfull_view/tests/it/holes.rs`, the unit tests of `keep/`; `eventfull_gpu/tests/it/holes.rs`, `overview.rs`; `eventfull_timeline/tests/ui/keep.rs`; `eventfull_store/tests/it/kept.rs`.
+- ✅ **TL-396 exact-places**
+  - The cursor, the skim, the selection's ends, snaps, jumps, steps and a play's start, loop and stop are exact points (`Moment`, CORE-62). They count the view's reference clock. Three edges of a 1 ps clock inside 1 ns are three stops, three snaps and two exact lengths.
+  - Calls in whole ticks stay and see what they saw. A point is the tick at or below it; a range is the ticks around it (`MomentSpan::ticks`), so a reader in ticks misses nothing selected. The exact call has the same name with `_moment` after it.
+  - Setting the tick that the cursor already stands at leaves its exact place, in `ViewState::set_cursor`, `drive` and `Shared::cursor`; `set_cursor_moment(Moment::at(t))` goes to the tick itself. `Shared::cursor_exact` counts only while it belongs to the tick in `Shared::cursor`.
+  - A click, a drag and the skim land on a tick of the finest clock shown that the zoom tells apart (`ViewState::free_moment`). With the reference clock alone, that is the tick they always landed on.
+  - A place converts through its run's map. One that the map rounds is used as rounded. One that it refuses, or that leaves the clock's range, is no stop, no snap and no cursor in a linked view (`OffMap`). It is never moved to the map's edge.
+  - Still in whole ticks, as `eventfull_core` saves ticks: shapes (TL-207), edits of user items, the editor's clipboard and comments. So are the ends of runs and stretches, a run placed by hand on its track's clock, `view.go_to`, and the card where a lane has no data.
+  - A layout saves no cursor and no selection. A host that keeps them has `MomentDef`.
+  - Open: lanes of digital signals jump on the view's clock only; the ruler's and the readout's texts go by whole ticks.
+  - Where: `eventfull_view/src/moments.rs`, `state/mod.rs`, `selection.rs`, `jump.rs`, `snap.rs`, `filter/next.rs`, `context.rs`, `through.rs`, `running.rs`; `eventfull_timeline/src/window/select.rs`, `widget/settings.rs`, `widget/convert.rs`, `widget/list/mod.rs`.
+  - Tested: view `tests/it/fine_clock.rs`; kittest `tests/ui/fine_clock.rs`, on a 1 ps clock and at 2 h 30 min of a 1 fs clock.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
@@ -6576,6 +6618,54 @@ the same name was dropped (see below).
   - Where: `eventfull_query/src/` (`buckets.rs`, `histogram.rs`, `spectrum.rs`, `search.rs`, `compare.rs`, `times.rs`,
     `budget.rs`), `eventfull_project_cli/src/render/figures.rs`.
   - Tested: `eventfull_query/tests/it/analysis.rs`, `eventfull_project_cli/tests/it/asks.rs`.
+
+## Window and home (`SRC`)
+
+A window asks for what it shows, and gets the same answers whether the project lies in its program or on another PC.
+
+- ✅ **SRC-2 marks-contract**
+  - A window asks about the project, its clocks, tracks, runs, user items, the items of lanes and the definitions of types. An
+    answer comes in pages, all of one version of the project, which each page names; else the ask is refused by name.
+  - Each answer, and each lane of items, has a stamp. An ask that names it is answered `Same` while nothing changed.
+  - `News` names the tracks and runs that moved, and holds no data. The window asks again with its stamps.
+  - `Up` and `Down` are the messages of a link, numbered both ways. Reading one checks it against `limits` before use.
+  - The wire line is `w0.0`. Both sides of a link need the same hash of the contract, which their `Hello` names.
+  - 📋 The step to `w1.0`, in the release whose windows ask other PCs: `wire = "w1.0"`, the crate in the justfile's
+    `saved_crates` with its first snapshot, and `own_snapshot!()` in place of `source_bundle!()`. Then a test that reads
+    the bytes this release writes, and each type reviewed for growth once more. Types of `eventfull_core` and `ww_tape`
+    that a page carries need one rule: a newer revision of theirs goes only to a side that said it reads it.
+  - 📋 Lanes as numbers to draw (`Bins`, `Columns`, `Grid`) in a contract of their own, still `w0.0`.
+  - 📋 An ask for what a path of the project holds.
+  - Where: `eventfull_marks_api/src/`. Tested: `eventfull_marks_api/tests/it/` (every limit, damaged bytes, messages of a
+    later release).
+- ✅ **SRC-3 view-source**
+  - `ViewSource` is the one trait a window uses: `want` what a view shows, `get` each answer with how fresh it is. An answer
+    stays the same `Arc` while nothing of it changed, and so does each lane of it.
+  - `Laid` shows an app's own edits of user items over the answers of any source. An edit shows at once and stays over older
+    answers. It goes once an answer has it, or on a refusal, together with the edits made on top of it.
+  - The app writes by itself: `call` carries bytes only the app knows, and is off without a grant.
+  - `Collect` joins pages and refuses any that is not what was asked for: another version, kind, row, hash or size.
+  - Where: `eventfull_source/src/`. Tested: `eventfull_source/tests/it/`, and for each source `eventfull_source_testkit`.
+- ✅ **SRC-4 home-answers**
+  - `Answerer` gives the pages of an answer about an open store. `LocalSource` is a `ViewSource` over them in one program.
+  - It starts no thread and reads no clock. A question is a `QuestionWork` that the app runs where it likes.
+  - `Home` answers many windows over links. It is a value the app drives: the app hands it messages and the time, and takes
+    the next message. Windows and their asks take turns of a page. `HomeLimits` bounds windows, open answers, news and questions.
+  - The app says what each window may do now (`Grants`). That is asked before each message, so a narrower `Grant` holds from the
+    next answer on. A grant that is taken away closes the link. Questions need the right to all of the project.
+  - A window with some lanes gets no name, count, search or error text of another. A lane it may not see is answered as one that
+    does not exist. Its versions are a count of its own, so it does not learn how often the rest changes.
+  - An ask for items copies nothing of the project's state. The lists keep what they need of it until an entry is made.
+  - 📋 To list all runs still takes the store's layers and a row for each: about 50 ms with 10,000 runs.
+  - Where: `eventfull_home/src/`. Tested: `eventfull_home/tests/it/` (`grants.rs`, `limits.rs`, `costs.rs`).
+- ✅ **SRC-5 far-source**
+  - `FarSource` is a `ViewSource` over a link to another PC. The app carries the messages, in any order and more than once.
+  - While the link is gone, what was looked at stays and says that it is old. Nothing is queued meanwhile or sent twice. A call
+    whose answer was lost ends as `Unknown`. Connected again, a view asks anew with its stamps.
+  - The first answers of a project of 10,000 runs take 422 kB and 2 trips; a test holds them under 500 kB.
+  - 📋 What was looked at, kept on disk.
+  - Where: `eventfull_source/src/` (`far.rs`, `link.rs`). Tested: `eventfull_home/tests/it/` (`far.rs`: every promise of a source
+    through bytes, over `MadeLink`, which is late, repeats and reorders by seed; `links.rs`).
 
 ## Storage locations (`LOC`)
 

@@ -6,17 +6,19 @@ use std::sync::Arc;
 
 use eventfull_core::ItemRef;
 use eventfull_store::ClockNames;
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError, Moment, Rounding, Tick, TickSpan};
 
 use crate::axis::{IdleMode, TimeAxis};
 use crate::command::{CARD_ACTS_MAX, CardAct, KeepAct};
-use crate::context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
+use crate::context::{Highlight, Hover, Shared, ViewContext, ViewId, ViewLink};
 use crate::exact::Grid;
 use crate::glide::{Glide, TakeOver};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
+use crate::moments::{Exact, MomentSpan, moment_at, offset_of};
 use crate::ruler::OffsetReference;
 use crate::running::{Course, RunningPlay};
 use crate::selection::Selection;
+use crate::snap::{FineClock, free_moment};
 use crate::spans::Spans;
 use crate::stretches::LaneEdges;
 use crate::sweep::Sweep;
@@ -90,6 +92,10 @@ impl core::error::Error for LinkError {
 /// [ViewState::sync] takes what others changed. A pinned view keeps its own window both ways, one in a place of its own
 /// ([ViewState::set_own_place]) its window and its cursor. Linked through a clock map ([ViewState::link_through],
 /// API-7), the times cross the map both ways.
+///
+/// The cursor, the skimmer, the ends of the selection and the start of a play are exact places of the reference clock
+/// (TL-396): each call in whole ticks has one in moments beside it, [ViewState::cursor] and [ViewState::cursor_moment].
+/// Set in whole ticks, both say the same.
 #[derive(Debug, Clone)]
 pub struct ViewState {
     clock: Arc<Clock>,
@@ -97,12 +103,12 @@ pub struct ViewState {
     names: Option<Arc<ClockNames>>,
     settings: ViewSettings,
     window: Window,
-    cursor: Option<Tick>,
+    cursor: Option<Exact>,
     hover: Option<ItemRef>,
     /// Items marked in every view of the context (AX-2).
     highlight: Option<Highlight>,
     /// The time under the pointer: this view's own, or another's as the context shares it.
-    skim: Option<Skim>,
+    skim: Option<(Exact, Option<ViewId>)>,
     selection: Selection,
     pinned: bool,
     /// Whether the cursor and the window are this view's own while linked ([Self::set_own_place]).
@@ -149,6 +155,8 @@ pub struct ViewState {
     stretches: Arc<Spans>,
     /// Where those of any one of the lanes start and end, as the host last set them (TL-359).
     lane_edges: Arc<LaneEdges>,
+    /// The clocks of the lanes shown that are not the view's (TL-396).
+    fine_clocks: Arc<Vec<FineClock>>,
     /// The UTC of the clock's tick 0 in nanoseconds since the Unix epoch, as the host set it (TL-262).
     wall_zero: Option<Tick>,
     /// What the readouts of the selected range keep while it is dragged (TL-201).
@@ -194,6 +202,7 @@ impl ViewState {
             take_over: TakeOver::default(),
             stretches: Arc::default(),
             lane_edges: Arc::default(),
+            fine_clocks: Arc::default(),
             wall_zero: None,
             held_extent: HeldExtent::default(),
             held_width: HeldLength::default(),
@@ -303,7 +312,12 @@ impl ViewState {
 
     /// The cursor (playhead) on the reference clock.
     pub fn cursor(&self) -> Option<Tick> {
-        self.cursor
+        self.cursor.map(Exact::tick)
+    }
+
+    /// The cursor's exact place on the reference clock; [Self::cursor] gives the tick at or below it.
+    pub fn cursor_moment(&self) -> Option<Moment> {
+        self.cursor.map(Exact::moment)
     }
 
     /// The item under the pointer.
@@ -318,14 +332,28 @@ impl ViewState {
 
     /// The time under the pointer, in this view or, linked, in any view of its context (IX-1).
     pub fn skim(&self) -> Option<Tick> {
-        self.skim.map(|s| s.at)
+        self.skim.map(|(at, _)| at.tick())
+    }
+
+    /// The exact place of [Self::skim].
+    pub fn skim_moment(&self) -> Option<Moment> {
+        self.skim.map(|(at, _)| at.moment())
     }
 
     /// The time under the pointer in another view of its context, or as the host set it: what this view shows as the
     /// skimmer, its own pointer being where it points already.
     pub fn skim_elsewhere(&self) -> Option<Tick> {
+        self.skimmed_elsewhere().map(Exact::tick)
+    }
+
+    /// The exact place of [Self::skim_elsewhere].
+    pub fn skim_elsewhere_moment(&self) -> Option<Moment> {
+        self.skimmed_elsewhere().map(Exact::moment)
+    }
+
+    fn skimmed_elsewhere(&self) -> Option<Exact> {
         let own = self.link.as_ref()?.id();
-        self.skim.filter(|s| s.by != Some(own)).map(|s| s.at)
+        self.skim.filter(|(_, by)| *by != Some(own)).map(|(at, _)| at)
     }
 
     /// The selection.
@@ -513,6 +541,15 @@ impl ViewState {
     /// while follow holds the playhead at its place ([Follow::Place]): the offsets then count from the playhead, which
     /// stands still on screen while the page scrolls under it.
     pub fn played_from(&self) -> Option<Tick> {
+        self.play_began().map(Exact::tick)
+    }
+
+    /// The exact place of [Self::played_from].
+    pub fn played_from_moment(&self) -> Option<Moment> {
+        self.play_began().map(Exact::moment)
+    }
+
+    fn play_began(&self) -> Option<Exact> {
         let held = self.transport.steers() && self.transport.follow() == Follow::Place;
         self.transport.playing().and(self.transport.from).filter(|_| !held)
     }
@@ -663,7 +700,7 @@ impl ViewState {
         let w = self.settled();
         let about = self.follow_about().unwrap_or_else(|| {
             self.cursor
-                .and_then(|c| w.offset_of(&self.clock, c).ok())
+                .and_then(|c| offset_of(w.anchor(), &self.clock, c.moment()))
                 .filter(|s| (w.start().get()..=w.end().get()).contains(&s.get()))
                 .unwrap_or_else(|| w.center())
         });
@@ -678,7 +715,7 @@ impl ViewState {
     /// Shows `span` with the margin of the settings; an instant is centred at the current zoom. A jump
     /// ([Self::glide_length]).
     pub fn fit(&mut self, span: TickSpan) -> Result<(), WindowError> {
-        self.jump(self.fitted(span)?)
+        self.jump(self.fitted(span.into())?)
     }
 
     /// How long a jump of the window glides (TL-60): a width picked, a fit, a go-to, a reveal, a focus. Zero, the
@@ -741,17 +778,31 @@ impl ViewState {
     }
 
     /// The window that shows `span` with the margin of the settings, an instant centred at the current zoom.
-    fn fitted(&self, span: TickSpan) -> Result<Window, WindowError> {
+    fn fitted(&self, span: MomentSpan) -> Result<Window, WindowError> {
         if span.is_instant() {
-            let w = self.settled().span();
-            return Window::new(AxisAnchor::new(self.clock.key(), span.start()), w / -2.0, w);
+            return self.centred_on(span.start());
         }
-        let w = Window::of_ticks(&self.clock, span)?;
+        let w = self.window_of(span)?;
         let margin = w.span().get() * self.settings.fit_margin();
         let (first, last) = self.clock_range(w.anchor());
-        let start = (-margin).max(first.get());
-        let end = (w.span().get() + margin).min(last.get());
+        let start = (w.start().get() - margin).max(first.get());
+        let end = (w.end().get() + margin).min(last.get());
         Window::new(w.anchor(), FloatSecs::of(start), FloatSecs::of(end - start))
+    }
+
+    /// The window showing exactly `span`, anchored at the tick at or below its start; an instant is refused.
+    fn window_of(&self, span: MomentSpan) -> Result<Window, WindowError> {
+        let anchor = AxisAnchor::new(self.clock.key(), span.start().floor());
+        let at = |m| offset_of(anchor, &self.clock, m).ok_or(WindowError::Overflow);
+        let start = at(span.start())?;
+        Window::new(anchor, start, at(span.end())? - start)
+    }
+
+    /// The window of the current zoom with `m` in its middle.
+    fn centred_on(&self, m: Moment) -> Result<Window, WindowError> {
+        let anchor = AxisAnchor::new(self.clock.key(), m.floor());
+        let span = self.settled().span();
+        Window::new(anchor, offset_of(anchor, &self.clock, m).ok_or(WindowError::Overflow)? - span / 2.0, span)
     }
 
     /// The longest span the view shows: the settings' limit, at most the reference clock's whole `i64` range.
@@ -802,14 +853,23 @@ impl ViewState {
 
     /// Centres the window on `t`, keeping the zoom. A jump ([Self::glide_length]).
     pub fn centre_on(&mut self, t: Tick) -> Result<(), WindowError> {
-        let span = self.settled().span();
-        self.jump(Window::new(AxisAnchor::new(self.clock.key(), t), span / -2.0, span)?)
+        self.centre_on_moment(t.into())
+    }
+
+    /// As [Self::centre_on], on an exact place.
+    pub fn centre_on_moment(&mut self, m: Moment) -> Result<(), WindowError> {
+        self.jump(self.centred_on(m)?)
     }
 
     /// Puts the cursor on `t` and centres the window there, a jump ([Self::glide_length]).
     pub fn go_to(&mut self, t: Tick) -> Result<(), WindowError> {
-        self.centre_on(t)?;
-        self.set_cursor(Some(t));
+        self.go_to_moment(t.into())
+    }
+
+    /// As [Self::go_to], to an exact place.
+    pub fn go_to_moment(&mut self, m: Moment) -> Result<(), WindowError> {
+        self.centre_on_moment(m)?;
+        self.set_cursor_moment(Some(m));
         Ok(())
     }
 
@@ -822,18 +882,54 @@ impl ViewState {
     pub fn step_from(&self) -> Result<Tick, WindowError> {
         let window = self.settled();
         let shown = window.visible(&self.clock)?;
-        match self.cursor.filter(|c| shown.start() <= *c && *c <= shown.end()) {
+        match self.cursor().filter(|c| shown.start() <= *c && *c <= shown.end()) {
             Some(c) => Ok(c),
             None => window.tick_at(&self.clock, window.center(), Rounding::NearestEven),
         }
     }
 
+    /// The exact place a step along a lane counts from, as [Self::step_from]. The middle of a window shorter than a tick
+    /// is no whole tick, as none need lie in it.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::step_from].
+    pub fn step_from_moment(&self) -> Result<Moment, WindowError> {
+        let window = self.settled();
+        if let Some(c) = self.cursor.map(Exact::moment)
+            && self.holds(window, MomentSpan::instant(c))?
+        {
+            return Ok(c);
+        }
+        let middle = Moment::at(window.tick_at(&self.clock, window.center(), Rounding::NearestEven)?);
+        if self.holds(window, MomentSpan::instant(middle))? {
+            return Ok(middle);
+        }
+        moment_at(window.anchor(), &self.clock, window.center()).ok_or(WindowError::Overflow)
+    }
+
+    /// Whether `window` shows `span` whole. Whole ticks go by the ticks the window touches, as long as it is a tick long.
+    fn holds(&self, window: Window, span: MomentSpan) -> Result<bool, WindowError> {
+        let tick = window.anchor().same_clock(&self.clock).ok_or(WindowError::Overflow)?.per_tick;
+        if let Some(whole) = span.whole().filter(|_| window.span().get() >= tick) {
+            let visible = window.visible(&self.clock)?;
+            return Ok(visible.start() <= whole.start() && whole.end() <= visible.end());
+        }
+        let at = |m| offset_of(window.anchor(), &self.clock, m).ok_or(WindowError::Overflow);
+        Ok(window.start().get() <= at(span.start())?.get() && at(span.end())?.get() <= window.end().get())
+    }
+
     /// Selects `item`, which covers `span`, puts the cursor at its start and brings it into view: centred at the
     /// current zoom, or fitted when it is longer than the window: a jump ([Self::glide_length]).
     pub fn focus(&mut self, item: ItemRef, span: TickSpan) -> Result<(), WindowError> {
+        self.focus_moment(item, span.into())
+    }
+
+    /// As [Self::focus], of an item whose span is exact.
+    pub fn focus_moment(&mut self, item: ItemRef, span: MomentSpan) -> Result<(), WindowError> {
         self.bring(span)?;
         self.select(Selection::item(item));
-        self.set_cursor(Some(span.start()));
+        self.set_cursor_moment(Some(span.start()));
         Ok(())
     }
 
@@ -841,21 +937,25 @@ impl ViewState {
     /// at the current zoom, or fitted when it is longer than the window: a jump ([Self::glide_length]). A span in view,
     /// or in the window a glide under way ends on, leaves the window as it is.
     pub fn reveal(&mut self, span: TickSpan) -> Result<(), WindowError> {
-        let visible = self.settled().visible(&self.clock)?;
-        if visible.start() > span.start() || visible.end() < span.end() {
+        self.reveal_moment(span.into())
+    }
+
+    /// As [Self::reveal], of an exact span.
+    pub fn reveal_moment(&mut self, span: MomentSpan) -> Result<(), WindowError> {
+        if !self.holds(self.settled(), span)? {
             self.bring(span)?;
         }
-        self.set_cursor(Some(span.start()));
+        self.set_cursor_moment(Some(span.start()));
         Ok(())
     }
 
     /// Centres the window on `span` at the current zoom, or fits it when it is longer than the window.
-    fn bring(&mut self, span: TickSpan) -> Result<(), WindowError> {
+    fn bring(&mut self, span: MomentSpan) -> Result<(), WindowError> {
         let now = self.settled().span();
-        match Window::of_ticks(&self.clock, span).ok() {
-            Some(w) if w.span().get() > now.get() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span),
+        match self.window_of(span).ok() {
+            Some(w) if w.span().get() > now.get() * (1.0 - 2.0 * self.settings.fit_margin()) => self.jump(self.fitted(span)?),
             Some(w) => self.jump(w.with_span(now)?),
-            None => self.centre_on(span.start()),
+            None => self.centre_on_moment(span.start()),
         }
     }
 
@@ -871,7 +971,12 @@ impl ViewState {
 
     /// Points along the axis from the start edge at tick `t`; in a fold, across its band in proportion.
     pub fn px_at_tick(&self, t: Tick, vp: Viewport) -> Result<f64, WindowError> {
-        let s = self.window.offset_of(&self.clock, t)?;
+        self.px_at_moment(t.into(), vp)
+    }
+
+    /// As [Self::px_at_tick], at an exact place.
+    pub fn px_at_moment(&self, m: Moment, vp: Viewport) -> Result<f64, WindowError> {
+        let s = offset_of(self.window.anchor(), &self.clock, m).ok_or(WindowError::Overflow)?;
         if self.folds() {
             return Ok(self.axis(vp)?.along_clamped(s));
         }
@@ -885,7 +990,24 @@ impl ViewState {
 
     /// Sets the cursor; while playing on the view's own clock, play goes on from there. Paused, Stop forgets where the
     /// last play began ([Self::stop_to]).
+    ///
+    /// The tick it stands at already ([Self::cursor]) leaves its exact place as it is, so a host in whole ticks that gives
+    /// back what it read moves nothing; [Self::set_cursor_moment] puts it on the tick itself.
     pub fn set_cursor(&mut self, cursor: Option<Tick>) {
+        self.jump_cursor(cursor.map(|t| self.stays_at(t)));
+    }
+
+    /// The cursor's place where `t` is its tick, else `t`: what a caller in whole ticks means by it.
+    fn stays_at(&self, t: Tick) -> Exact {
+        self.cursor.filter(|c| c.tick() == t).unwrap_or(t.into())
+    }
+
+    /// As [Self::set_cursor], to an exact place.
+    pub fn set_cursor_moment(&mut self, cursor: Option<Moment>) {
+        self.jump_cursor(cursor.map(Exact::from));
+    }
+
+    fn jump_cursor(&mut self, cursor: Option<Exact>) {
         self.transport.course = None;
         self.transport.from = None;
         self.transport.until = None;
@@ -898,8 +1020,13 @@ impl ViewState {
     /// Puts the cursor at `t` as the person drags it (a scrub): as [Self::set_cursor], and follow lets go of the window as
     /// for a pan (IX-14), so a window that holds the playhead at its place does not move off under the pointer.
     pub fn scrub(&mut self, t: Tick) {
+        self.scrub_moment(t.into());
+    }
+
+    /// As [Self::scrub], to an exact place.
+    pub fn scrub_moment(&mut self, m: Moment) {
         self.transport.let_go();
-        self.set_cursor(Some(t));
+        self.set_cursor_moment(Some(m));
     }
 
     /// Puts the playhead at `to`, in view, and play goes on from there. Paused, follow lets go of the window, so live
@@ -909,35 +1036,48 @@ impl ViewState {
     ///
     /// The window could not move to `to`.
     pub fn rewind(&mut self, to: Tick) -> Result<(), WindowError> {
+        self.rewind_moment(to.into())
+    }
+
+    /// As [Self::rewind], to an exact place.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::rewind].
+    pub fn rewind_moment(&mut self, to: Moment) -> Result<(), WindowError> {
         if self.transport.playing().is_some() {
-            self.set_cursor(Some(to));
+            self.set_cursor_moment(Some(to));
         } else {
-            self.scrub(to);
+            self.scrub_moment(to);
         }
         // follow brings the playhead into view itself, over some frames
         if self.transport.steers() {
             self.take_over.forget();
             return Ok(());
         }
-        if self.visible()?.contains(to) {
+        let shown = match to.tick() {
+            Some(t) => self.visible()?.contains(t),
+            None => self.holds(self.window, MomentSpan::instant(to))?,
+        };
+        if shown {
             return Ok(());
         }
-        self.centre_on(to)
+        self.centre_on_moment(to)
     }
 
     /// Sets the cursor and shares it; a cursor the map does not reach clears the shared one, as no time of the context
     /// is there. In a place of its own the view shares it only while it leads.
-    fn put_cursor(&mut self, cursor: Option<Tick>) {
+    fn put_cursor(&mut self, cursor: Option<Exact>) {
         self.cursor = cursor;
         if !self.leads() {
             return;
         }
         self.watched = None;
-        let out = self.tick_out(cursor);
+        let out = self.place_out(cursor);
         let play = self.link.as_ref().and_then(|l| self.running(l.id()));
         self.shares_play = play.is_some();
         self.push(|s| {
-            s.cursor = out;
+            s.put_cursor(out);
             s.play = play;
         });
         self.seen(|v| v.cursor = out);
@@ -947,7 +1087,7 @@ impl ViewState {
     fn running(&self, id: ViewId) -> Option<RunningPlay> {
         let course = self.transport.course.filter(|_| self.transport.playing().is_some())?;
         let clocks = (&self.clock, self.play_clock.as_ref()?);
-        Some(RunningPlay::new(course, clocks, self.through.as_ref(), (self.tick_out(self.cursor), id)))
+        Some(RunningPlay::new(course, clocks, self.through.as_ref(), (self.place_out(self.cursor), id)))
     }
 
     /// Ends the play this view shares, once it plays no more.
@@ -991,7 +1131,7 @@ impl ViewState {
         let took = on && !self.transport.holds();
         self.transport.set_following(on);
         match self.cursor {
-            Some(t) if took => self.keep_in_view(t),
+            Some(t) if took => self.keep_in_view(t.moment()),
             _ => Ok(()),
         }
     }
@@ -1013,7 +1153,7 @@ impl ViewState {
     /// The range is the selection's at each frame ([Self::loop_span]): a selection changed while looping loops the
     /// new range, and one without a range ends the loop, play going on.
     pub fn play_loop(&mut self) -> bool {
-        let Some(span) = self.selection.range().filter(|s| s.start() < s.end()) else {
+        let Some(span) = self.selection.range_moments().filter(|s| !s.is_instant()) else {
             return false;
         };
         let speed = self.transport.playing().unwrap_or(Speed::FORWARD);
@@ -1021,7 +1161,7 @@ impl ViewState {
             self.transport.play(speed);
         }
         self.transport.set_looping(true);
-        self.set_cursor(Some(if speed.is_reverse() { span.end() } else { span.start() }));
+        self.set_cursor_moment(Some(if speed.is_reverse() { span.end() } else { span.start() }));
         true
     }
 
@@ -1038,8 +1178,24 @@ impl ViewState {
     /// The range a loop play loops now (TL-212): the selection's, while the transport loops; none while it does not, or
     /// while the selection has no range or an empty one. A host's player reads it each frame.
     pub fn loop_span(&self) -> Option<TickSpan> {
+        self.selection.range().filter(|s| self.loop_moments().is_some() && s.start() < s.end())
+    }
+
+    /// The exact ends of [Self::loop_span]: a play on the view's own clock wraps at them.
+    pub fn loop_moments(&self) -> Option<MomentSpan> {
         let looping = self.transport.is_looping() && self.transport.playing().is_some();
-        self.selection.range().filter(|s| looping && s.start() < s.end())
+        self.selection.range_moments().filter(|s| looping && !s.is_instant())
+    }
+
+    /// Where a play at `t` goes next within its loop: `t` itself inside it, else the end it plays from.
+    fn held_to_loop(&self, t: Exact) -> Exact {
+        let reverse = self.transport.playing().is_some_and(Speed::is_reverse);
+        let at = t.moment();
+        match self.loop_moments() {
+            Some(l) if !reverse && (at < l.start() || at >= l.end()) => l.start().into(),
+            Some(l) if reverse && (at <= l.start() || at > l.end()) => l.end().into(),
+            _ => t,
+        }
     }
 
     /// Where a host's player at `t` goes next while looping (TL-212), none where it plays on: playing forward, the
@@ -1058,7 +1214,12 @@ impl ViewState {
     /// Where Stop puts the playhead back (TL-237): where the last play began, or where the person last put the cursor
     /// while it played. None before any play, and once the person puts the cursor while paused.
     pub fn stop_to(&self) -> Option<Tick> {
-        self.transport.started
+        self.transport.started.map(Exact::tick)
+    }
+
+    /// The exact place of [Self::stop_to].
+    pub fn stop_to_moment(&self) -> Option<Moment> {
+        self.transport.started.map(Exact::moment)
     }
 
     /// Stop (TL-237): pauses, a loop play too, and puts the playhead back where the last play began
@@ -1075,16 +1236,15 @@ impl ViewState {
             return Ok(played);
         };
         self.put_cursor(Some(t));
-        let visible = self.visible()?;
-        if t < visible.start() || t > visible.end() {
-            self.keep_in_view(t)?;
+        if !self.holds(self.window, MomentSpan::instant(t.moment()))? {
+            self.keep_in_view(t.moment())?;
         }
         Ok(true)
     }
 
     /// Ends a loop play whose selection lost its range, play going on.
     fn end_lost_loop(&mut self) {
-        if self.transport.is_looping() && self.loop_span().is_none() {
+        if self.transport.is_looping() && self.loop_moments().is_none() {
             self.transport.set_looping(false);
         }
     }
@@ -1115,13 +1275,13 @@ impl ViewState {
         }
         let now = clock.now();
         self.play_clock = Some(Arc::clone(clock));
-        let loops = self.loop_span();
+        let loops = self.loop_moments();
         let Some(mut course) = self.transport.course else {
             let t = self.play_start(speed.is_reverse(), stop)?;
-            let t = self.loop_seek(t).unwrap_or(t);
+            let t = self.held_to_loop(t);
             self.transport.started = Some(*self.transport.from.get_or_insert(t));
             let moved = self.cursor != Some(t);
-            self.aim(t);
+            self.aim(t.tick());
             let stop = self.stop_of(speed, stop);
             self.transport.course = Some(Course { from: t, since: now, speed, loops, stop });
             self.place_playhead(t)?;
@@ -1130,12 +1290,7 @@ impl ViewState {
         if course.loops != loops {
             // from where the old loop stands, into the new one
             let t = course.stand(&self.clock, now).at;
-            course = Course {
-                from: self.loop_seek(t).unwrap_or(t),
-                since: now,
-                loops,
-                ..course
-            };
+            course = Course { from: self.held_to_loop(t), since: now, loops, ..course };
         }
         course.stop = self.stop_of(speed, stop);
         self.transport.course = Some(course);
@@ -1150,7 +1305,7 @@ impl ViewState {
     }
 
     /// Puts the playhead at `t`, the end of play, and pauses.
-    fn end_play(&mut self, t: Tick) -> Result<(), WindowError> {
+    fn end_play(&mut self, t: Exact) -> Result<(), WindowError> {
         self.transport.course = None;
         let placed = self.place_playhead(t);
         self.pause();
@@ -1175,19 +1330,34 @@ impl ViewState {
 
     /// Where a play starts: the cursor, else the window's edge it plays from; from an end of `stop` it plays away from,
     /// the other end.
-    fn play_start(&self, reverse: bool, stop: Option<TickSpan>) -> Result<Tick, WindowError> {
+    fn play_start(&self, reverse: bool, stop: Option<TickSpan>) -> Result<Exact, WindowError> {
         let t = self.stands_at(reverse)?;
+        let at = t.moment();
         Ok(match stop {
-            Some(s) if !reverse && t >= s.end() => s.start(),
-            Some(s) if reverse && t <= s.start() => s.end(),
+            Some(s) if !reverse && at >= Moment::at(s.end()) => s.start().into(),
+            Some(s) if reverse && at <= Moment::at(s.start()) => s.end().into(),
             _ => t,
         })
     }
 
     /// Puts the playhead (the cursor) at `t` from the host's player ([PlaySource::Host]), such as the app's audio
     /// position, and keeps it in view by follow while the transport plays. On the view's own clock it is a seek: play
-    /// goes on from `t`.
+    /// goes on from `t`. The tick the cursor stands at already leaves its exact place, as [Self::set_cursor].
     pub fn drive(&mut self, t: Tick) -> Result<(), WindowError> {
+        self.driven_to(self.stays_at(t))
+    }
+
+    /// As [Self::drive], to an exact place: a player that stands still at one. A player that runs gives ticks of its
+    /// media clock through [Self::drive_by].
+    ///
+    /// # Errors
+    ///
+    /// As [Self::drive].
+    pub fn drive_moment(&mut self, t: Moment) -> Result<(), WindowError> {
+        self.driven_to(t.into())
+    }
+
+    fn driven_to(&mut self, t: Exact) -> Result<(), WindowError> {
         self.end_lost_loop();
         self.transport.course = None;
         self.place_playhead(t)
@@ -1204,13 +1374,13 @@ impl ViewState {
         self.end_lost_loop();
         self.play_clock = Some(Arc::clone(clock));
         self.transport.course = self.transport.playing().map(|speed| Course {
-            from: t,
+            from: t.into(),
             since: clock.now(),
             speed,
-            loops: self.loop_span(),
+            loops: self.loop_moments(),
             stop: self.stop_of(speed, end),
         });
-        self.place_playhead(t)
+        self.place_playhead(self.stays_at(t))
     }
 
     /// Keeps the host's follow time `t` in view (TL-140), such as the newest tick of live data: while follow is on and
@@ -1221,11 +1391,11 @@ impl ViewState {
             return Ok(());
         }
         self.transport.hosted = true;
-        self.keep_in_view(t)
+        self.keep_in_view(t.into())
     }
 
     /// The cursor at `t` as the playhead, and the window following it.
-    fn place_playhead(&mut self, t: Tick) -> Result<(), WindowError> {
+    fn place_playhead(&mut self, t: Exact) -> Result<(), WindowError> {
         if self.transport.playing().is_some() {
             self.transport.started = Some(*self.transport.from.get_or_insert(self.cursor.unwrap_or(t)));
         }
@@ -1233,14 +1403,14 @@ impl ViewState {
         if !self.transport.steers() {
             return Ok(());
         }
-        self.keep_in_view(t)
+        self.keep_in_view(t.moment())
     }
 
     /// The window moved by follow's rule so it shows `t`.
-    fn keep_in_view(&mut self, t: Tick) -> Result<(), WindowError> {
+    fn keep_in_view(&mut self, t: Moment) -> Result<(), WindowError> {
         let reverse = self.transport.playing().is_some_and(|s| s.is_reverse());
         let w = self.window;
-        let s = w.offset_of(&self.clock, t)?;
+        let s = offset_of(w.anchor(), &self.clock, t).ok_or(WindowError::Overflow)?;
         let span = w.span();
         let next = match self.transport.follow() {
             Follow::Place => {
@@ -1274,6 +1444,35 @@ impl ViewState {
         };
     }
 
+    /// Sets the clocks of the lanes shown that are not the view's: [Self::free_moment] goes by the finest of them. The
+    /// widget sets them each frame.
+    pub fn set_fine_clocks(&mut self, clocks: &Arc<Vec<FineClock>>) {
+        if !Arc::ptr_eq(&self.fine_clocks, clocks) {
+            self.fine_clocks = Arc::clone(clocks);
+        }
+    }
+
+    /// The place at `offset` from the window's anchor, as fine as the float tells: what a snap looks around (TL-156), as no
+    /// clock shown may have a tick there. [Self::free_moment] gives the one a cursor stands on.
+    ///
+    /// # Errors
+    ///
+    /// The offset lies past the clock's ticks.
+    pub fn moment_at(&self, offset: FloatSecs) -> Result<Moment, WindowError> {
+        moment_at(self.window.anchor(), &self.clock, offset).ok_or(WindowError::Overflow)
+    }
+
+    /// Where the pointer puts the cursor at `offset` from the window's anchor, one point being `per_px`: on the nearest
+    /// tick of the finest clock shown that the zoom tells apart, as [free_moment] says; the nearest tick of the view's
+    /// clock while it shows no finer one.
+    ///
+    /// # Errors
+    ///
+    /// The offset lies past the clock's ticks.
+    pub fn free_moment(&self, offset: FloatSecs, per_px: FloatSecs) -> Result<Moment, WindowError> {
+        free_moment(&self.clock, self.window.anchor(), (offset, per_px), &self.fine_clocks).ok_or(WindowError::Overflow)
+    }
+
     /// Sets the time under the pointer as the pointer moves over the view, None as it leaves (IX-1).
     ///
     /// Linked, the context keeps who skims, as for [Self::set_hover]: `None` clears the shared skim only when this view
@@ -1281,20 +1480,29 @@ impl ViewState {
     ///
     /// Linked through a map, a time the map does not reach clears this view's shared skim and stays this view's own.
     pub fn set_skim(&mut self, at: Option<Tick>) {
-        let out = self.tick_out(at);
+        self.put_skim(at.map(Exact::from));
+    }
+
+    /// As [Self::set_skim], at an exact place.
+    pub fn set_skim_moment(&mut self, at: Option<Moment>) {
+        self.put_skim(at.map(Exact::from));
+    }
+
+    fn put_skim(&mut self, at: Option<Exact>) {
+        let out = self.place_out(at);
         let (own, after) = match &mut self.link {
-            Some(l) => (Some(l.id()), l.set_skim(out)),
-            None => (None, at.map(|at| Skim { at, by: None })),
+            Some(l) => (Some(l.id()), l.put_skim(out)),
+            None => (None, at.map(|at| (at, None))),
         };
         if self.through.is_none() {
             self.skim = after;
             return;
         }
         self.seen(|v| v.skim = after);
-        let (other, off) = self.tick_in(after.map(|k| k.at));
+        let (other, off) = self.place_in(after.map(|(at, _)| at));
         self.skim = match at {
-            Some(at) => Some(Skim { at, by: own }),
-            None => other.map(|at| Skim { at, by: after.and_then(|k| k.by) }),
+            Some(at) => Some((at, own)),
+            None => other.map(|at| (at, after.and_then(|(_, by)| by))),
         };
         self.off.skim = at.is_none() && off;
     }
@@ -1345,7 +1553,7 @@ impl ViewState {
     /// Sets the selection.
     pub fn select(&mut self, selection: Selection) {
         let out = self.selection_out(&selection);
-        let range = out.range();
+        let range = out.range_moments();
         self.selection = selection;
         self.measure_extent();
         self.push(|s| s.selection = out);
@@ -1418,9 +1626,9 @@ impl ViewState {
         if version == 0 {
             let mine = self.shared(id);
             let seen = Seen {
-                cursor: mine.cursor,
-                skim: mine.skim,
-                range: mine.selection.range(),
+                cursor: mine.cursor_place(),
+                skim: mine.skimmed(),
+                range: mine.selection.range_moments(),
                 window: mine.window,
             };
             self.seen = self.through.is_some().then_some(seen);
@@ -1470,7 +1678,7 @@ impl ViewState {
     /// Moves the cursor on with the play of another view; true when it moved.
     fn watch(&mut self) -> bool {
         let Some(play) = &self.watched else { return false };
-        let (cursor, off) = self.tick_in(play.now().at);
+        let (cursor, off) = self.place_in(play.place().0);
         self.off.cursor = off;
         core::mem::replace(&mut self.cursor, cursor) != cursor
     }
@@ -1485,8 +1693,9 @@ impl ViewState {
         let seen = seen.unwrap_or_default();
         // a watched play moved the cursor on from where the context holds it
         let watched = core::mem::take(&mut self.watched).is_some();
-        if leads && (fresh || watched || seen.cursor != s.cursor) {
-            let (cursor, off) = self.tick_in(s.cursor);
+        let (shared_cursor, shared_skim) = (s.cursor_place(), s.skimmed());
+        if leads && (fresh || watched || seen.cursor != shared_cursor) {
+            let (cursor, off) = self.place_in(shared_cursor);
             if self.cursor != cursor {
                 self.transport.course = None;
                 self.transport.until = None;
@@ -1496,16 +1705,16 @@ impl ViewState {
         }
         if leads {
             let mine = self.link.as_ref().map(ViewLink::id);
-            self.watched = s.play.filter(|p| p.holds(s.cursor) && Some(p.by()) != mine);
+            self.watched = s.play.filter(|p| p.holds(shared_cursor) && Some(p.by()) != mine);
         }
         self.hover = s.hover.map(|h| h.item);
         self.highlight = s.highlight;
-        if fresh || seen.skim != s.skim {
-            let (at, off) = self.tick_in(s.skim.map(|k| k.at));
-            self.skim = s.skim.zip(at).map(|(k, at)| Skim { at, ..k });
+        if fresh || seen.skim != shared_skim {
+            let (at, off) = self.place_in(shared_skim.map(|(at, _)| at));
+            self.skim = shared_skim.zip(at).map(|((_, by), at)| (at, by));
             self.off.skim = off;
         }
-        let range = s.selection.range();
+        let range = s.selection.range_moments();
         if self.through.is_none() {
             self.selection = s.selection;
         } else if fresh || seen.range != range {
@@ -1513,7 +1722,7 @@ impl ViewState {
             self.selection = s.selection.crossed(own);
             self.off.range = off;
         } else {
-            self.selection = s.selection.crossed(self.selection.range());
+            self.selection = s.selection.crossed(self.selection.range().zip(self.selection.range_moments()));
         }
         self.measure_extent();
         if !self.pinned
@@ -1524,7 +1733,12 @@ impl ViewState {
             self.take_window(w);
         }
         if self.through.is_some() {
-            self.seen = Some(Seen { cursor: s.cursor, skim: s.skim, range, window: s.window });
+            self.seen = Some(Seen {
+                cursor: shared_cursor,
+                skim: shared_skim,
+                range,
+                window: s.window,
+            });
         }
     }
 
@@ -1546,40 +1760,42 @@ impl ViewState {
 
     /// This view's state for the context, through the map when linked through one.
     fn shared(&self, id: ViewId) -> Shared {
-        Shared {
-            cursor: self.tick_out(self.cursor),
+        let mut shared = Shared {
             play: self.running(id),
             hover: self.hover.map(|item| Hover { item, by: Some(id) }),
-            skim: self.skim.and_then(|s| Some(Skim { at: self.tick_out(Some(s.at))?, by: Some(id) })),
             selection: self.selection_out(&self.selection),
             window: (!self.pinned).then_some(self.window).and_then(|w| self.window_out(w)),
             highlight: self.highlight.clone(),
             lead: self.own_place.then_some(id),
-            windows_linked: false,
-        }
+            ..Shared::default()
+        };
+        shared.put_cursor(self.place_out(self.cursor));
+        shared.put_skim(self.place_out(self.skim.map(|(at, _)| at)).map(|at| (at, Some(id))));
+        shared
     }
 
     /// `t` on the context's clock: through the map, none where it does not reach.
-    fn tick_out(&self, t: Option<Tick>) -> Option<Tick> {
+    fn place_out(&self, t: Option<Exact>) -> Option<Exact> {
         match &self.through {
-            Some(th) => t.and_then(|t| th.tick_out(t)),
+            Some(th) => t.and_then(|t| th.place_out(t)),
             None => t,
         }
     }
 
     /// `t` of the context's clock on this view's, and whether the map does not reach it.
-    fn tick_in(&self, t: Option<Tick>) -> (Option<Tick>, bool) {
+    fn place_in(&self, t: Option<Exact>) -> (Option<Exact>, bool) {
         match (&self.through, t) {
-            (Some(th), Some(t)) => th.tick_in(t).map_or((None, true), |t| (Some(t), false)),
+            (Some(th), Some(t)) => th.place_in(t).map_or((None, true), |t| (Some(t), false)),
             (_, t) => (t, false),
         }
     }
 
-    /// A range of the context's clock on this view's, and whether the map does not reach an end of it.
-    fn span_in(&self, s: Option<TickSpan>) -> (Option<TickSpan>, bool) {
+    /// A range of the context's clock on this view's, in whole ticks and exactly, and whether the map does not reach an end
+    /// of it.
+    fn span_in(&self, s: Option<MomentSpan>) -> (Option<(TickSpan, MomentSpan)>, bool) {
         match (&self.through, s) {
             (Some(th), Some(s)) => th.span_in(s).map_or((None, true), |s| (Some(s), false)),
-            (_, s) => (s, false),
+            (_, s) => (s.map(|s| (s.ticks(), s)), false),
         }
     }
 
@@ -1595,7 +1811,7 @@ impl ViewState {
     /// an end of it.
     fn selection_out(&self, selection: &Selection) -> Selection {
         match &self.through {
-            Some(th) => selection.crossed(selection.range().and_then(|r| th.span_out(r))),
+            Some(th) => selection.crossed(selection.range_moments().and_then(|r| th.span_out(r))),
             None => selection.clone(),
         }
     }
