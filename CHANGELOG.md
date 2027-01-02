@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Refused::PieceHeadAboveMax`: a project file whose first block says it is longer than any head (CORE-139).
 - `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w0.0` (SRC-2).
 - `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
 - `eventfull_home`: `LocalSource` answers a window from an open store, `Answerer` gives the pages (SRC-4).
@@ -291,6 +292,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).

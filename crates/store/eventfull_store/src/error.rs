@@ -223,6 +223,9 @@ pub enum Refused {
     /// The file is not a project file: its first piece's owner is not a project, or it has no project track. A file
     /// torn inside its first block, the piece head, names no project: nothing of it can be recovered.
     NotAProject,
+    /// The first block of the project file says it is `bytes` long, more than `max`, the longest head a piece has
+    /// ([PIECE_HEAD_BYTES_MAX](crate::project::PIECE_HEAD_BYTES_MAX)): it is damaged, or no project file.
+    PieceHeadAboveMax { bytes: u64, max: u64 },
     /// The newest piece of the project holds bytes at `offset` that are no block, before a good end: a page a power
     /// failure took, or damage. Written on, the project would read up to them only.
     Hole { offset: u64 },

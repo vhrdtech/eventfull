@@ -131,7 +131,7 @@ impl ProjectInner {
         if len > bound.bytes_max {
             return Err(StoreError::Refused(Refused::AboveMemoryBound { bytes: len, bytes_max: bound.bytes_max }));
         }
-        let head = usize::try_from(super::HEAD_BYTES_MAX).ok().and_then(|max| bytes.get(..max));
+        let head = usize::try_from(super::head_bytes(bytes)?).ok().and_then(|max| bytes.get(..max));
         let id = super::head_project(head.unwrap_or(bytes))?;
         let Loaded { tapes, streams, starts } = Loaded::of(bytes, id, (bound, options.marks))?;
         let chain = super::memory_chain_options(&options, bound);
