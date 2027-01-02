@@ -31,7 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A keep rule's window is in memory by default; kept pieces move to disk, a close writes the window (CORE-277).
 - `KeepOnDisk::Window` writes the whole window to disk; `KeepRuleSet::writes_window` tells it (CORE-277).
 - **Breaking:** A close that the disk refuses fails with `StoreError::CloseWaits` and loses nothing; call it again (CORE-277).
-- **Breaking:** `Store::close` and `ProjectFile::close` leave the project open when they fail with `CloseWaits` (CORE-277).
+- **Breaking:** `Store::close` and `ProjectFile::close` stay open when they fail with `CloseWaits`, or a run's inputs don't read (CORE-277).
 - **Breaking:** `ProjectFile::close` and `close_told` take `&self`; a function path to them becomes a closure (CORE-277).
 - **Breaking:** `close_losing_unwritten` gives up what the disk refuses; `RunClosed::lost` tells it, and literals add it (CORE-277).
 - `close_waits` of a writer, a store and a project tells what a waiting close has left, by track (CORE-277).

@@ -2274,6 +2274,10 @@ checked against the code on 3 Dec 2026.
   - On a full disk the close fails with `StoreError::CloseWaits`: for each track the bytes left, how many of them are kept, and why.
     Nothing is lost and no hole told. The same close called again writes what is left, no piece twice, and ends the run as the first
     call said. `Store::close` fails the same way and leaves the project open; its other runs go on.
+  - `Store::close` also leaves the project open where a run with data in memory can't begin its close, as an input it read does not
+    read any more: that run takes data still. `close_losing_unwritten` then writes its sealed data and ends the project.
+  - Open: a run whose input is damaged for good never closes, as its lineage can't be hashed; only the next open ends it, by recovery.
+    It would take a checkpoint that says so, in place of the refusal.
   - While a close waits, the run counts as not closed: it takes no data, reads on from memory, has no `Closed` entry, and is a run
     being written to a compact and a gather. Nothing of it is written to the project file, whose writer a full disk would end. A kill is one of a
     run being written: the next open to write recovers it and names what was in memory (`NotOnDisk::WriterStopped`).
