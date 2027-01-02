@@ -350,11 +350,7 @@ fn controls(ui: &mut Ui, theme: &eventfull_timeline::theme::Theme, s: &mut Sessi
         ui.radio_value(&mut follow, Follow::Place, "at the handle");
         t.set_follow(follow);
     });
-    let state = s
-        .view
-        .transport()
-        .playing()
-        .map_or_else(|| "paused".to_owned(), |sp| format!("playing {}×", sp.times()));
+    let state = s.view.transport().playing().map_or_else(|| "paused".to_owned(), |sp| format!("playing {sp}"));
     let at = s.view.cursor().map_or_else(|| "-".to_owned(), |c| format!("{:.3} s", time_of(c).get()));
     let clock = if s.player.on_sound_clock() { "sound clock" } else { "wall clock" };
     let shown = s.player.on_screen().map_or_else(|| "-".to_owned(), |f| f.ordinal.to_string());

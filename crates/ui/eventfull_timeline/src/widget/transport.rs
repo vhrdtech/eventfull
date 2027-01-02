@@ -106,7 +106,8 @@ impl Done {
 
 /// The transport keys of the command table (IX-12), as the host's input map binds them (IX-11), where `keys` the widget
 /// takes them: by default Space plays to the end of a recorded stretch or pauses, Shift+Space plays on to the end of the run
-/// (TL-359), K pauses, L steps one times faster and J one times slower, past 0 into reverse (IX-22), Ctrl+L loops the
+/// (TL-359), K pauses, L steps one times faster and J one times slower, past 0 into reverse (IX-22), Shift+J goes one step slower the same way,
+/// below real time too (TL-397), Ctrl+L loops the
 /// selection or stops the loop (TL-212), Shift+[ and Shift+] jump to the previous and next start or end of a recorded
 /// stretch within `run`, with Ctrl too of any one lane's (TL-359); Stop is unbound (TL-237). A text field taking the keyboard keeps them; `keys` none, the widget takes none. While `blocked` says why nothing can play,
 /// nothing starts play, and play pauses.
@@ -156,6 +157,10 @@ pub(super) fn keys(
         done.changed |= view.toggle_loop();
     }
     let t = view.transport_mut();
+    // before J, which egui takes with Shift held too
+    if pressed("transport.slower") && !blocked {
+        done.changed |= t.slower();
+    }
     for (id, f, starts) in [
         ("transport.pause", eventfull_view::Transport::pause as fn(&mut eventfull_view::Transport), false),
         ("transport.forward", eventfull_view::Transport::forward, true),

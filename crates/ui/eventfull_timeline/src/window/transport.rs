@@ -9,11 +9,13 @@
 
 use egui::{Painter, Rect, Role, Sense, Ui, WidgetInfo, pos2};
 use eventfull_store::Missed;
-use eventfull_time::{AxisAnchor, TickSpan};
+use eventfull_time::{AxisAnchor, Ratio64, TickSpan};
 use eventfull_view::arrange::{RunPlace, run_place};
 use eventfull_view::shape::SelectTool;
-use eventfull_view::{EdgesOf, PlaySource, Speed, ViewState};
-use ve_theme::transport::{JumpKey, KeyText, Playhead, Transport, TransportAsk as Asked, TransportState, TransportWords, player_clock};
+use eventfull_view::{EdgesOf, PlaySource, SlowPlay, Speed, ViewState};
+use ve_theme::transport::{
+    JumpKey, KeyText, Playhead, SpeedEntry, SpeedList, Transport, TransportAsk as Asked, TransportState, TransportWords, player_clock,
+};
 
 use crate::theme::Theme;
 
@@ -55,12 +57,39 @@ const WAITING_GAP_PX: f32 = 8.0;
 
 /// The forward speeds the speed menu offers up to the top speed, in times real time; the top speed joins them.
 const SPEED_STEPS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
+/// The speeds below real time the speed menu offers, as how many times slower each is (TL-397): the key's ladder has two more
+/// in each decade.
+const SLOW_STEPS: [u64; 11] = [
+    2,
+    5,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+    1_000_000_000,
+];
+/// The speed menu's entry that goes one step slower (TL-397).
+pub const SLOWER_LABEL: &str = "Slower";
+/// Why there is no slower speed.
+const SLOWEST_TEXT: &str = "1 ns of data per second is the slowest.";
+/// Why a player has no speed below real time.
+const REFUSED_TEXT: &str = "what plays here plays no slower than real time.";
+/// What a player without sound below real time does.
+const SILENT_TEXT: &str = " Below real time the picture plays without sound.";
 
 /// The transport's part of the readout bar of one frame (TL-237).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransportBar {
     /// The speed while playing.
     playing: Option<Speed>,
+    /// What the source of time does below real time.
+    slow: SlowPlay,
+    /// The speed one step slower; none at the slowest and where a slower one is refused.
+    slower: Option<Speed>,
     /// Whether play loops the selection.
     looping: bool,
     /// The fastest the speed menu offers.
@@ -150,6 +179,8 @@ impl TransportBar {
         let stop_to = run.zip(view.stop_to()).and_then(|(r, t)| from_start(r, t)).map(|s| player_clock(s.get()));
         Self {
             playing: t.playing(),
+            slow: t.slow_play(),
+            slower: t.next_slower(),
             looping: t.is_looping(),
             top: t.top_speed(),
             blocked,
@@ -175,8 +206,8 @@ impl TransportBar {
 
     /// The width the part takes.
     pub(super) fn width(&self, painter: &Painter, theme: &Theme) -> f32 {
-        let state = self.state(painter.ctx());
-        widget(&state, theme, 0.0).width(painter) + self.waiting_width(painter, theme)
+        let (state, speeds) = (self.state(painter.ctx()), self.speed_list(painter.ctx()).0);
+        widget((&state, &speeds), theme, 0.0).width(painter) + self.waiting_width(painter, theme)
     }
 
     /// What the host's player waits for, in words; none while it has what it needs (TL-379).
@@ -206,10 +237,11 @@ impl TransportBar {
     /// Paints the part from the left of `bar`, as high as it and within its width, and takes its clicks; returns its right end and what
     /// they asked.
     pub(super) fn show(&self, ui: &Ui, painter: &Painter, theme: &Theme, bar: Rect) -> (f32, Option<TransportAsk>) {
-        let state = self.state(ui.ctx());
+        let (state, (speeds, picks)) = (self.state(ui.ctx()), self.speed_list(ui.ctx()));
         let room = (bar.width() - self.waiting_width(painter, theme)).max(0.0);
-        let out = widget(&state, theme, bar.height()).room(room).show_at(ui, painter, bar.min);
-        let ask = out.ask.and_then(|ask| match ask {
+        let out = widget((&state, &speeds), theme, bar.height()).room(room).show_at(ui, painter, bar.min);
+        let speed = out.speed_entry.and_then(|i| picks.get(i).copied().flatten()).map(TransportAsk::Speed);
+        let asked = out.ask.and_then(|ask| match ask {
             Asked::Stop => Some(TransportAsk::Stop),
             Asked::Stretch => Some(TransportAsk::Stretch),
             Asked::Through => Some(TransportAsk::Through),
@@ -220,9 +252,10 @@ impl TransportBar {
             Asked::NextFine => Some(TransportAsk::NextLane),
             Asked::Rewind => Some(TransportAsk::Rewind),
             Asked::Loop => Some(TransportAsk::Loop),
-            Asked::Speed(times) => Speed::new(times).map(TransportAsk::Speed),
-            Asked::Record => None,
+            // the speeds are given as a list of their own
+            Asked::Speed(_) | Asked::Record => None,
         });
+        let ask = speed.or(asked);
         let right = self.show_waiting(ui, painter, theme, (bar, out.response.rect.right()));
         (right, ask)
     }
@@ -265,7 +298,9 @@ impl TransportBar {
             let why = blocked.clone().or_else(|| (!self.has_range).then_some(no_range));
             ("Plays the selected range again and again.", why)
         };
-        let speed = format!("Plays at the speed picked, in times real time; minus is backward.{change}");
+        let slower = also("One step slower, below real time too", "transport.slower");
+        let silent = if self.slow == SlowPlay::Silent { SILENT_TEXT } else { "" };
+        let speed = format!("Plays at the speed picked, in times real time; minus is backward.{change}{slower}{silent}");
         let by_lane = |goes: bool, id: &str| KeyText::new(LANE_TEXT).key(keys(&[id])).off_because((!goes).then_some(NO_LANE_TEXT));
         let rewind = KeyText::new("to the run's start.").off_because((!self.rewinds).then_some("the playhead is at the run's start."));
         let display_tip = if self.place.is_some() {
@@ -291,8 +326,9 @@ impl TransportBar {
             ),
             looping: self.looping,
             loop_key: KeyText::new(looped).key(keys(&["transport.loop"])).off_because(loop_why),
-            speed: self.playing.unwrap_or(Speed::FORWARD).times(),
-            speeds: self.speeds().into_iter().map(Speed::times).collect(),
+            // shown by [Self::speed_list]
+            speed: 1,
+            speeds: Vec::new(),
             speed_key: KeyText::new(speed).off_because(blocked),
             playhead: self.place.map(|p| Playhead {
                 at_s: p.at.get(),
@@ -317,7 +353,43 @@ impl TransportBar {
         }
     }
 
-    /// The speeds the menu offers: forward up to the top speed, then backward.
+    /// The speed key and its menu: the whole speeds, those below real time, and one step slower; what each plays at.
+    fn speed_list(&self, ctx: &egui::Context) -> (SpeedList, Vec<Option<Speed>>) {
+        let now = self.playing.unwrap_or(Speed::FORWARD);
+        let refused = (self.slow == SlowPlay::Refused).then_some(REFUSED_TEXT);
+        let entry = |speed: Speed, group, off: Option<&str>| {
+            let words = KeyText::default().off_because(off);
+            (SpeedEntry { text: speed.to_string(), picked: speed == now, group, words }, Some(speed))
+        };
+        let whole = self.speeds();
+        let (backward, forward): (Vec<Speed>, Vec<Speed>) = whole.into_iter().partition(|s| s.is_reverse());
+        let slow = || SLOW_STEPS.iter().filter_map(|&times| Speed::of(Ratio64::new(1, times)?, false).ok());
+        // as wide at every slow speed, and no wider than before at a whole one
+        let slow_room = slow().filter(|_| now.whole().is_none());
+        let room_for = forward.iter().chain(&backward).copied().chain(slow_room).map(|s| s.to_string()).collect();
+        let why = if now.slower().is_none() { SLOWEST_TEXT } else { REFUSED_TEXT };
+        let words =
+            KeyText::new("One step slower the same way: below real time at 1/2, 1/5, 1/10 and on, down to 1 ns of data per second.")
+                .key(crate::input::keys_label(ctx, &["transport.slower"]).unwrap_or_default())
+                .off_because(self.slower.is_none().then_some(why));
+        let step = SpeedEntry { text: SLOWER_LABEL.to_owned(), picked: false, group: 2, words };
+        let (entries, picks) = forward
+            .into_iter()
+            .map(|s| entry(s, 0, None))
+            .chain(backward.into_iter().map(|s| entry(s, 1, None)))
+            .chain([(step, self.slower)])
+            .chain(slow().map(|s| entry(s, 2, refused)))
+            .unzip();
+        let list = SpeedList {
+            now: now.to_string(),
+            lit: now != Speed::FORWARD,
+            room_for,
+            entries,
+        };
+        (list, picks)
+    }
+
+    /// The whole speeds the menu offers: forward up to the top speed, then backward.
     fn speeds(&self) -> Vec<Speed> {
         let mut steps: Vec<u8> = SPEED_STEPS.iter().copied().filter(|&s| s < self.top).collect();
         steps.push(self.top);
@@ -334,8 +406,8 @@ pub(crate) fn blocked_why(view: &ViewState, run: Option<TickSpan>, host: Option<
     host.map(str::to_owned).or_else(|| own.then(|| "no run is shown".to_owned()))
 }
 
-/// The widget showing `state` in a bar `height` high.
-fn widget<'a>(state: &'a TransportState, theme: &Theme, height: f32) -> Transport<'a> {
+/// The widget showing `state` and `speeds` in a bar `height` high.
+fn widget<'a>((state, speeds): (&'a TransportState, &'a SpeedList), theme: &Theme, height: f32) -> Transport<'a> {
     let words = TransportWords {
         play: PLAY_LABEL.to_owned(),
         pause: PAUSE_LABEL.to_owned(),
@@ -353,4 +425,5 @@ fn widget<'a>(state: &'a TransportState, theme: &Theme, height: f32) -> Transpor
         .height(height)
         .look(theme.segment_look(), theme.transport_colors())
         .words(words)
+        .speeds(speeds)
 }

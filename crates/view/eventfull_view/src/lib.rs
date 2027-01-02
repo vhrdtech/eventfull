@@ -118,6 +118,7 @@ pub mod shape;
 pub mod snap;
 pub mod sources;
 mod spans;
+mod speed;
 mod state;
 pub mod status;
 mod stretches;
@@ -173,6 +174,7 @@ pub use moments::{Exact, MomentSpan};
 pub use running::{Playhead, RunningPlay};
 pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};
+pub use speed::{SPEED_LIMIT, Speed, SpeedError};
 pub use state::{LinkError, ViewState, ZOOM_HOLD_PX};
 pub use stretches::{EdgesOf, LaneEdges};
 pub use sweep::{SWEEP_GAP, Sweep, SweepPart};
@@ -180,8 +182,8 @@ pub use texts::{Text, TextList, Texts};
 pub use through::OffMap;
 pub use time_text::HeldExtent;
 pub use transport::{
-    CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, FollowStyle, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT,
-    SPEED_TOP_DEFAULT, Speed, SystemPlayClock, TopSpeedError, Transport,
+    CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, FollowStyle, ManualPlayClock, PlayClock, PlaySource, SPEED_TOP_DEFAULT,
+    SlowPlay, SystemPlayClock, TopSpeedError, Transport,
 };
 pub use width::{VIEW_WIDTHS, ViewWidth};
 pub use window::{

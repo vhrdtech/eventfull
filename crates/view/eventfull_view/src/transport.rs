@@ -1,5 +1,5 @@
-//! The replay transport (IX-15, IX-21, IX-22, TL-212): play, pause, the J / K / L speed steps, loop play of the
-//! selection, follow, and where the playhead's time comes from.
+//! The replay transport (IX-15, IX-21, IX-22, TL-212): play, pause, the J / K / L speed steps and those below real time
+//! (TL-397), loop play of the selection, follow, and where the playhead's time comes from.
 //!
 //! The playhead is the view's cursor. With [PlaySource::Own] the view moves it by a [PlayClock]'s time times the
 //! speed ([ViewState::advance](crate::ViewState::advance)); with [PlaySource::Host] the host's player owns time (the
@@ -24,69 +24,16 @@ use shrink_wrap::prelude::*;
 
 use crate::moments::Exact;
 use crate::running::Course;
+use crate::speed::{SPEED_LIMIT, Speed};
 
 /// The top speed a transport starts with, in times real time: J and L step up to it each way.
 pub const SPEED_TOP_DEFAULT: u8 = 8;
-
-/// The highest top speed a transport takes, in times real time: the largest [Speed].
-pub const SPEED_LIMIT: u8 = i8::MAX.unsigned_abs();
 
 /// Where a page turn of [Follow::Page] puts the playhead: this fraction of the window in from the edge it enters by.
 pub const FOLLOW_PAGE_LEAD: f64 = 0.05;
 
 /// Where [Follow::Place] holds the followed time until the host or the person moves it: the window's middle.
 pub const FOLLOW_PLACE_DEFAULT: f64 = 0.5;
-
-/// A play speed: a whole number of times real time up to [SPEED_LIMIT], forward or in reverse (IX-22).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Speed(i8);
-
-impl Speed {
-    /// Forward in real time.
-    pub const FORWARD: Self = Self(1);
-    /// Backward in real time.
-    pub const REVERSE: Self = Self(-1);
-
-    /// The speed `times` real time, negative in reverse; none for 0 and for `i8::MIN`, past [SPEED_LIMIT].
-    pub fn new(times: i8) -> Option<Self> {
-        (times != 0 && times != i8::MIN).then_some(Self(times))
-    }
-
-    /// Times real time, negative in reverse.
-    pub fn times(self) -> i8 {
-        self.0
-    }
-
-    /// Whether it plays backward.
-    pub fn is_reverse(self) -> bool {
-        self.0 < 0
-    }
-
-    /// How many times real time, either way.
-    pub fn magnitude(self) -> u8 {
-        self.0.unsigned_abs()
-    }
-
-    /// One step toward forward from `from`, none being paused: backward 1 steps to forward 1, past 0; forward stops at
-    /// `top`, above 0.
-    fn up(from: Option<Self>, top: i8) -> Self {
-        let next = match from {
-            None | Some(Self(-1)) => 1,
-            Some(Self(t)) => t.saturating_add(1),
-        };
-        Self(next.min(top))
-    }
-
-    /// One step toward backward from `from`, none being paused: forward 1 steps to backward 1, past 0; backward stops
-    /// at `top`, above 0.
-    fn down(from: Option<Self>, top: i8) -> Self {
-        let next = match from {
-            None | Some(Self(1)) => -1,
-            Some(Self(t)) => t.saturating_sub(1),
-        };
-        Self(next.max(-top))
-    }
-}
 
 /// A top speed a transport cannot take: 0, or past [SPEED_LIMIT].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +55,18 @@ pub enum PlaySource {
     Own,
     /// The host's player owns time and puts the playhead each frame; the transport says what it was asked to do.
     Host,
+}
+
+/// What a transport's source of time does at a speed that is no whole number of times real time, so at each one below real
+/// time (TL-397).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlowPlay {
+    /// It plays at any speed, as the view's own clock does.
+    Plays,
+    /// It plays at any speed, but without its sound: the transport's speed key says so.
+    Silent,
+    /// It plays at whole speeds alone: another is refused, and the transport's speed key says so.
+    Refused,
 }
 
 /// How follow keeps the playhead in view while playing.
@@ -278,6 +237,8 @@ pub struct Transport {
     pub(crate) until: Option<eventfull_time::Tick>,
     /// What the host's player waits for (TL-379).
     waiting: Option<Missed>,
+    /// What the host's player does below real time (TL-397).
+    slow: SlowPlay,
 }
 
 impl PartialEq for Transport {
@@ -298,6 +259,7 @@ impl PartialEq for Transport {
             stretch,
             until,
             waiting,
+            slow,
         } = *self;
         (
             source,
@@ -311,7 +273,7 @@ impl PartialEq for Transport {
             hosted,
             from,
             started,
-            (stretch, until, waiting),
+            (stretch, until, waiting, slow),
         ) == (
             o.source,
             o.playing,
@@ -324,7 +286,7 @@ impl PartialEq for Transport {
             o.hosted,
             o.from,
             o.started,
-            (o.stretch, o.until, o.waiting),
+            (o.stretch, o.until, o.waiting, o.slow),
         ) && course == o.course
     }
 }
@@ -348,6 +310,7 @@ impl Transport {
             stretch: false,
             until: None,
             waiting: None,
+            slow: SlowPlay::Refused,
         }
     }
 
@@ -356,10 +319,40 @@ impl Transport {
         self.source
     }
 
-    /// Sets where the playhead's time comes from; playing goes on from where the playhead is.
+    /// Sets where the playhead's time comes from; playing goes on from where the playhead is. It pauses where the new
+    /// source refuses the speed ([Self::slow_play]).
     pub fn set_source(&mut self, source: PlaySource) {
         self.source = source;
         self.course = None;
+        self.hold_to_slow_play();
+    }
+
+    /// What the source of time does at a speed that is no whole number of times real time (TL-397). The view's own clock
+    /// plays at any speed.
+    pub fn slow_play(&self) -> SlowPlay {
+        match self.source {
+            PlaySource::Own => SlowPlay::Plays,
+            PlaySource::Host => self.slow,
+        }
+    }
+
+    /// Says what the host's player does below real time (TL-397). Until then it is taken to refuse that, so a player that
+    /// knows whole speeds alone is never asked for another. Play the player refuses pauses.
+    pub fn set_slow_play(&mut self, slow: SlowPlay) {
+        self.slow = slow;
+        self.hold_to_slow_play();
+    }
+
+    /// Whether the source of time plays at `speed` ([Self::slow_play]).
+    pub fn takes(&self, speed: Speed) -> bool {
+        speed.whole().is_some() || self.slow_play() != SlowPlay::Refused
+    }
+
+    /// Pauses play at a speed the source of time refuses.
+    fn hold_to_slow_play(&mut self) {
+        if self.playing.is_some_and(|s| !self.takes(s)) {
+            self.pause();
+        }
     }
 
     /// The speed while playing; none while paused.
@@ -368,7 +361,11 @@ impl Transport {
     }
 
     /// Plays at `speed` from where the playhead is; follow takes the view again. A play to a stretch's end stays one.
+    /// A speed the source of time refuses ([Self::takes]) changes nothing.
     pub fn play(&mut self, speed: Speed) {
+        if !self.takes(speed) {
+            return;
+        }
         self.playing = Some(speed);
         self.until = None;
         self.course = None;
@@ -451,15 +448,31 @@ impl Transport {
     }
 
     /// One step toward forward (L): paused, forward in real time; forward, one times faster up to the top speed;
-    /// backward, one times slower, and from backward in real time to forward in real time.
+    /// backward, one times slower, and from backward in real time to forward in real time. Below real time (TL-397)
+    /// forward goes one rung faster, and backward turns to forward at the same speed.
     pub fn forward(&mut self) {
-        self.play(Speed::up(self.playing, self.top));
+        self.play(Speed::toward(self.playing, false, self.top));
     }
 
     /// One step toward backward (J): paused, backward in real time; forward, one times slower, and from forward in
-    /// real time to backward in real time; backward, one times faster up to the top speed.
+    /// real time to backward in real time; backward, one times faster up to the top speed. Below real time (TL-397) as
+    /// [Self::forward], the other way.
     pub fn reverse(&mut self) {
-        self.play(Speed::down(self.playing, self.top));
+        self.play(Speed::toward(self.playing, true, self.top));
+    }
+
+    /// One step slower the same way (Shift+J, TL-397): one times slower down to real time, then down the ladder of
+    /// [Speed::slower] to 1 ns of data per second. Paused, forward at the first rung below real time. False, changing
+    /// nothing, where there is no slower speed or the source of time refuses it ([Self::takes]).
+    pub fn slower(&mut self) -> bool {
+        let Some(next) = self.next_slower() else { return false };
+        self.play(next);
+        true
+    }
+
+    /// The speed [Self::slower] plays at; none where it does nothing.
+    pub fn next_slower(&self) -> Option<Speed> {
+        self.playing.unwrap_or(Speed::FORWARD).slower().filter(|&s| self.takes(s))
     }
 
     /// The fastest J and L step to, either way, in times real time.
@@ -476,9 +489,9 @@ impl Transport {
         let t = i8::try_from(top).ok().filter(|&t| t > 0).ok_or(TopSpeedError(top))?;
         self.top = t;
         if let Some(s) = self.playing
-            && s.magnitude() > top
+            && s.at_most(t) != s
         {
-            self.play(Speed(if s.is_reverse() { -t } else { t }));
+            self.play(s.at_most(t));
         }
         Ok(())
     }
