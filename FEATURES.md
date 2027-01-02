@@ -2254,6 +2254,7 @@ checked against the code on 3 Dec 2026.
     definition in force names, so the time grows with rows times carry.
   - ✅ A follower of a folder looks once per piece file whether the path names it still, and at the start and end of each read.
     Of a file, which a compact replaces, it looks before every block (CORE-281).
+    The same folder on a more loaded PC: 42 s with a look at each block, 26 s with one per piece.
   - Where: `eventfull_store/src/read/project_index/mod.rs` (`Indexes`, `of_folder`), `clock_names/made.rs` (`runs_say`).
   - Tested: `read::project_index::tests::an_index_let_go_is_found_while_somebody_holds_it`, `walk.rs`
     (`a_folder_is_looked_at_once_per_piece`), `tests/it/swapped.rs` (a folder replaced before every ask of an open).
