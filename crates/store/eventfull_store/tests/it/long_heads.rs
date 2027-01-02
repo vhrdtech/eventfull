@@ -98,6 +98,17 @@ fn one_file_joined_of_pieces_with_a_long_head_opens() {
     assert!(head_len(&to) > HEAD_BYTES_MAX, "its first piece is the folder's oldest");
     assert_opens(&to, kept);
     let bytes = std::fs::read(&to).expect("its bytes");
+    let store = Store::open(&to, StoreOptions::deterministic()).expect("opens to write");
+    let moved = root.path().join("moved.wwt");
+    store.transfer(&moved).expect("transfer");
+    assert!(head_len(&moved) < HEAD_BYTES_MAX, "a transfer writes a first piece with no piece before it");
+    assert_opens(&moved, kept);
+    let gone = run_of(store.project(), 2, 8);
+    store.delete_run(gone).expect("removed");
+    store.compact().expect("compact");
+    store.close().expect("close");
+    assert!(head_len(&to) < HEAD_BYTES_MAX, "a compact writes a first piece with no piece before it");
+    assert_opens(&to, kept);
     let store = Store::from_file_bytes(&bytes, StoreOptions::deterministic(), MemoryBound::dropping(64 << 20)).expect("in memory");
     assert!(store.run_state(kept).is_some_and(|r| r.is_closed()), "the run kept");
 }
@@ -149,4 +160,66 @@ fn a_head_said_to_be_longer_than_any_is_refused_by_its_length() {
     bytes[8..12].copy_from_slice(&u32::try_from(head).expect("small").to_le_bytes());
     std::fs::write(&oldest, &bytes).expect("damaged");
     assert!(matches!(ProjectFile::read_id(&oldest), Err(StoreError::Refused(Refused::NotAProject))));
+}
+
+/// The byte in the middle of the head of the piece file at `path`, changed.
+fn hurt_head(path: &Path) {
+    let mut bytes = std::fs::read(path).expect("the piece");
+    let middle = ww_tape::block_len(&bytes).expect("a head block") / 2;
+    bytes[middle] ^= 0x55;
+    std::fs::write(path, bytes).expect("damaged");
+}
+
+/// A piece in the middle whose head doesn't read costs the project nothing while it is not the first: a trim never makes it so.
+#[test]
+fn a_trim_that_leaves_a_damaged_head_first_is_refused() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = folder(root.path());
+    let p = ProjectFile::create(&path, options()).expect("create");
+    run_of(&p, 2, 5);
+    p.cut_labelled(None).expect("cut");
+    run_of(&p, 2, 6);
+    p.cut_labelled(None).expect("cut again");
+    let kept = run_of(&p, 2, 7);
+    let mut recording = W::begin_in(&p, &common::run_record(8), RunOptions::deterministic()).expect("begin");
+    common::add_clocks(&mut recording);
+    recording.add_events_track(&common::track(1, 1, "t1", "a", EventsDef::INSTANTS)).expect("track");
+    hurt_head(&p.pieces().expect("the pieces")[1].path);
+    match p.trim(1) {
+        Err(StoreError::TrimUnopened(e)) => {
+            assert_eq!(e.seq, 1);
+            assert!(matches!(e.why, StoreError::Refused(Refused::NotAProject)), "{e:?}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
+    assert_eq!(p.pieces().expect("the pieces").len(), 3, "nothing removed");
+    // a host that records while its retention is refused goes on, and the next trim past the damage is taken
+    recording.push(1, Tick(1_000), Tick(1_000), 0, b"item").expect("an item after the refusal");
+    let recorded = recording.id();
+    recording.close(CloseAs::Closed).expect("the run goes on to its close");
+    run_of(&p, 2, 9);
+    assert_eq!(p.trim(2).expect("past the damage").removed, 2);
+    p.close().expect("close");
+    assert_opens(&path, kept);
+    assert_opens(&path, recorded);
+}
+
+/// The only piece left ends right after its head, its definitions and slots gone: the project is named and not begun again.
+#[test]
+fn a_piece_without_the_projects_definitions_says_that_the_state_is_gone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (p, _) = trimmed(root.path());
+    let newest = p.pieces().expect("the pieces").remove(1).path;
+    assert_eq!(p.trim(2).expect("trim").removed, 1);
+    p.close().expect("close");
+    let head = usize::try_from(head_len(&newest)).expect("small");
+    let bytes = std::fs::read(&newest).expect("the piece");
+    std::fs::write(&newest, &bytes[..head]).expect("cut short");
+    let path = folder(root.path());
+    ProjectFile::read_id(&path).expect("its id");
+    let not_held = |e: &StoreError| matches!(e, StoreError::Refused(Refused::StateNotHeld));
+    let read = ProjectFile::read_state(&path).expect_err("no state");
+    assert!(not_held(&read), "{read:?}");
+    let opened = ProjectFile::open(&path, options()).err().expect("not begun again");
+    assert!(not_held(&opened), "{opened:?}");
 }

@@ -4376,7 +4376,7 @@ dependencies = [
 [[package]]
 name = "example_capture"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "libm",
  "shrink_wrap",
@@ -4389,7 +4389,7 @@ dependencies = [
 [[package]]
 name = "example_drive"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -4404,7 +4404,7 @@ dependencies = [
 [[package]]
 name = "example_rf"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -8293,12 +8293,12 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "ve_alloc_count"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 
 [[package]]
 name = "ve_basics"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "egui",
  "im_promise",
@@ -8314,7 +8314,7 @@ dependencies = [
 [[package]]
 name = "ve_chart"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "exact_units",
  "libm",
@@ -8324,7 +8324,7 @@ dependencies = [
 [[package]]
 name = "ve_chart_ui"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "egui",
  "ve_chart",
@@ -8333,7 +8333,7 @@ dependencies = [
 [[package]]
 name = "ve_dash"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "egui",
  "exact_units",
@@ -8345,7 +8345,7 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "bytemuck",
  "egui",
@@ -8359,7 +8359,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "fluent-bundle",
  "intl_pluralrules",
@@ -8372,7 +8372,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_ftl"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "fluent-syntax",
 ]
@@ -8380,7 +8380,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_macros"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8391,7 +8391,7 @@ dependencies = [
 [[package]]
 name = "ve_ruler"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "exact_units",
  "libm",
@@ -8400,7 +8400,7 @@ dependencies = [
 [[package]]
 name = "ve_spacemouse"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "egui",
  "log",
@@ -8413,7 +8413,7 @@ dependencies = [
 [[package]]
 name = "ve_theme"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "egui",
  "log",
@@ -8425,7 +8425,7 @@ dependencies = [
 [[package]]
 name = "ve_view3d"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "bytemuck",
  "egui",
@@ -9706,7 +9706,7 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "blake3",
  "exact_units",
@@ -9723,7 +9723,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "anyhow",
  "clap",
@@ -9737,7 +9737,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench_report"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "anyhow",
  "serde",
@@ -9747,7 +9747,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_codecs"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -9756,7 +9756,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_fs"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -9770,7 +9770,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_mux"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -9782,7 +9782,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_remote"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "blake3",
  "exact_units",
@@ -9793,7 +9793,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_summary"
 version = "0.37.0"
-source = "git+https://github.com/vhrdtech/ww_tape#f927d24d4839af4f6b1fa4da34963b41ae5f021d"
+source = "git+https://github.com/vhrdtech/ww_tape#a3cf787d23f5e53e87e02bb144836b073d749ded"
 dependencies = [
  "exact_units",
  "ww_tape",

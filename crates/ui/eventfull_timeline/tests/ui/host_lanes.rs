@@ -119,6 +119,7 @@ impl LaneView for Pieces {
         let tick = |id: u64| Tick(i64::try_from(id - 7000).expect("small") * STEP_NS);
         Some(ViewHit {
             span: TickSpan::new(tick(*first), Tick(tick(*last).0 + STEP_NS / 2)),
+            span_moment: None,
             items: Vec::new(),
             title: format!("piece {first}"),
             lines: vec![format!("{} items", ids.len())],

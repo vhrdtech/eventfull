@@ -38,6 +38,9 @@ use crate::sync::Mutex;
 /// [work_of]: 64 runs of a small project, 7 of one with a thousand.
 const WORK_MAX: u64 = 8192;
 
+/// Runs nobody holds that the pool names at most, beside as many as somebody holds.
+const KNOWN_SLACK: usize = 64;
+
 /// The work of opening one run of a project with few.
 const WORK_PER_RUN: u64 = 64;
 
@@ -596,6 +599,8 @@ struct Queue {
     is_stopped: bool,
     /// The runs opened last, while somebody holds them
     known: BTreeMap<RunId, (Weak<RunIndex>, Stamp)>,
+    /// How many of them are named before those nobody holds are taken out
+    known_max: usize,
     /// How often each run was opened for an asker
     openings: BTreeMap<RunId, u64>,
 }
@@ -651,11 +656,13 @@ impl Pool {
     }
 
     /// Keep in mind `index` of run `id`, now open, its files read when they had `stamp`.
-    fn note(&self, id: RunId, stamp: Stamp, index: &Arc<RunIndex>) {
+    pub(crate) fn note(&self, id: RunId, stamp: Stamp, index: &Arc<RunIndex>) {
         let mut q = self.lock();
         q.known.insert(id, (Arc::downgrade(index), stamp));
-        if q.known.len().is_power_of_two() {
+        // a run nobody holds keeps its place in memory while it is named here
+        if q.known.len() > q.known_max {
             q.known.retain(|_, (index, _)| index.strong_count() > 0);
+            q.known_max = 2 * q.known.len() + KNOWN_SLACK;
         }
     }
 

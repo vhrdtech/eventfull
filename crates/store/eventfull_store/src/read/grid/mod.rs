@@ -40,6 +40,7 @@ use super::series_summaries::node_shift;
 use super::{ChainReader, ChunkBlock, ChunkRef, ReadMode, chunk_ref, read_err};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::grid_writer::GridValue;
+use crate::held_bytes::{of_map_with, shared};
 use crate::open_series::OpenSeries;
 use crate::sources::PieceSources;
 use crate::verdicts::{Answer, TileBlocks, Verdict, VerdictCell};
@@ -209,6 +210,16 @@ pub(super) struct GridBlock {
 pub(super) enum GridKept {
     Current(Arc<GridIndex>),
     Stale(Arc<GridIndex>, GridAdded),
+}
+
+impl GridKept {
+    /// About how many bytes the index takes.
+    pub(super) fn held_bytes(&self) -> usize {
+        let (Self::Current(index) | Self::Stale(index, _)) = self;
+        let of_tiles = |tiles: &ByTile| of_map_with(tiles, Segmented::held_bytes);
+        let blocks = index.chunks.iter().map(of_tiles).sum::<usize>() + of_map_with(&index.summaries, of_tiles);
+        shared::<GridIndex>(blocks + index.stretches.held_bytes() + index.grids.held_bytes())
+    }
 }
 
 /// A grid track's blocks as the index of each piece lists them, kept by a reader and listed on after a refresh

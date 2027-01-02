@@ -7,8 +7,10 @@
 
 mod allocs;
 mod cursor;
+mod fine;
 mod lane;
 mod model;
+mod same;
 mod scopes;
 mod strip;
 mod value;

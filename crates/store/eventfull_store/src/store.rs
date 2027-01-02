@@ -16,6 +16,7 @@ use logweaver_marks::span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -42,7 +43,8 @@ use crate::live::{CHUNK_CACHE_BYTES_DEFAULT, ChunkCache, Count, ItemCounts, Live
 use crate::marks::Marks;
 use crate::notify::{Attached, FollowedWait, FollowedWaits, Hub, ItemWait, Registry, Signal, WaitSlot, WaitsEnded};
 use crate::open_series::OpenSeries;
-use crate::parts::{Need, Readers};
+use crate::opened_runs::Readers;
+use crate::parts::Need;
 use crate::project::{ProjectFile, ProjectOptions};
 use crate::read::{ChunkChecks, OpenStreams, ReadMode, RunReader, StreamFiles};
 use crate::sources::{OPEN_FILES_MAX, OpenFiles};
@@ -86,6 +88,26 @@ pub struct StoreOptions {
     /// Most bytes of index entries each chain of a run reader keeps of the index pages it read for ranges of a series
     /// track's chunks ([ChainReader::set_index_pages_bytes_max](crate::ChainReader::set_index_pages_bytes_max)).
     pub index_pages_bytes_max: usize,
+    /// Most bytes of memory the runs kept open between questions take, about: past it the least recently used is closed, and the
+    /// question that needs it next opens it again ([Store::kept_runs]). One run larger than this is kept alone.
+    ///
+    /// Counted are the lists a run's reader holds of its chunks and pages, its definitions, and what its reads make later,
+    /// counted anew each time the run is used; the allocator's rounding is not. Not counted: what the chunk cache holds, the
+    /// project file's index, which all runs share, the bytes of runs held in memory, and runs a caller holds.
+    ///
+    /// A small run of 12 tracks takes about 90 KiB, and 2 KiB more per piece of the project file: the default holds some
+    /// thousands. Choose the bytes of the runs one view reads items of: fewer only cost openings, each once per question, and a
+    /// device with little memory may set 16 MiB. Questions that read no item do not depend on it, but on
+    /// [Self::run_facts_bytes_max].
+    pub opened_runs_bytes_max: usize,
+    /// Most bytes of memory what is known of closed runs takes apart from their files, about: their definitions, at most half
+    /// of it, the tracks built of them and those tracks' outlines, a quarter each. With room for all, the second
+    /// [stale](crate::Timeline::stale) question or [Catalogue](crate::Catalogue) opens no run.
+    ///
+    /// What came first stays: of a project with more runs than fit, those without room are opened once per question. A
+    /// small run of 12 tracks takes about 40 KiB, so the default holds some thousands; a project of 100,000 such runs asks
+    /// for 4 GiB, or opens most of them at each such question. A device with little memory may set 8 MiB.
+    pub run_facts_bytes_max: usize,
     /// Most projects an open resolves through references, at every depth ([crate::references]).
     pub references_max: usize,
     /// Whether an open with a referenced project not found is refused or goes on with it listed as missing.
@@ -120,6 +142,8 @@ impl StoreOptions {
             late_index_bytes_max: crate::read::LATE_INDEX_BYTES_DEFAULT,
             group_sums_bytes_max: crate::GROUP_SUMS_BYTES_MAX,
             index_pages_bytes_max: crate::INDEX_PAGES_BYTES_DEFAULT,
+            opened_runs_bytes_max: crate::OPENED_RUNS_BYTES_DEFAULT,
+            run_facts_bytes_max: crate::RUN_FACTS_BYTES_DEFAULT,
             references_max: crate::references::REFERENCES_MAX_DEFAULT,
             missing_references: crate::references::MissingReferences::default(),
             unsure_state: crate::check::UnsureState::default(),
@@ -270,8 +294,10 @@ pub(crate) struct Inner {
     pub(crate) opens: Arc<crate::opener::Pool>,
     /// The closed runs that were opened short, from a list of files that lagged
     pub(crate) short: crate::short::ShortRuns,
-    /// Closed runs opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
+    /// Closed runs opened for timelines, and what is known of them ([crate::opened_runs])
     readers: Mutex<Readers>,
+    /// How often a run was opened from its files
+    opened: AtomicU64,
     /// The [RunCursor](crate::RunCursor)s that read its runs. No writer takes it
     pub(crate) cursors: crate::readers::Cursors,
     /// The readers out of each run, kept or not
@@ -287,7 +313,7 @@ pub(crate) struct Inner {
     /// The thread that reads them for frames
     pub(crate) late_fills: crate::read::joined::LateFills,
     /// Run records as read or begun: a run id is its record's hash, so one id never names two records
-    records: Mutex<BTreeMap<RunId, RunRecordOwned>>,
+    records: Mutex<BTreeMap<RunId, Arc<RunRecordOwned>>>,
     /// Backfill runs and the run each is the backfill run of, as read or begun
     backfills: Mutex<BTreeMap<RunId, RunId>>,
     /// Whose the clocks of runs read are, for the maps of modules' runs ([crate::clock_graph])
@@ -652,7 +678,11 @@ impl Inner {
             unsaved: crate::unsaved::Unsaved::new(options.unsaved_bytes_max, marks),
             opens: Arc::new(crate::opener::Pool::new(marks)),
             short: crate::short::ShortRuns::new(marks),
-            readers: Mutex::new(marks.lock("store.readers"), Default::default()),
+            readers: Mutex::new(
+                marks.lock("store.readers"),
+                Readers::new(options.opened_runs_bytes_max, options.run_facts_bytes_max),
+            ),
+            opened: AtomicU64::new(0),
             cursors: crate::readers::Cursors::new(marks),
             holds: Mutex::new(marks.lock("store.holds"), Default::default()),
             around: Mutex::new(marks.lock("store.around"), Default::default()),
@@ -721,6 +751,7 @@ impl Inner {
         if crate::RunOpener::of(self).is_some() {
             self.opens.count(id);
         }
+        self.opened.fetch_add(1, Ordering::Relaxed);
         let mut r = self.open_run_as_found(id, which)?;
         self.note_short(id, &r);
         marked.set("streams", r.streams.len());
@@ -963,7 +994,7 @@ impl Store {
         let run: &RunRecordOwned = &saved;
         let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
-            self.inner.lock_records().insert(*id, run.clone());
+            self.inner.lock_records().insert(*id, Arc::new(run.clone()));
             let mut index = self.inner.lock_index();
             index.learn(*id, run);
             index.own(*id);
@@ -1282,7 +1313,8 @@ impl Store {
 
     /// The run record of run `id`, as the project file holds it.
     pub fn run_record(&self, id: RunId) -> Result<RunRecordOwned, StoreError> {
-        self.inner.record_of(id).ok_or(StoreError::Runs(crate::RunRefused::Unreadable { run: id }))
+        let record = self.inner.record_of(id).ok_or(StoreError::Runs(crate::RunRefused::Unreadable { run: id }))?;
+        Ok(Arc::unwrap_or_clone(record))
     }
 
     /// Reopen run `id` of the project to write on after its close, as [RunWriter::reopen_in] does with `options`, the
@@ -1485,6 +1517,22 @@ impl Store {
             self.refresh_held(&mut held);
         }
         Ok(held)
+    }
+
+    /// The opened runs the store keeps, what is known of closed ones, and how often it opened one. Each run kept is counted anew,
+    /// O(their lists), and those past [StoreOptions::opened_runs_bytes_max] go.
+    pub fn kept_runs(&self) -> crate::KeptRuns {
+        let opened = self.inner.lock_readers().opened();
+        for (id, index) in &opened {
+            self.inner.count_opened(*id, index);
+        }
+        let (runs, bytes, facts_bytes) = self.inner.lock_readers().kept();
+        crate::KeptRuns {
+            runs,
+            bytes,
+            facts_bytes,
+            opened: self.inner.opened.load(Ordering::Relaxed),
+        }
     }
 
     /// The open frames of run `id`'s series, those its writer holds until a seal, when this process writes it. Take
@@ -2010,7 +2058,20 @@ impl Inner {
         if let Some(d) = self.described_held(id) {
             return d;
         }
-        self.run_index_for(id, Need::Said)?.described()
+        let stamp = self.run_stamp(id);
+        if let Some(d) = Some(stamp)
+            .filter(|s| !s.is_changing())
+            .and_then(|stamp| self.lock_readers().definitions(id, stamp))
+        {
+            return Ok(d);
+        }
+        let index = self.run_index_for(id, Need::Said)?;
+        let d = index.described()?;
+        // read of files that did not change meanwhile
+        if !stamp.is_changing() && index.was_at(stamp) {
+            self.lock_readers().define(id, (&d, index.described_bytes()), stamp);
+        }
+        Ok(d)
     }
 
     /// Whether run `id` is being written, here or by the process this one follows, and shows itself: its writer does not
@@ -2093,7 +2154,7 @@ impl Inner {
         self.clock_names.held("no panic holds the clocks' names")
     }
 
-    pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, RunRecordOwned>> {
+    pub(crate) fn lock_records(&self) -> MutexGuard<'_, BTreeMap<RunId, Arc<RunRecordOwned>>> {
         self.records.held("no panic holds the run records")
     }
 
@@ -2125,7 +2186,7 @@ impl Inner {
         };
         for id in unknown {
             match whole(|| Ok(self.record_of(id))) {
-                Ok(Some(r)) => self.learn_record(id, &r),
+                Ok(Some(r)) => _ = self.learn_record(id, &r),
                 Ok(None) => {
                     self.lock_index().learn_id(id);
                     continue;
@@ -2153,10 +2214,12 @@ impl Inner {
         }
     }
 
-    /// Keep run `id`'s record `record` and learn what it says of the run.
-    pub(crate) fn learn_record(&self, id: RunId, record: &RunRecordOwned) {
-        self.lock_records().entry(id).or_insert_with(|| record.clone());
+    /// Keep run `id`'s record `record`, unless one is known, and learn what it says of the run: the one kept where both say
+    /// the same.
+    pub(crate) fn learn_record(&self, id: RunId, record: &RunRecordOwned) -> Arc<RunRecordOwned> {
+        let known = Arc::clone(self.lock_records().entry(id).or_insert_with(|| Arc::new(record.clone())));
         self.lock_index().learn(id, record);
+        if *known == *record { known } else { Arc::new(record.clone()) }
     }
 
     pub(crate) fn lock_pending(&self) -> MutexGuard<'_, BTreeMap<RunId, Vec<RunId>>> {

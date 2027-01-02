@@ -11,7 +11,7 @@ use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::Speed;
 use exact_units::Millis;
 
-use super::{Player, PlayerError, TimeBase, samples_in};
+use super::{Player, PlayerError, TimeBase, samples_in, times_up};
 use crate::TICKS_PER_SECOND;
 use crate::audio::{AudioFault, AudioOut, Fades, Gate, SoundFeed};
 use crate::settings::PlayerSettings;
@@ -274,7 +274,7 @@ impl Player {
     /// Orders the sound from `t`, for play on the wall clock to be joined by it.
     fn order_joining(&mut self, speed: Speed, t: Tick) {
         self.tell_edge(self.reach.extent());
-        self.joining = Some(self.shared.order_sound(Some(t), speed.magnitude(), Gate::Shut));
+        self.joining = Some(self.shared.order_sound(Some(t), times_up(speed), Gate::Shut));
     }
 
     /// Asks the device's thread for a device, where the player lacks one and a try is due.
@@ -326,7 +326,7 @@ impl Player {
         let (Some(out), Some(feed)) = (self.out.clone(), self.shared.feed()) else {
             return;
         };
-        let ahead = out.latency().as_secs_f64() * f64::from(speed.magnitude()) * TICKS_PER_SECOND as f64;
+        let ahead = out.latency().as_secs_f64() * f64::from(times_up(speed)) * TICKS_PER_SECOND as f64;
         let next = Tick(t.0.saturating_add(ahead.round() as i64));
         let Some(from) = self.shared.pass_sound(generation, next) else {
             // another order since

@@ -485,6 +485,12 @@ impl TimeAxis {
         crate::moments::offset_of(self.anchor, clock, m)
     }
 
+    /// The place of `clock`, the axis' clock, at `offset` from the anchor, as fine as the float tells (TL-396); None for
+    /// another clock, and past the clock's ticks.
+    pub fn moment_at(&self, clock: &Clock, offset: FloatSecs) -> Option<Moment> {
+        crate::moments::moment_at(self.anchor, clock, offset)
+    }
+
     /// The clock's exact unit.
     pub fn grid(&self) -> &Grid {
         &self.grid

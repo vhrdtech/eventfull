@@ -585,8 +585,8 @@ impl RunCursor {
     fn count_late(&mut self) {
         let inner = &self.store.inner;
         if self.backfills.is_empty() {
-            let record = run_of(&self.held).cloned().or_else(|| inner.record_of(self.run));
-            self.backfills = record.map_or_else(Vec::new, |record| backfills_of(self.run, record));
+            let record = run_of(&self.held).cloned().map(Arc::new).or_else(|| inner.record_of(self.run));
+            self.backfills = record.map_or_else(Vec::new, |record| backfills_of(self.run, Arc::unwrap_or_clone(record)));
         }
         let tracks: Vec<TrackId> = self.tracks.iter().map(|p| p.track).collect();
         let mut late = vec![0_u64; tracks.len()];

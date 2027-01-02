@@ -52,6 +52,12 @@ pub(super) struct SeriesRead {
 }
 
 impl SeriesRead {
+    /// About how many bytes the stretches take.
+    pub(super) fn held_bytes(&self) -> usize {
+        let of = |t: &SeriesTimeline| size_of_val(t.stretches());
+        of(&self.timeline) + self.sealed.as_ref().map_or(0, of) + crate::held_bytes::of_list(&self.damage)
+    }
+
     /// A timeline of nothing yet, of `period` ticks per sample.
     fn new(period: ww_tape::Ratio64) -> Self {
         Self {

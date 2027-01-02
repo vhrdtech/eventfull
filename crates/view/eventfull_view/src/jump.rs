@@ -21,7 +21,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_store::{GridIndex, LayerPlace, LayerStretch, StoreError};
-use eventfull_time::{Clock, ExactTicks, Moment, Rounding, Tick, TickSpan, Ticks};
+use eventfull_time::{Clock, ClockMap, ExactTicks, Moment, Rounding, Tick, TickSpan, Ticks};
 use exact_units::Ratio64;
 
 use crate::Window;
@@ -86,6 +86,11 @@ pub enum StepClock<'a> {
 }
 
 impl StepClock<'_> {
+    /// A lane's clock joined to the view's by `map`, a route from it.
+    pub fn mapped(map: Arc<ClockMap>) -> Self {
+        Self::Mapped(LayerPlace::new(map))
+    }
+
     /// The first tick of the lane's clock at or after `t` of the view's.
     fn lane_after(&self, t: i64) -> Option<i64> {
         match self {
@@ -120,7 +125,7 @@ impl StepClock<'_> {
     }
 
     /// The first tick of the lane's clock whose place is at or after `m`.
-    pub(crate) fn lane_from(&self, m: Moment) -> Option<i64> {
+    pub fn lane_from(&self, m: Moment) -> Option<i64> {
         match self {
             Self::Mapped(p) => Some(first_where(p, m, |on| on >= m)),
             _ => self.lane_after(m.ceil()?.0),
@@ -128,7 +133,7 @@ impl StepClock<'_> {
     }
 
     /// The last tick of the lane's clock whose place is at or before `m`.
-    pub(crate) fn lane_to(&self, m: Moment) -> Option<i64> {
+    pub fn lane_to(&self, m: Moment) -> Option<i64> {
         match self {
             Self::Mapped(p) => first_where(p, m, |on| on > m).checked_sub(1),
             _ => self.lane_before(m.floor().0),
@@ -281,6 +286,34 @@ impl Step<'_> {
     }
 }
 
+/// The least way on from a stop, [STOP_GAP_PX], in ticks of the view's clock, `view_ticks_per_px` in a point.
+///
+/// Whole ones, at least one, but a part of one where `is_mapped` says that a map joins the lane's clock.
+pub fn stop_gap(view_ticks_per_px: f64, is_mapped: bool) -> ExactTicks {
+    /// Parts of a tick the gap is rounded up to.
+    const PARTS: f64 = 4_294_967_296.0;
+    let t = STOP_GAP_PX * view_ticks_per_px;
+    let whole = ExactTicks::from(Ticks(ticks(t)));
+    if !is_mapped || t.is_nan() || t >= 1.0 {
+        return whole;
+    }
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a part below 1 in 2^32")]
+    let parts = (t * PARTS).ceil().max(1.0) as u128;
+    ExactTicks::new(Ticks(0), parts, PARTS as u128).unwrap_or(whole)
+}
+
+/// The places `gap` after `from` and `gap` before it. A sum no moment holds goes by whole ticks, never past the clock's
+/// ends.
+pub fn gap_around(from: Moment, gap: ExactTicks) -> (Moment, Moment) {
+    let whole = Ticks(gap.floor().0.saturating_add(1));
+    (
+        from.checked_add(gap)
+            .unwrap_or_else(|_| Moment::at(from.floor().checked_add(whole).unwrap_or(Tick(i64::MAX)))),
+        from.checked_sub(gap)
+            .unwrap_or_else(|_| Moment::at(from.floor().checked_sub(whole).unwrap_or(Tick(i64::MIN)))),
+    )
+}
+
 /// A step that counts from an exact place and goes to exact places (TL-396).
 #[derive(Debug, Clone)]
 pub struct StepMoment<'a> {
@@ -296,19 +329,9 @@ impl<'a> StepMoment<'a> {
         Self { from, step: Step { from: from.floor(), ..step } }
     }
 
-    /// The least way on from a stop, [STOP_GAP_PX], in ticks of the view's clock: whole ones, at least one, but a part of
-    /// one on a lane whose clock a map joins.
+    /// The least way on from a stop, as [stop_gap] says.
     fn gap(&self) -> ExactTicks {
-        /// Parts of a tick the gap is rounded up to.
-        const PARTS: f64 = 4_294_967_296.0;
-        let t = STOP_GAP_PX * self.step.view_ticks_per_px;
-        let whole = ExactTicks::from(Ticks(ticks(t)));
-        if !matches!(self.step.clock, StepClock::Mapped(_)) || t.is_nan() || t >= 1.0 {
-            return whole;
-        }
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a part below 1 in 2^32")]
-        let parts = (t * PARTS).ceil().max(1.0) as u128;
-        ExactTicks::new(Ticks(0), parts, PARTS as u128).unwrap_or(whole)
+        stop_gap(self.step.view_ticks_per_px, matches!(self.step.clock, StepClock::Mapped(_)))
     }
 
     /// The stops of `stops`, on the lane's clock, before and after [Self::from], by [Step]'s rule.
@@ -332,15 +355,7 @@ impl<'a> StepMoment<'a> {
             Ok(stops.at_or_before(at)?.and_then(|s| clock.moment_on_view(s)))
         };
         let (next, prev) = if after(from)? == Some(from) {
-            let gap = self.gap();
-            // a sum no moment holds goes by whole ticks, never past the clock's ends
-            let whole = Ticks(gap.floor().0.saturating_add(1));
-            (
-                from.checked_add(gap)
-                    .unwrap_or_else(|_| Moment::at(from.floor().checked_add(whole).unwrap_or(Tick(i64::MAX)))),
-                from.checked_sub(gap)
-                    .unwrap_or_else(|_| Moment::at(from.floor().checked_sub(whole).unwrap_or(Tick(i64::MIN)))),
-            )
+            gap_around(from, self.gap())
         } else {
             (from, from)
         };

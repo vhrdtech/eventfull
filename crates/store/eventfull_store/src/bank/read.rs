@@ -156,6 +156,11 @@ pub(crate) struct Banks {
 }
 
 impl Banks {
+    /// Bytes of the chunks kept.
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.kept.try_lock().map_or(0, |k| k.bytes)
+    }
+
     /// The same open changes for another reader of the run, no chunk kept yet.
     pub(crate) fn further(&self) -> Self {
         Self { open: self.open.clone(), ..Self::default() }

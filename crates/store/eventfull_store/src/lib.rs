@@ -41,6 +41,7 @@ mod gone_pieces;
 mod grid_tiles;
 mod grid_writer;
 pub mod head;
+mod held_bytes;
 mod held_open;
 mod held_pieces;
 mod hidden;
@@ -67,10 +68,12 @@ pub mod notify;
 #[cfg(feature = "fakes")]
 mod op_log;
 mod open_series;
+mod opened_runs;
 mod opener;
 pub mod origin;
+pub(crate) mod outline;
 mod overview;
-pub(crate) mod parts;
+mod parts;
 pub mod paths;
 mod piece_place;
 mod pieces_writer;
@@ -170,9 +173,9 @@ pub use needs::{KnownNeeds, NeedsRefused};
 #[cfg(feature = "fakes")]
 pub use op_log::{FileOp, HeldDisk, Loses, OpLog};
 pub use open_series::OpenSeries;
+pub use opened_runs::{KeptRuns, OPENED_RUNS_BYTES_DEFAULT, RUN_FACTS_BYTES_DEFAULT};
 pub use opener::{Came, OpenedRun, RunOpener};
 pub use overview::{OverviewRead, OverviewSpan};
-pub use parts::RUN_READERS_MAX;
 pub use paths::{
     PathChange, PathEntry, PathPage, PathReads, PathStep, PathTrail, PathType, PathTypeRefused, PathValueType, PathWatch, RootTypes,
     StoredPathVersion,
@@ -189,8 +192,8 @@ pub use project::{
     COMPACT_ADJUSTED, COPY_FIRST_PROCESS, CallMadeError, EntriesLost, GatherOptions, Gathered, LostEntry, MEMORY_BYTES_DEFAULT,
     MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, MemoryKept,
     Outlasts, PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED, PUT_TRACKS_MAX, PieceListed, ProjectClosed, ProjectFile, ProjectLayout,
-    ProjectOptions, RunFile, RunHole, STATE_BYTES_CEILING, STATE_BYTES_DEFAULT, STATE_ENTRIES_DEFAULT, TrimLeft, Trimmed, WhenFull,
-    is_store_clock,
+    ProjectOptions, RunFile, RunHole, STATE_BYTES_CEILING, STATE_BYTES_DEFAULT, STATE_ENTRIES_DEFAULT, TrimLeft, TrimUnopened, Trimmed,
+    WhenFull, is_store_clock,
 };
 pub use read::project_index::PROJECT_INDEXES_MAX;
 pub use read::{

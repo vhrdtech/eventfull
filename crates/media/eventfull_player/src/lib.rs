@@ -10,8 +10,8 @@
 //!   sound changed, such as a mix. The old sound plays on until the new one is ready and takes over in
 //!   [PlayerSettings::renew_fade]; the playhead never stops ([RenewalState]).
 //! - The clock: while sound plays, the samples the [AudioOut] device took from the feed minus its latency, the
-//!   sample heard by now times the speed; without sound (none, muted, a failed device, backward) the wall clock times
-//!   the speed.
+//!   sample heard by now times the speed; without sound (none, muted, a failed device, backward, below
+//!   real time) the wall clock times the speed.
 //! - A sound device that is lost, or not there at the start, is opened again ([Player::reopen_with]): the picture goes on by
 //!   the wall clock, and the sound of the new device, of whatever rate and channels, joins it at the playhead.
 //! - [Player::seek] and [Player::scrub] start a new generation: both queues empty and the readers drop what they
@@ -21,7 +21,8 @@
 //!   frame where it stops; the latest scrub wins. A preview is a stand-in ([OnScreen::stand_in]) that the exact
 //!   frame replaces.
 //! - Speeds are `eventfull_view`'s J / K / L steps. Forward above 1 the sound plays faster at its own pitch, time
-//!   stretched by WSOLA ([PlayerSettings::stretch_frame]); backward plays no sound. Past [PlayerSettings::fast_above]
+//!   stretched by WSOLA ([PlayerSettings::stretch_frame]); backward and below real time plays no sound, and the
+//!   transport says so (`SlowPlay::Silent`). Past [PlayerSettings::fast_above]
 //!   every frame of the [FastVideo] shows where it covers the playhead, a proxy at a low rate on its own reader
 //!   thread, so fast play moves on evenly; elsewhere only the video's keyframes decode, never behind the playhead.
 //!   Pausing after fast play shows the video's frame at the playhead. Reverse decodes a group of pictures forward from

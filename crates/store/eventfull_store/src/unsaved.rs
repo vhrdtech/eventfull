@@ -423,7 +423,13 @@ impl Inner {
                 let inputs = self.lock_inputs().get(&id).cloned().unwrap_or_default();
                 let counts = self.lock_closed().get(&id).cloned();
                 let backfill_of = self.lock_backfills().get(&id).copied();
-                KnownRun { id, record: self.record_of(id), inputs, counts, backfill_of }
+                KnownRun {
+                    id,
+                    record: self.record_of(id).map(Arc::unwrap_or_clone),
+                    inputs,
+                    counts,
+                    backfill_of,
+                }
             })
             .collect()
     }

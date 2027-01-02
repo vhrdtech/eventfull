@@ -41,6 +41,7 @@ use super::directory::{Entry, Failed, Tally};
 use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held};
 use crate::error::StoreError;
+use crate::held_bytes::{of_list, shared};
 use crate::keep_hole::Gone;
 use crate::kinds::is_chunk;
 use crate::sources::PieceSources;
@@ -108,6 +109,20 @@ pub(crate) struct Opened {
     pub cells: Vec<Cell>,
     /// Items of the entries before each entry, then of all of them: one more than the entries
     pub held: Vec<u64>,
+}
+
+impl Opened {
+    fn held_bytes(&self) -> usize {
+        of_list(&self.refs) + of_list(&self.entries) + of_list(&self.cells) + of_list(&self.held)
+    }
+}
+
+impl DirKept {
+    /// About how many bytes the directory takes.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let (Self::Current(dir) | Self::Stale(dir)) = self;
+        shared::<PagedDir>(dir.held_bytes())
+    }
 }
 
 /// `chunks` listed as an open lists them, `entry` giving each one's entry: see the [module docs](self).
@@ -286,6 +301,15 @@ pub(crate) struct PagedDir {
 }
 
 impl PagedDir {
+    /// About how many bytes it takes, its opened groups too; the verdicts are the store's.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let opened = self.opened.try_lock().map_or(0, |o| o.iter().map(|(_, g)| shared::<Opened>(g.held_bytes())).sum());
+        let kept = self.kept.as_ref().map_or(0, |groups| {
+            size_of_val(&**groups) + groups.iter().filter_map(OnceLock::get).map(Opened::held_bytes).sum::<usize>()
+        });
+        of_list(&self.pages) + of_list(&self.groups) + of_list(&self.gapped) + of_list(&self.copied) + opened + kept
+    }
+
     /// The directory of `groups`, by first item, each with its pages among `pages`; the list ends at the first group
     /// with an entry that can't be.
     pub(crate) fn new(

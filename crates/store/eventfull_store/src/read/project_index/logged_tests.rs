@@ -180,7 +180,7 @@ fn an_index_is_counted_again_with_the_whole_in_it() {
     let index = kept(&id, true, || Ok(Arc::clone(&file))).expect("the index");
     let counted = || {
         let kept = KEPT.held("no panic holds the project indexes");
-        kept.iter().find(|(_, k)| Arc::ptr_eq(&k.index, &index)).expect("kept").1.bytes
+        kept.kept.iter().find(|(_, k)| Arc::ptr_eq(&k.index, &index)).expect("kept").1.bytes
     };
     let before = counted();
     let whole = index.whole(&file).expect("read");

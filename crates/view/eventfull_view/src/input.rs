@@ -55,6 +55,7 @@ pub const WIDGET_KEYS: &[WidgetKey] = &[
     key("transport.play_stretch", "Play to the end of a recording", TRANSPORT_KEYS, Some("Space")),
     key("transport.play_pause", "Play to the end of the run", TRANSPORT_KEYS, Some("Shift+Space")),
     key("transport.reverse", "Play backward", TRANSPORT_KEYS, Some("J")),
+    key("transport.slower", "Play slower", TRANSPORT_KEYS, Some("Shift+J")),
     key("transport.pause", "Pause", TRANSPORT_KEYS, Some("K")),
     key("transport.stop", "Stop", TRANSPORT_KEYS, None),
     key("transport.forward", "Play forward", TRANSPORT_KEYS, Some("L")),

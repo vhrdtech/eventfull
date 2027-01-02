@@ -13,7 +13,7 @@ use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::{CursorBy, Follow, LayoutOwned, PlaySource, Selection, ViewState, Window};
+use eventfull_view::{CursorBy, Follow, LayoutOwned, PlaySource, Selection, SlowPlay, ViewState, Window};
 use exact_units::units::Second;
 use exact_units::{Fixed, MaybeNan, prefix::Nano};
 
@@ -132,6 +132,7 @@ impl TransportPage {
     /// The stand-in player: plays at the transport's speed by egui's time and drives the playhead.
     fn play_host(&mut self, now: FloatSecs) {
         let Some(view) = self.view.as_mut() else { return };
+        view.transport_mut().set_slow_play(SlowPlay::Plays);
         if view.transport().source() != PlaySource::Host {
             self.player.last = None;
             return;
@@ -152,7 +153,7 @@ impl TransportPage {
         self.player.last = Some(now);
         #[expect(clippy::cast_precision_loss, reason = "a gallery stand-in in f64 nanoseconds")]
         let end = RUN.0 as f64;
-        self.player.head = FloatNanos::of((self.player.head.get() + dt * 1e9 * f64::from(speed.times())).clamp(0.0, end));
+        self.player.head = FloatNanos::of((self.player.head.get() + dt * 1e9 * speed.lossy()).clamp(0.0, end));
         #[expect(clippy::cast_possible_truncation, reason = "clamped to the run")]
         let mut at = Tick(self.player.head.get() as i64);
         // a loop's end goes back to its start: the view says where (TL-212)
@@ -194,11 +195,12 @@ impl TransportPage {
 }
 
 /// The transport's keys and what each does, in the order a hint line names them.
-const KEY_HINTS: [(&str, &str); 6] = [
+const KEY_HINTS: [(&str, &str); 7] = [
     ("transport.play_stretch", "play to the end of a recording, or pause"),
     ("transport.play_pause", "play on through the gaps"),
     ("transport.forward", "one times faster"),
     ("transport.reverse", "one times slower, then backward"),
+    ("transport.slower", "slower the same way, below real time too"),
     ("transport.pause", "pause"),
     ("transport.loop", "loop the selection"),
 ];
@@ -279,7 +281,7 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
         }
     });
     let t = view.transport();
-    let state = t.playing().map_or_else(|| "paused".to_owned(), |s| format!("playing {}×", s.times()));
+    let state = t.playing().map_or_else(|| "paused".to_owned(), |s| format!("playing {s}"));
     let state = if t.is_looping() {
         format!("{state}, looping the selection")
     } else {
@@ -352,7 +354,7 @@ mod tests {
         assert_eq!(
             keys_hint(&ctx, false, rest),
             "Space: play to the end of a recording, or pause · Shift+Space: play on through the gaps · L: one times faster · J: one \
-             times slower, then backward · K: pause · click: seek"
+             times slower, then backward · Shift+J: slower the same way, below real time too · K: pause · click: seek"
         );
         let mut map = InputMap::default();
         map.keys
@@ -362,8 +364,8 @@ mod tests {
         eventfull_timeline::input::set_input_map(&ctx, map);
         assert_eq!(
             keys_hint(&ctx, true, rest),
-            "Space: play to the end of a recording, or pause · Shift+Space: play on through the gaps · L: one times faster · P: \
-             pause · Ctrl+L: loop the selection · click: seek",
+            "Space: play to the end of a recording, or pause · Shift+Space: play on through the gaps · L: one times faster · Shift+J: \
+             slower the same way, below real time too · P: pause · Ctrl+L: loop the selection · click: seek",
             "the host's key, an unbound one left out"
         );
     }

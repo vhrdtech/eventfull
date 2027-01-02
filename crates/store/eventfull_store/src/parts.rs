@@ -6,9 +6,8 @@
 //! unsealed. Each stream passes over parts outside the range read or owned by another run without reading them,
 //! filters a part it reads to the items its run owns, and gives a part that doesn't read as damage ([Loaded]).
 //!
-//! Opened runs are kept per store ([Readers]) until the least recently used past [RUN_READERS_MAX], each only while
-//! no session wrote it since ([Stamp]). Any run may be reopened and written on after its close, so a timeline checks
-//! that once per run it reads.
+//! Opened runs are kept per store ([crate::opened_runs]), each only while no session wrote it since ([Stamp]). Any run may be
+//! reopened and written on after its close, so a timeline checks that once per run it reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -21,14 +20,12 @@ use ww_tape::DescribeOwned;
 use crate::describe::Described;
 use crate::error::StoreError;
 use crate::files::away::unsaid;
+use crate::held_bytes::{of_list, of_map, of_map_with, shared};
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, OpenStarts, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, Lists, RunReader, StatePart, decode_items, overlaps};
 use crate::sync::Mutex;
 use crate::verdicts::{Answer, Cell, VerdictCell};
-
-/// Most runs whose opened files a store keeps for its timelines; the least recently used goes first.
-pub const RUN_READERS_MAX: usize = 256;
 
 /// What a run is asked for: how much of it is to be open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +57,8 @@ pub(crate) struct RunIndex {
     orders: Mutex<BTreeMap<TrackId, Arc<ChunkOrder<ChunkRef>>>>,
     /// The run's definitions, series in chains of their own included, made on first ask
     described: OnceLock<Arc<Described>>,
+    /// What they take
+    described_bytes: OnceLock<usize>,
     /// Where the run ends on each clock, read on first ask
     ends: OnceLock<Arc<BTreeMap<ClockKey, Tick>>>,
     /// The state of the run's files before they were opened, when it was still that after; None where they changed meanwhile
@@ -76,9 +75,35 @@ impl RunIndex {
             reader,
             orders: Mutex::new(marks.lock("chunk_orders"), Default::default()),
             described: OnceLock::new(),
+            described_bytes: OnceLock::new(),
             ends: OnceLock::new(),
             files,
             _hold: hold,
+        }
+    }
+
+    /// Whether its files were read when they had `stamp`.
+    pub(crate) fn was_at(&self, stamp: Stamp) -> bool {
+        self.files == Some(stamp)
+    }
+
+    /// About how many bytes it takes: its reader's lists, the chunk orders and ends made so far, and its definitions, also
+    /// where others share these.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let orders = self
+            .orders
+            .try_lock()
+            .map_or(0, |o| of_map_with(&o, |o| shared::<ChunkOrder<ChunkRef>>(of_list(&o.chunks) + of_list(&o.reach))));
+        let ends = self.ends.get().map_or(0, |e| of_map(e));
+        size_of::<Self>() + self.reader.held_bytes() + orders + ends + self.described_bytes()
+    }
+
+    /// Of [Self::held_bytes], its definitions: counted once they were asked for, and once.
+    pub(crate) fn described_bytes(&self) -> usize {
+        let of = |d: &Arc<Described>| shared::<Described>(d.held_bytes());
+        match self.described.get() {
+            Some(d) => *self.described_bytes.get_or_init(|| of(d)),
+            None => of(&self.reader.events.described_shared()),
         }
     }
 
@@ -368,66 +393,6 @@ impl Stamp {
     /// Whether the run was being written.
     pub(crate) fn is_changing(self) -> bool {
         self.4
-    }
-}
-
-/// The opened runs a store keeps, see the [module docs](self).
-#[derive(Default)]
-pub(crate) struct Readers {
-    /// Each run's index, its last use, and the stamp of its files taken before it was opened
-    runs: BTreeMap<RunId, (Arc<RunIndex>, u64, Stamp)>,
-    order: BTreeMap<u64, RunId>,
-    uses: u64,
-    /// The timeline's layers and tracks kept between questions: a run let go here is let go of there
-    pub(crate) timelines: crate::kept_timeline::KeptTimelines,
-}
-
-impl Readers {
-    /// Run `id` as kept, and the stamp its files had: it may be used while they still do.
-    pub(crate) fn get(&mut self, id: RunId) -> Option<(Arc<RunIndex>, Stamp)> {
-        let (index, used, stamp) = self.runs.get_mut(&id)?;
-        self.order.remove(used);
-        self.uses += 1;
-        *used = self.uses;
-        self.order.insert(self.uses, id);
-        Some((Arc::clone(index), *stamp))
-    }
-
-    /// Keep `index` of run `id`, with the stamp of its files taken before it was opened.
-    pub(crate) fn put(&mut self, id: RunId, index: Arc<RunIndex>, stamp: Stamp) {
-        // opened by another thread meanwhile, and further
-        let is_whole = |(kept, _, was): &(Arc<RunIndex>, u64, Stamp)| *was == stamp && kept.serves(Need::All);
-        if !index.serves(Need::All) && self.runs.get(&id).is_some_and(is_whole) {
-            return;
-        }
-        self.remove(id);
-        while self.runs.len() >= RUN_READERS_MAX
-            && let Some((_, old)) = self.order.pop_first()
-        {
-            self.runs.remove(&old);
-        }
-        self.uses += 1;
-        self.order.insert(self.uses, id);
-        self.runs.insert(id, (index, self.uses, stamp));
-    }
-
-    /// Let every kept run go.
-    pub(crate) fn clear(&mut self) {
-        self.runs.clear();
-        self.order.clear();
-        self.timelines.clear();
-    }
-
-    pub(crate) fn remove(&mut self, id: RunId) {
-        if let Some((_, used, _)) = self.runs.remove(&id) {
-            self.order.remove(&used);
-        }
-        self.timelines.let_go(id);
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.runs.len()
     }
 }
 
@@ -1003,17 +968,6 @@ impl PartStream for ChainStream {
 mod tests {
     use super::*;
 
-    fn index(root: &std::path::Path) -> Arc<RunIndex> {
-        let (path, project) = crate::project::unit_projects::project_at(root);
-        project.close().expect("close");
-        Arc::new(RunIndex::new(
-            RunReader::open(&path, RunId { record: [0; 16], nonce: 0 }, crate::ReadMode::Prefix)
-                .expect("a run the project doesn't hold reads as an empty run"),
-            None,
-            Arc::new(RunHold),
-        ))
-    }
-
     /// A chunk of the ticks given: first start, last start, latest end, first item.
     impl ChunkTicks for (i64, i64, i64, u64) {
         fn ticks(&self) -> (i64, i64, i64, u64) {
@@ -1031,22 +985,5 @@ mod tests {
         assert_eq!(depth(&[(0, 5, LAST, 0), (6, LAST, LAST, 1)]), 1, "spans that end there, one after the other");
         assert_eq!(depth(&[(0, 5, 5, 0), (5, 9, 9, 1), (10, 12, 12, 2)]), 2, "a tick cut into two chunks");
         assert_eq!(depth(&[]), 0, "no chunk");
-    }
-
-    #[test]
-    fn the_least_recently_used_run_goes_first() {
-        let root = tempfile::tempdir().expect("scratch");
-        let mut r = Readers::default();
-        let id = |n: usize| RunId { record: [0; 16], nonce: n as u64 + 1 };
-        let i = index(root.path());
-        let stamp = Stamp(0, 0, 0, 0, false, 0);
-        for n in 0..RUN_READERS_MAX {
-            r.put(id(n), Arc::clone(&i), stamp);
-        }
-        assert!(r.get(id(0)).is_some(), "used again");
-        r.put(id(RUN_READERS_MAX), Arc::clone(&i), stamp);
-        assert_eq!(r.len(), RUN_READERS_MAX);
-        assert!(r.get(id(0)).is_some(), "kept: used last but one");
-        assert!(r.get(id(1)).is_none(), "the least recently used went");
     }
 }

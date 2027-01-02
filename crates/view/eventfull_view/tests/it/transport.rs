@@ -19,7 +19,7 @@ fn on(clock: &ManualPlayClock) -> Arc<dyn PlayClock> {
 }
 
 fn speed(v: &eventfull_view::ViewState) -> Option<i8> {
-    v.transport().playing().map(Speed::times)
+    v.transport().playing().and_then(Speed::whole)
 }
 
 #[test]
@@ -30,14 +30,14 @@ fn l_and_j_step_one_times_each_way_and_k_pauses() {
     assert_eq!(t.playing(), Some(Speed::FORWARD), "L from paused plays in real time");
     for want in [2, 3, 4, 5, 6, 7, 8, 8] {
         t.forward();
-        assert_eq!(t.playing().map(Speed::times), Some(want), "L steps one times up to the top, 8, and stays");
+        assert_eq!(t.playing().and_then(Speed::whole), Some(want), "L steps one times up to the top, 8, and stays");
     }
     for want in [7, 6, 5, 4, 3, 2, 1, -1, -2, -3] {
         t.reverse();
-        assert_eq!(t.playing().map(Speed::times), Some(want), "J steps one times down, past 0 to backward");
+        assert_eq!(t.playing().and_then(Speed::whole), Some(want), "J steps one times down, past 0 to backward");
     }
     t.forward();
-    assert_eq!(t.playing().map(Speed::times), Some(-2), "L while backward slows it one times");
+    assert_eq!(t.playing().and_then(Speed::whole), Some(-2), "L while backward slows it one times");
     t.pause();
     assert_eq!(t.playing(), None);
     t.forward();
@@ -54,8 +54,8 @@ fn l_and_j_step_one_times_each_way_and_k_pauses() {
 
 #[test]
 fn a_speed_is_any_times_but_0_up_to_the_limit() {
-    assert_eq!(Speed::new(3).map(Speed::times), Some(3));
-    assert_eq!(Speed::new(-100).map(Speed::magnitude), Some(100));
+    assert_eq!(Speed::new(3).and_then(Speed::whole), Some(3));
+    assert_eq!(Speed::new(-100).and_then(Speed::whole), Some(-100));
     assert!(Speed::new(0).is_none(), "no speed 0");
     assert!(Speed::new(i8::MIN).is_none(), "none past the limit");
 }
@@ -69,9 +69,9 @@ fn the_top_speed_bounds_the_steps_and_slows_faster_play() {
     for _ in 0..5 {
         t.reverse();
     }
-    assert_eq!(t.playing().map(Speed::times), Some(-3), "J stops at the top backward too");
+    assert_eq!(t.playing().and_then(Speed::whole), Some(-3), "J stops at the top backward too");
     t.set_top_speed(2).expect("a top in range");
-    assert_eq!(t.playing().map(Speed::times), Some(-2), "play past a lowered top goes on at it, the same way");
+    assert_eq!(t.playing().and_then(Speed::whole), Some(-2), "play past a lowered top goes on at it, the same way");
     assert_eq!(t.set_top_speed(0), Err(TopSpeedError(0)));
     assert_eq!(t.set_top_speed(SPEED_LIMIT + 1), Err(TopSpeedError(SPEED_LIMIT + 1)));
     assert_eq!(t.top_speed(), 2, "a refused top leaves the top");
@@ -388,6 +388,12 @@ fn transport_commands_run_on_the_view() {
     assert_eq!(speed(&v), Some(1), "J: one times slower");
     run(Command::PlayReverse, &mut v);
     assert_eq!(speed(&v), Some(-1), "J from real time: backward");
+    run(Command::PlaySlower, &mut v);
+    assert_eq!(
+        v.transport().playing().map(|s| s.to_string()).as_deref(),
+        Some("\u{2212}1/2\u{d7}"),
+        "slower the same way"
+    );
     run(Command::Pause, &mut v);
     assert_eq!(speed(&v), None);
     run(Command::PlayPause, &mut v);
@@ -403,13 +409,22 @@ fn transport_commands_run_on_the_view() {
     assert_eq!(
         [
             key("transport.reverse"),
+            key("transport.slower"),
             key("transport.pause"),
             key("transport.forward"),
             key("transport.play_stretch"),
             key("transport.play_pause"),
             key("transport.loop")
         ],
-        [Some("J"), Some("K"), Some("L"), Some("Space"), Some("Shift+Space"), Some("Ctrl+L")]
+        [
+            Some("J"),
+            Some("Shift+J"),
+            Some("K"),
+            Some("L"),
+            Some("Space"),
+            Some("Shift+Space"),
+            Some("Ctrl+L")
+        ]
     );
 }
 

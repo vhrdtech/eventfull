@@ -29,6 +29,7 @@ use super::together::Together;
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
 use crate::describe::Defined;
 use crate::error::StoreError;
+use crate::held_bytes::{of_list, of_map_with, of_part};
 use crate::kinds::is_chunk;
 use crate::sources::PieceSources;
 use crate::sync::Mutex;
@@ -207,7 +208,7 @@ pub(crate) struct PagedPiece {
     /// [Described::reads]: crate::describe::Described::reads
     pub lineage: bool,
     /// The pages of its chunks' lists: events, series and levels chunks of every level
-    pub pages: Vec<IndexPage>,
+    pub pages: Arc<[IndexPage]>,
     /// The track's stretches as the piece states them, in sample order: None where it states none, they don't read, or
     /// the id's chunks in the piece are not all of a number the reader takes ([Stretches])
     pub stretches: Option<Arc<[StretchRow]>>,
@@ -219,19 +220,25 @@ pub(crate) struct PagedPiece {
 /// on first ask.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LevelPages {
-    pub pages: Vec<IndexPage>,
+    pub pages: Arc<[IndexPage]>,
     pub blocks: OnceLock<Vec<ChunkRef>>,
 }
 
 impl LevelPages {
-    /// `pages`, a piece's pages of one track, as its chunks' pages and its summary levels' pages.
-    pub(crate) fn split(pages: Vec<IndexPage>) -> (Vec<IndexPage>, BTreeMap<u8, Self>) {
+    /// `pages`, a piece's pages of one track, as its chunks' pages and its summary levels' pages, each list kept as `keep`
+    /// says.
+    pub(crate) fn split(
+        pages: Vec<IndexPage>,
+        keep: impl Fn(Vec<IndexPage>) -> Arc<[IndexPage]>,
+    ) -> (Arc<[IndexPage]>, BTreeMap<u8, Self>) {
         let (summary, chunks): (Vec<IndexPage>, Vec<IndexPage>) = pages.into_iter().partition(|p| p.key.kind == BlockKind::Summary);
-        let mut levels: BTreeMap<u8, Self> = BTreeMap::new();
+        let mut levels: BTreeMap<u8, Vec<IndexPage>> = BTreeMap::new();
         for p in summary {
-            levels.entry(p.key.level).or_default().pages.push(p);
+            levels.entry(p.key.level).or_default().push(p);
         }
-        (chunks, levels)
+        let of_level = |pages| Self { pages: keep(pages), blocks: OnceLock::new() };
+        let levels = levels.into_iter().map(|(level, pages)| (level, of_level(pages))).collect();
+        (keep(chunks), levels)
     }
 }
 
@@ -264,6 +271,24 @@ pub(crate) struct ChunkList {
     /// The pages as (the end of the items their row names, paged piece, page), greatest end first: where the last
     /// chunk is looked for ([ChainReader::last_chunk]), made on first ask
     ends: OnceLock<Vec<(u64, usize, usize)>>,
+}
+
+impl ChunkList {
+    /// About how many bytes the pages and the lists made of them take.
+    pub(super) fn held_bytes(&self) -> usize {
+        let of_level = |l: &LevelPages| of_part(&l.pages) + l.blocks.get().map_or(0, of_list);
+        let of_piece = |p: &PagedPiece| {
+            let stretches = p.stretches.as_ref().map_or(0, |s| size_of_val(&**s));
+            of_list(&p.numbers) + of_part(&p.pages) + stretches + of_map_with(&p.summaries, of_level)
+        };
+        let of_index = |i: &PageIndex| of_list(&i.by_low) + of_list(&i.high_max) + of_list(&i.unbounded);
+        of_list(&self.pieces)
+            + self.pieces.iter().map(of_piece).sum::<usize>()
+            + self.full.get().map_or(0, |f| f.chunks.held_bytes())
+            + self.summaries.iter().filter_map(OnceLock::get).map(Held::held_bytes).sum::<usize>()
+            + self.indexes.iter().filter_map(OnceLock::get).map(of_index).sum::<usize>()
+            + self.ends.get().map_or(0, of_list)
+    }
 }
 
 /// Which of a track's lists are asked for ([ChainReader::ask_lists]).
@@ -421,7 +446,9 @@ impl PageIndex {
 
 impl ChunkList {
     /// The list of the pages of `pieces`, in chain order.
-    pub(crate) fn new(pieces: Vec<PagedPiece>) -> Self {
+    pub(crate) fn new(mut pieces: Vec<PagedPiece>) -> Self {
+        // every opened run keeps one per track: no room to grow is kept
+        pieces.shrink_to_fit();
         Self {
             pieces,
             full: OnceLock::new(),
@@ -903,7 +930,7 @@ impl<P: PieceSources> ChainReader<P> {
         let _asked = self.ask_pages(lp.pages.iter().map(|page| (pp, page)));
         let src = self.sources.open(pp.source)?;
         let mut blocks = Vec::new();
-        for page in &lp.pages {
+        for page in lp.pages.iter() {
             match self.read_index_page(&src, pp, page)? {
                 Ok(e) => {
                     let taken = e.iter().filter(|e| pp.takes(e.number) && e.kind == BlockKind::Summary);
@@ -939,7 +966,7 @@ impl<P: PieceSources> ChainReader<P> {
         self.ask_pages(pieces.flat_map(|pp| {
             let chunks = pp.pages.iter().filter(move |_| which == Lists::All);
             let unread = pp.summaries.values().filter(|lp| lp.blocks.get().is_none());
-            chunks.chain(unread.flat_map(|lp| &lp.pages)).map(move |page| (pp, page))
+            chunks.chain(unread.flat_map(|lp| lp.pages.iter())).map(move |page| (pp, page))
         }))
     }
 

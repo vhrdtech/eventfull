@@ -7,8 +7,8 @@ use eventfull_time::{AxisAnchor, FloatSecs, Moment, Rounding, Tick, TickSpan};
 use super::ViewState;
 use crate::moments::Exact;
 use crate::spans::Spans;
+use crate::speed::Speed;
 use crate::stretches::{EdgesOf, LaneEdges};
-use crate::transport::Speed;
 use crate::window::WindowError;
 
 /// How long after a start or end was passed a jump back from a playing playhead still leaves it behind, on the clock of the
@@ -54,8 +54,8 @@ impl ViewState {
         let ends = (self.stretches.as_slice().first(), self.stretches.as_slice().last());
         let (Some(first), Some(last)) = ends else { return Ok(false) };
         let again = if reverse { last.end() } else { first.start() };
-        let from = self.stands_at(reverse)?.tick();
-        if self.stretches.stretch_stop(from, reverse).is_none() {
+        let from = self.stands_at(reverse)?;
+        if self.stretches.stretch_stop(tick_ahead(from, reverse), reverse).is_none() {
             self.set_cursor(Some(again));
         }
         if self.transport.playing().is_none() {
@@ -93,17 +93,17 @@ impl ViewState {
     /// while paused. A host's player asks each frame.
     pub fn play_until(&mut self) -> Option<Tick> {
         let from = self.cursor?;
-        self.aim(from.tick());
+        self.aim(from);
         self.transport.until
     }
 
     /// Finds where a play to a stretch's end stops, going on from `from`, unless it is found already.
-    pub(super) fn aim(&mut self, from: Tick) {
+    pub(super) fn aim(&mut self, from: Exact) {
         if !self.transport.plays_stretch() || self.transport.until.is_some() {
             return;
         }
         let reverse = self.transport.playing().is_some_and(Speed::is_reverse);
-        self.transport.until = self.stretches.stretch_stop(from, reverse);
+        self.transport.until = self.stretches.stretch_stop(tick_ahead(from, reverse), reverse);
     }
 
     /// Whether a rewind to `start` would move the playhead. With none placed, only back: false where the view begins at
@@ -119,10 +119,11 @@ impl ViewState {
     /// view of `run`, stopping at those `of` says: before the first one, the run's start. None where there is none that
     /// way. While it plays, one passed within the last half second counts as behind it.
     pub fn stretch_edge(&self, later: bool, of: EdgesOf, run: Option<TickSpan>) -> Option<Tick> {
-        let at = self.stands_at(false).ok()?.moment();
+        let place = self.stands_at(false).ok()?.moment();
         // from between two ticks, the tick before is behind and the one after ahead
-        let at = if later { at.floor() } else { at.ceil()? };
-        let from = self.passed_from(at, later);
+        let near = |m: Moment| if later { Some(m.floor()) } else { m.ceil() };
+        let at = near(place)?;
+        let from = self.passed_from((place, at), later).and_then(near).unwrap_or(at);
         if later {
             // what is being written ends where the run does now
             let end = |t: Tick| run.map_or(t, |r| if t == Tick(i64::MAX) { r.end() } else { t });
@@ -154,16 +155,17 @@ impl ViewState {
         Ok(true)
     }
 
-    /// Where a jump from `at` counts from: while playing away from the target, a little past it, so the edge just left does
-    /// not hold the playhead.
-    fn passed_from(&self, at: Tick, later: bool) -> Tick {
-        let Some(speed) = self.transport.playing().filter(|s| s.is_reverse() == later) else {
-            return at;
-        };
-        let back = FloatSecs::of(-PASSED.get() * f64::from(speed.times()));
-        AxisAnchor::new(self.clock.key(), at)
-            .tick_at(&self.clock, back, Rounding::NearestEven)
-            .unwrap_or(at)
+    /// Where a jump from `place`, the tick `at` or beside it, counts from while playing away from the target: a little past
+    /// it, so the edge just left does not hold the playhead. None while it plays no such way.
+    fn passed_from(&self, (place, at): (Moment, Tick), later: bool) -> Option<Moment> {
+        let speed = self.transport.playing().filter(|s| s.is_reverse() == later)?;
+        if speed.whole().is_none() {
+            // less than a tick at the slowest speeds
+            return speed.turned().reach(place, PASSED, self.clock.ticks_per_second()?);
+        }
+        let back = FloatSecs::of(-PASSED.get() * speed.lossy());
+        let anchor = AxisAnchor::new(self.clock.key(), at);
+        anchor.tick_at(&self.clock, back, Rounding::NearestEven).map(Moment::at)
     }
 
     /// Where a play begins: the cursor, else the edge of the window it plays from.
@@ -174,4 +176,11 @@ impl ViewState {
         let visible = self.visible()?;
         Ok(if reverse { visible.end().into() } else { visible.start().into() })
     }
+}
+
+/// The whole tick a play from `from` counts from: the one below it, playing backward (`reverse`) the one above, as the tick
+/// below is still ahead then.
+fn tick_ahead(from: Exact, reverse: bool) -> Tick {
+    let above = from.moment().ceil().filter(|_| reverse && !from.is_whole());
+    above.unwrap_or(from.tick())
 }

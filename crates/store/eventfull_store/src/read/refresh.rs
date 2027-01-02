@@ -220,17 +220,22 @@ impl<P: PieceSources> ChainReader<P> {
             .and_then(|p| p.get(at.piece))
             .expect("pieces name pieces of this reader")
             .start;
+        let shared = self.shared_pages.get(&at.source).cloned();
         let mut by_track: BTreeMap<u64, Vec<ww_tape::IndexPage>> = BTreeMap::new();
         for page in &found.pages.pages {
             by_track.entry(page.track_id.get()).or_default().push(*page);
         }
         for (id, pages) in by_track {
             // the numbers the definitions in force at the piece's end give the id, as its entries are taken above
-            let (numbers, lineage) = self.described.numbers_of(eventfull_core::TrackId(id));
+            let (mut numbers, lineage) = self.described.numbers_of(eventfull_core::TrackId(id));
             if numbers.is_empty() && !lineage {
                 continue;
             }
-            let (pages, summaries) = super::chunk_list::LevelPages::split(pages);
+            numbers.shrink_to_fit();
+            let (pages, summaries) = super::chunk_list::LevelPages::split(pages, |list| match &shared {
+                Some(shared) => shared.rows(start, list),
+                None => list.into(),
+            });
             let logged: Vec<usize> = (pages.iter().enumerate())
                 .filter(|(_, p)| {
                     log && p.key.kind == BlockKind::Events && numbers.iter().any(|n| self.log.takes_chunk(*n, p.row.end_item.get()))

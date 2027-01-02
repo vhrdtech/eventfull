@@ -36,6 +36,7 @@ use super::segmented::Segmented;
 use super::state_ordinals::{ClusterItems, StateClusters};
 use super::{ChainReader, Damage, EventItem, StateAt, StateValue, source_err, state_number};
 use crate::error::StoreError;
+use crate::held_bytes::{of_list, of_map_with, shared};
 use crate::sources::PieceSources;
 
 /// Bytes of the blocks of puts a reader keeps decoded, the least recently used let go past it.
@@ -221,6 +222,13 @@ pub(crate) struct StatePuts {
 }
 
 impl StatePuts {
+    /// About how many bytes the puts listed and the pages take.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let of_piece = |p: &Arc<PagedPuts>| shared::<PagedPuts>(of_list(&p.pages));
+        let paged = of_map_with(&self.paged, |pieces| of_list(pieces) + pieces.iter().map(of_piece).sum::<usize>());
+        of_map_with(&self.tracks, Segmented::held_bytes) + paged
+    }
+
     /// Take the put index entry `e` lists, of piece number `piece` starting at byte `start` of source `source`, when
     /// it is a record of a state track `reads` names; `lost` when the piece's index lists its block as lost.
     pub(crate) fn listed(&mut self, at: (usize, usize, u64), e: &IndexEntry, lost: bool, reads: impl Fn(u32) -> bool) {
@@ -671,6 +679,18 @@ pub(crate) struct StateReads {
     pub(super) next_cluster: u64,
     /// State tracks whose puts disagreed with their rows' counts: ordered from all their puts from then on
     pub(super) whole: BTreeSet<u32>,
+}
+
+impl StateReads {
+    /// About how many bytes the blocks read, and what is made of the puts, take.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let read = self.blocks.bytes + self.pages.bytes + self.cluster_items.bytes;
+        let orders = of_map_with(&self.orders, |o| shared::<Order>(o.items.held_bytes() + of_list(&o.lost)));
+        let listed = of_map_with(&self.listed, |o| shared::<ListedOrder>(o.items.held_bytes()));
+        let tables = of_map_with(&self.tables, |t| shared::<PageTable>(of_list(&t.pages) + of_list(&t.reach)));
+        let all = of_map_with(&self.all, |(puts, _, _)| puts.held_bytes());
+        read + orders + listed + tables + all + of_map_with(&self.clusters, |c| shared::<StateClusters>(c.held_bytes()))
+    }
 }
 
 impl Default for StateReads {

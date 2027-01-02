@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use eventfull_picture::{FixedRate, PixelFormat};
 use eventfull_player::{FakeAudioOut, OnScreen, Player, PlayerInput, PlayerSettings, VideoInput};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::frames::{FrameSource, PictureSize};
-use eventfull_view::{ManualPlayClock, PlaySource, Selection, Speed, ViewContext, ViewState, Window};
+use eventfull_view::{ManualPlayClock, PlaySource, Selection, SlowPlay, Speed, ViewContext, ViewState, Window};
 use exact_units::Magnitude;
 
 use crate::fakes::{self, GOP, Log, RATE, Sound, Video, ordinal_of, value_tick};
@@ -86,7 +86,7 @@ impl Rig {
         let shown = self.shown();
         assert_eq!(ordinal_of(&shown.picture), shown.ordinal, "the picture is its frame's");
         let want = self.index.ordinal_at(t).expect("inside the video");
-        let times = self.player.speed().map_or(1, |s| s.times().unsigned_abs());
+        let times = self.player.speed().and_then(Speed::whole).map_or(1, i8::unsigned_abs);
         if times > PlayerSettings::default().fast_above {
             assert!(shown.keyframe, "keyframes only at {times}x");
             assert!(
@@ -436,6 +436,59 @@ fn the_player_loops_a_views_selection() {
     assert_eq!((r.player.speed(), r.player.looped()), (None, None), "stopped, no loop");
 }
 
+/// TL-397: below real time the picture keeps to the wall clock, without sound, and the view's playhead goes on between two
+/// ticks; the transport says that no sound plays.
+#[test]
+fn slow_play_shows_the_picture_on_the_wall_clock_without_sound() {
+    let slow = |times| Speed::of(Ratio64::new(1, times).expect("a ratio"), false).expect("a speed");
+    let mut r = rig(false);
+    let mut view = view_of_media();
+    view.set_cursor(Some(Tick(S)));
+    r.player.drive(&mut view).expect("driven");
+    assert_eq!(view.transport().slow_play(), SlowPlay::Silent);
+    view.transport_mut().play(slow(5));
+    r.player.drive(&mut view).expect("driven");
+    r.out.clear_played();
+    for _ in 0..120 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+        r.check();
+    }
+    assert!(!r.player.on_sound_clock());
+    assert!(r.out.played().iter().all(|&v| v == 0.0), "no sound");
+    let gone = view.cursor_moment().expect("a playhead").lossy_since(Tick(S).into());
+    assert!((gone - S as f64 / 5.0).abs() < 1.0, "a fifth of a second in a second: {gone} ns");
+
+    view.transport_mut().play(Speed::SLOWEST);
+    r.player.drive(&mut view).expect("driven");
+    let from = view.cursor_moment().expect("a playhead");
+    let mut before = from;
+    for _ in 0..240 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+        let now = view.cursor_moment().expect("a playhead");
+        assert!(now > before, "on by less than a tick: {before:?} to {now:?}");
+        before = now;
+    }
+    assert!((before.lossy_since(from) - 2.0).abs() < 1e-6, "2 ns in 2 s");
+    view.transport_mut().reverse();
+    r.player.drive(&mut view).expect("driven");
+    assert_eq!(view.cursor_moment(), Some(before), "it turns where it stands");
+    for _ in 0..60 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+        let now = view.cursor_moment().expect("a playhead");
+        assert!(now < before, "back from where it stood: {before:?} to {now:?}");
+        before = now;
+    }
+    view.transport_mut().pause();
+    r.player.drive(&mut view).expect("driven");
+    assert_eq!(view.cursor_moment(), Some(before), "a pause leaves it there");
+    view.transport_mut().play(Speed::FORWARD);
+    r.player.drive(&mut view).expect("driven");
+    assert!(r.player.on_sound_clock(), "in real time the sound plays again");
+}
+
 /// Between two calls of the player a linked view goes on by the player's own clock, the sound heard and once the device is
 /// lost the wall, and stops where the player does.
 #[test]
@@ -582,7 +635,7 @@ fn the_player_drives_a_view_as_its_host() {
     assert_eq!(r.shown().ordinal, 90, "a click seeks");
     view.transport_mut().forward();
     r.player.drive(&mut view).expect("driven");
-    assert_eq!(r.player.speed().map(Speed::times), Some(2), "L steps one times faster");
+    assert_eq!(r.player.speed().and_then(Speed::whole), Some(2), "L steps one times faster");
     view.transport_mut().pause();
     r.player.drive(&mut view).expect("driven");
     assert_eq!(r.player.speed(), None, "K pauses");

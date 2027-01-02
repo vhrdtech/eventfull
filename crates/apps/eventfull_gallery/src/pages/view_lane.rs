@@ -190,6 +190,7 @@ impl LaneView for Counts {
             .collect();
         Some(ViewHit {
             span: Some(span),
+            span_moment: None,
             items: Vec::new(),
             title: format!("{} · {} ms", self.name, i * (RUN.0 / BARS) / 1_000_000),
             lines,

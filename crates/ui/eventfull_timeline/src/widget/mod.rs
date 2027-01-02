@@ -149,7 +149,7 @@ use crate::head::{HeadIcon, HeadState};
 use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::models::ModelProvider;
-use crate::signals::SignalRuns;
+use crate::signals::{FineClocks, SignalRuns};
 use crate::surface::{Beside, Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::widget::bank_reach::BanksData;
@@ -432,6 +432,8 @@ pub struct Timeline {
     /// The lanes banks of digital signals get by themselves, and the runs signal lanes read (TL-394).
     banks: banks::Banks,
     signals: SignalRuns,
+    /// The clocks of the lanes shown that are not the view's (TL-396)
+    fine: FineClocks,
     /// Where the banks have data, for the folds and Fit all.
     banks_data: BanksData,
     /// The pinned slots this frame that are time's strips: picture lanes and strip views (IX-26).
@@ -561,6 +563,7 @@ impl Timeline {
             views: views::Views::default(),
             banks: banks::Banks::default(),
             signals,
+            fine: FineClocks::default(),
             banks_data: BanksData::default(),
             strips: Vec::new(),
             comment_writer: None,
@@ -1276,7 +1279,8 @@ impl Timeline {
         let (stretches, edges) = self.list_layout.stretches(layout, &picked, frame.run);
         view.set_stretches(stretches);
         view.set_lane_edges(edges);
-        view.set_fine_clocks(&self.shown.fine);
+        self.fine.follow(&self.shown.fine, &self.signals);
+        view.set_fine_clocks(self.fine.clocks());
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
         let ui = &mut self.stand(ui, rect, view);
@@ -1440,7 +1444,11 @@ impl Timeline {
                     (theme, o),
                     &self.bodies,
                     (lanes_area, frame.run),
-                    (&self.signals, &self.request.clock, view.cursor().filter(|_| view.transport().playing().is_none())),
+                    (
+                        &self.signals,
+                        &self.request.clock,
+                        view.cursor_moment().filter(|_| view.transport().playing().is_none()),
+                    ),
                 ),
             },
             sources: self.sources.pass(&self.store, self.shown.tracks.apart()),

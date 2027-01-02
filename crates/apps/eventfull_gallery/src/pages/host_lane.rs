@@ -154,6 +154,7 @@ impl LaneView for Pieces {
         };
         Some(ViewHit {
             span: None,
+            span_moment: None,
             items: Vec::new(),
             title,
             lines: vec![format!("host ids from {first}")],

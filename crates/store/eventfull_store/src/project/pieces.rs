@@ -68,6 +68,30 @@ pub struct TrimLeft {
     pub error: StoreError,
 }
 
+/// Why [ProjectFile::trim] removed nothing: the pieces it would leave don't open as the project.
+///
+/// The project writes on, its runs too. A host that trims by itself says so, as the folder grows meanwhile, and tries again
+/// with a later piece: a trim past the damage is taken.
+#[derive(Debug)]
+pub struct TrimUnopened {
+    /// The first piece it would have left.
+    pub seq: u64,
+    /// What an open of them alone fails with.
+    pub why: StoreError,
+}
+
+impl std::fmt::Display for TrimUnopened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "nothing trimmed: the project would not open from piece {} on", self.seq)
+    }
+}
+
+impl std::error::Error for TrimUnopened {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.why)
+    }
+}
+
 impl ProjectFile {
     /// The project's pieces held, oldest first, as their files and entries say now: the one being written last.
     /// Refused for a project in memory ([Refused::InMemory]).
@@ -140,7 +164,8 @@ impl ProjectFile {
     /// Refused, nothing removed, when the open left out slots of the state, which may name what the pieces hold
     /// ([Refused::SlotsLeftOut]), and when the project's state lacks calls the pieces still hold ([StoreError::State]): the
     /// pieces after the trim carry the state alone. So it is when those pieces don't hold it whole
-    /// ([Refused::StateNotHeld]). Only the entries are read for it, not the data. What pieces
+    /// ([Refused::StateNotHeld]), and when they would not open as this project for another reason, such as a damaged head of
+    /// the first one ([StoreError::TrimUnopened]): a later `seq` may do. Only the entries are read for it, not the data. What pieces
     /// trimmed earlier held can't be told, and is no refusal. Refused too while an attachment still needed that lies in
     /// the pieces doesn't read, until its bytes are [put](crate::Store::put_attachment) again.
     pub fn trim(&self, seq: u64) -> Result<Trimmed, StoreError> {
@@ -176,7 +201,7 @@ impl ProjectFile {
         if !fresh.is_empty() {
             self.inner.no_slot_left_out("a trim")?;
             self.inner.trim_loses_no_call(&mux, folder)?;
-            self.inner.trim_keeps_the_state(&mux, folder, prepared.seq)?;
+            self.inner.trim_leaves_a_project(&mux, folder, prepared.seq)?;
         }
         // a crash before the pieces are removed leaves an attachment stored twice, the newest read
         self.inner.attachments_before_trim(&mux, folder, prepared.seq)?;
@@ -379,30 +404,46 @@ impl ProjectInner {
         Ok(starts)
     }
 
-    /// Refused ([Refused::StateNotHeld]) when the pieces of `folder` from `seq` on don't hold the whole state: a project of them
-    /// alone would not open. So it is after damage that may have hidden a slot. What was sent before is flushed.
-    fn trim_keeps_the_state(
+    /// Refused when the pieces of `folder` from `seq` on would not open as this project, by what an open reads of them: the
+    /// project that the first one's head names, then its state and entries. They don't hold the whole state after damage that
+    /// may have hidden a slot ([Refused::StateNotHeld]), and name no project once the first one's head is damaged
+    /// ([StoreError::TrimUnopened]). What was sent before is flushed.
+    fn trim_leaves_a_project(
         &self,
         mux: &ww_tape_mux::TapeMux<crate::sink::RunTapes>,
         folder: &FolderPieces,
         seq: u64,
     ) -> Result<(), StoreError> {
-        let holds = || -> Result<bool, StoreError> {
-            let left = FolderChain::within(folder.dir().to_path_buf(), self.open_files(), None, seq..=u64::MAX)?;
-            let r = entries_in(ProjectPieces::Folder(left))?;
-            Ok(super::state::start(&r, self.id)?.is_some())
+        let opens = || self.opens_from(folder, seq);
+        let not_held = |e: &StoreError| matches!(e, StoreError::Refused(Refused::StateNotHeld));
+        let opened = match opens() {
+            Err(e) if not_held(&e) => {
+                // a crash tore the start of a piece, or damage lies in one: the next starts with every slot the writer knows
+                self.cut_by(mux, |_| Ok(()))?;
+                mux.flush().map_err(StoreError::Mux)?;
+                opens()
+            }
+            opened => opened,
         };
-        if holds()? {
-            return Ok(());
+        opened.map_err(|e| match e {
+            e if not_held(&e) => e,
+            why => StoreError::TrimUnopened(Box::new(TrimUnopened { seq, why })),
+        })
+    }
+
+    /// Read what an open of the pieces in `folder` from `seq` on alone would read before it takes them as this project.
+    fn opens_from(&self, folder: &FolderPieces, seq: u64) -> Result<(), StoreError> {
+        let files = self.files.pieces(folder.dir()).map_err(fs_err)?;
+        // a trim keeps the piece being written at least: with none at `seq` the chain below is empty and refused
+        if let Some(first) = files.iter().find(|f| f.seq >= seq)
+            && super::file_project_in(&*self.files, &first.path)? != self.id
+        {
+            return Err(StoreError::Refused(Refused::NotAProject));
         }
-        // a crash tore the start of a piece, or damage lies in one: the next starts with every slot the writer knows
-        self.cut_by(mux, |_| Ok(()))?;
-        mux.flush().map_err(StoreError::Mux)?;
-        if holds()? {
-            Ok(())
-        } else {
-            Err(StoreError::Refused(Refused::StateNotHeld))
-        }
+        let left = FolderChain::within(folder.dir().to_path_buf(), self.open_files(), None, seq..=u64::MAX)?;
+        let r = entries_in(ProjectPieces::Folder(left))?;
+        let read = super::read_chain(&r, None, None, self.resolver.as_deref(), super::ReadFor::State)?;
+        read.map(|_| ()).ok_or(StoreError::Refused(Refused::NotAProject))
     }
 
     /// Refused when the state this open holds lacks calls the pieces in `folder` hold. Calls go on while the pieces are

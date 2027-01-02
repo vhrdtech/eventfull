@@ -159,7 +159,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-27 sub-ns-timebase**
   - Each track counts ticks of its own exact-rate `Clock` (CORE-62), 1 ps included; a run defines several
     (`RunWriter::add_clock`).
-  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62). The view's cursor, selection, snaps and jumps hold it (TL-396).
+  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62). The view's cursor, selection, snaps and jumps hold it (TL-396). Lanes of digital signals draw on it (TL-394).
   - A view that ends past a clock's last tick (2 h 34 min at 1 fs) reads up to that tick (`ClockMap::pieces`, `image`).
   - Open: tracks across epochs (`EpochChain`, `WideTick`) for captures past an i64 of ticks (about 106 days at 1 ps).
 - 🚧 **CORE-28 clock-domains**
@@ -854,6 +854,7 @@ checked against the code on 3 Dec 2026.
   - A project file or stream file replaced while a follower or a `Measure` reads it (a compact) is read anew from the new
     file, in the same call at most `ANEW_MAX` times. A refresh always ends: ww_tape_fs tells an error once.
   - No block is taken before its path is seen to name still the file that the follow began with.
+    A folder, which no compact replaces, is looked at before the first block of each piece file (CORE-295).
   - After a read that failed (a drive pulled out for a moment) the next refresh reads on at the same block, whatever the
     error: the follower of ww_tape_fs loses none.
   - Where: `eventfull_store/src/walk.rs` (`ChainWalk`), `follow.rs`, `measure.rs`, `store.rs` (`let_replaced_go`).
@@ -1542,8 +1543,9 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-215 kept-timeline**
   - A store keeps every track's layers, and the tracks built of closed runs alone, until its project, a memory-only track
     or an unsaved run changes. A track with a run still written is built for each timeline.
-  - At most 4 sets of projects kept apart, and tracks reading 8192 runs in sum. A run let go of is let go of here too.
-  - Where: `eventfull_store/src/kept_timeline.rs`, `parts.rs` (`Readers`), `timeline.rs` (`is_settled`).
+  - At most 4 sets of projects kept apart, their tracks bounded in bytes (CORE-291). A track goes when a run it reads changed,
+    or the store closed it.
+  - Where: `eventfull_store/src/kept_timeline.rs`, `opened_runs.rs` (`Readers`), `timeline.rs` (`is_settled`).
   - Tested: `store.rs` (`the_timeline_is_kept_until_the_project_changes`).
 - ✅ **CORE-216 settings-type**
   - A derived run saves its settings' type: their bundle, with every definition in it, and the wire version. A file alone
@@ -2184,7 +2186,7 @@ checked against the code on 3 Dec 2026.
     newest layers is added on top of the order kept for the track; an undo, a withdrawal or a pin orders that track anew.
     The version, the tracks touched and the puts' revision are read under one lock, and a revision (`PutsRevision`) holds for
     the model it was read from alone: an entry made meanwhile, or a model put in another's place, loses no put.
-  - A put keeps the clock each run below counts, as a store keeps 256 runs open.
+  - A put keeps the clock each run below counts, as a store keeps a bounded part of the runs open (CORE-291).
   - 📋 What still grows with the runs, in memory alone: a close makes the clock names of all runs anew (`ClockNames::of`), and a put
     looks at each layer below on its tracks.
   - Where: `eventfull_store/src/read/project_index/read_on.rs`, `kept_timeline.rs`, `store.rs` (`layer_clock_key`),
@@ -2192,6 +2194,39 @@ checked against the code on 3 Dec 2026.
   - Tested: `kept_timeline.rs` (puts beside a question, a model replaced), `rounds_tests.rs` (bytes read and layers made at 50
     and 400 runs), `project_index/read_on_tests.rs` (random histories and damage against a whole read),
     `eventfull_store_ops/src/layers.rs` (random entries against layers made from nothing), `eventfull_core/tests/it/layers.rs`.
+- ✅ **CORE-291 opened-runs-by-bytes**
+  - A store keeps opened runs by the bytes they hold, `StoreOptions::opened_runs_bytes_max` (256 MiB), no longer 256 of them: the
+    least recently used is closed first, and one run past the bound is kept alone. `Store::kept_runs` tells runs, bytes and openings.
+  - The count is of lists, not of the allocator: within 30 % of the heap in the test. Left out: the chunk cache, the index the runs
+    of a file share, the bytes of runs held in memory, and a cache another thread is using at that moment.
+  - What is known of closed runs is kept apart from their files, in `StoreOptions::run_facts_bytes_max` (128 MiB): definitions per
+    run and stamp, and per project state the tracks' outlines (owners, extents, what was read). What came first stays, so a walk
+    over more runs than fit does not empty it. `Timeline::stale` and a `Catalogue` asked again open no run while it has room.
+  - `Timeline::track` gives a track with its runs open: asked again it opens none where all fit, else each of its runs once.
+  - A run opened again under the same stamp leaves the tracks kept of it. One with another stamp takes them, and its facts, along.
+  - A reader keeps no descriptor of a stream file. Runs of one project file share one open file of it: `OpenFiles` gives the file
+    a reader still holds, where it is the one at the path, before it opens another.
+  - The rows of index pages that several runs share are held once per file, no longer once per run.
+  - Measured, 900 runs of 450 passes, asked `stale`, every track, the catalogue. Before (256 kept) each round opened 1310, 450 and
+    854 runs, in 160 to 217, 136 to 205 and 118 to 186 ms. After: 900 openings in the first question, none later, 2 to 6, under 1
+    and 8 to 16 ms; 107 MB held. With room for 50 runs: 450 openings for the tracks, none for the other two, 43 MB.
+  - Measured, 240 runs in a file of 40 pieces: 63 MB held before the shared rows, 19 MB after.
+  - Where: `eventfull_store/src/opened_runs.rs`, `outline.rs`, `held_bytes.rs`, `kept_timeline.rs`, `sources.rs` (`OpenFiles`),
+    `read/shared_pages.rs` (`SharedPages::rows`).
+  - Tested: `eventfull_store/tests/it/kept_runs.rs` (openings counted, both bounds, descriptors, a changed run, runs in memory, the
+    count against the heap; its ignored tests measure), `opened_runs.rs`.
+- 📋 **CORE-293 first-question-cost**
+  - The first question over a project opens every run (CORE-291). One opening costs about 7 us per track of the run and 10 us
+    per piece of the file for 13 tracks: each reader files every piece's definitions and pages for itself.
+  - Runs times pieces is the cost that grows. To do: let the file's index give a run the pieces that hold anything of it.
+  - The records of all runs asked for stay in memory for good (`Inner::records`), in no bound.
+- ✅ **CORE-294 open-past-one-piece-slow**
+  - `Store::open` of a project file past one piece took time by its tracks times the blocks each piece carries over: 800 runs of 48
+    tracks (113 MB) 19 s, 600 such runs in one piece (62 MB) 2 s. Now both take about 2 s.
+  - The cause was ww_tape's resume: for each track a piece's head lists, it walked what the piece carries from the start. Fixed
+    there as READ-16, in the lock since ww_tape a3cf787d.
+  - Tested: `eventfull_store/tests/it/kept_runs.rs` (`an_open_past_one_piece_costs_what_the_runs_do`: bytes allocated at 20 and 80
+    passes in two pieces; fails with ww_tape f927d24d).
 - ✅ **CORE-290 project-needs**
   - A project states what whoever reads it must understand beside eventfull: needs, short names a host gives, as `fine-clocks`
     for runs whose clocks tick in 1 fs, which an older build of the host would show a million times too long.
@@ -2205,6 +2240,28 @@ checked against the code on 3 Dec 2026.
   - Not asked: a run or a stream file read by itself, `ProjectFile::read_state` (which gives the needs) and `check`.
   - Where: `eventfull_core/src/needs.rs`, `eventfull_store/src/needs.rs`, `follow.rs`, `references.rs`. Tested:
     `tests/it/needs.rs` of both (each survival, a kill at every block after the call, the same bytes without one).
+- ✅ **CORE-292 trim-leaves-a-project**
+  - A trim first reads the pieces it would leave as an open does: the project their first head names, then the state and the
+    entries. Where that fails nothing is removed, and `StoreError::TrimUnopened` says from which piece and why.
+  - The project writes on after a refused trim, its open runs too; the folder grows until a trim is taken. The host tells its
+    user from the error.
+  - A damaged head in the middle of a folder costs nothing until it is the first: a trim past it goes on.
+  - Pieces left without the definition of the project's track are refused as `Refused::StateNotHeld`. The state is not made
+    again from the tracks: they don't say which runs are closed, nor their paths, puts and actors.
+  - Where: `eventfull_store/src/project/pieces.rs` (`trim_leaves_a_project`), `project/mod.rs` (`read_chain`).
+  - Tested: `eventfull_store/tests/it/long_heads.rs`, `state_kills.rs`.
+- 🚧 **CORE-295 folder-open-time**
+  - ✅ The clock names ask every run of a folder; the pieces' indexes are held until the last run is answered. Above
+    `PROJECT_INDEXES_BYTES_MAX` the process let each index go before the next run asked for it, and read all again per run.
+  - A folder of 26 pieces, 2 GB, 14 runs and 6,404 rows in the newest head: 154 s before, 33 s now, optimised.
+  - Of the rest about half is ww_tape's `definitions_of`: it walks a piece's carry again for each row of its head that no
+    definition in force names, so the time grows with rows times carry.
+  - ✅ A follower of a folder looks once per piece file whether the path names it still, and at the start and end of each read.
+    Of a file, which a compact replaces, it looks before every block (CORE-281).
+    The same folder on a more loaded PC: 42 s with a look at each block, 26 s with one per piece.
+  - Where: `eventfull_store/src/read/project_index/mod.rs` (`Indexes`, `of_folder`), `clock_names/made.rs` (`runs_say`).
+  - Tested: `read::project_index::tests::an_index_let_go_is_found_while_somebody_holds_it`, `walk.rs`
+    (`a_folder_is_looked_at_once_per_piece`), `tests/it/swapped.rs` (a folder replaced before every ask of an open).
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.
@@ -4437,9 +4494,12 @@ checked against the code on 3 Dec 2026.
   - An app shows signals it picks in lanes of its own (`SignalLane`): several in one lane, in its order, from banks and from channels of a series of bits, as buses too. The bank's own lanes leave those out.
   - The card names the state under the pointer: the settled value of its instant with its name, since when, why a gap is there, and the signal's other names. Each lane writes its values beside the cursor. `[` and `]` go to the previous and next change.
   - A bank still being written draws as far as it is told. A bank on a clock without a map to the view's has a group on its own clock. Folded idle time and Fit all count banks as they count tracks.
-  - Where: `eventfull_signal_view`; painters in `eventfull_timeline/src/logic.rs` and `eventfull_gpu/src/logic.rs`; `eventfull_timeline/src/signals/`, `widget/banks.rs`, `widget/bank_reach.rs`; the gallery's pages "Digital signals" and "Signals an app picked".
-  - Tested: `eventfull_signal_view/tests/it/`, `eventfull_timeline/tests/ui/signals.rs`, `eventfull_gpu/tests/it/logic.rs` (every level at three zooms, both themes). Cost: `eventfull_benchmarks widget` with `CASE=signals`: 256 lanes over 10 million changes pan at 4 to 8 ms a frame; the pan adds 19 allocations to a still frame's, as it does over one series lane.
-  - Limits: an app's lane on a clock without a map to the view's stands in the main group and says why it does not open. A signal given by `with_signal` is not in the strip of a folded scope.
+  - Signals whose run counts another clock than the view's are read in ticks of their own clock, and placed through the run's map (`SignalRoute`). Three edges of a 1 ps or 1 fs clock inside 1 ns stand apart, are three jumps, and have their levels between them at the cursor. A click on a level selects it from edge to edge, exactly. This holds in a bank's lanes, in an app's lanes, where each signal may have a clock of its own, and in a folded scope, whose signals may count several.
+  - Each segment of a map is a line of its own, drawn from a tick near the window. Time the map leaves out is a gap that says so; its ends are jumps. Over a jump of the clock that loses no tick the level goes on. Segments shorter than a point are drawn as one line. Past the last tick of its clock (2 h 33 min 43 s at 1 fs) a lane is empty.
+  - Signals on the view's own clock are drawn as before, to the last bit.
+  - Where: `eventfull_signal_view` (`route.rs`: another clock); painters in `eventfull_timeline/src/logic.rs` and `eventfull_gpu/src/logic.rs`; `eventfull_timeline/src/signals/`, `widget/banks.rs`, `widget/bank_reach.rs`; the gallery's pages "Digital signals" and "Signals an app picked".
+  - Tested: `eventfull_signal_view/tests/it/`, `eventfull_timeline/tests/ui/signals.rs` and `fine_signals.rs`, `eventfull_gpu/tests/it/logic.rs` (every level at three zooms, both themes). Cost: `eventfull_benchmarks widget` with `CASE=signals`: 256 lanes over 10 million changes pan at 4 to 8 ms a frame; the pan adds 19 allocations to a still frame's, as it does over one series lane.
+  - Limits: an app's lane on a clock without a map to the view's stands in the main group and says why it does not open. A signal given by `with_signal` is not in the strip of a folded scope. A group on a clock without a map has no values at the cursor and no jumps. A one-way map places no signal; the lane says so.
   - 📋 The runs of one bank joined into one lane. A signal's page in the inspector, its menu entries.
 - ✅ **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
@@ -4466,7 +4526,8 @@ checked against the code on 3 Dec 2026.
   - Still in whole ticks, as `eventfull_core` saves ticks: shapes (TL-207), edits of user items, the editor's clipboard and comments. So are the ends of runs and stretches, a run placed by hand on its track's clock, `view.go_to`, and the card where a lane has no data.
   - A layout saves no cursor and no selection. A host that keeps them has `MomentDef`.
   - Texts say exact places: the readout bar, the ruler's cursor flag, pointer tag and selection labels, jump tips, and the cursor's, selection's and play's cards. Between ticks a text has the digits the zoom tells apart, at least the clock tick's, `~` where rounded; on whole ticks it is unchanged. The bar, which has no screen to ask, takes a thousandth of the window as a point.
-  - Open: lanes of digital signals jump on the view's clock only. The ruler's offset labels of markers count from the exact cursor, its comb labels from the tick. Comments, the item table and the inspector say the whole ticks they store.
+  - Lanes of digital signals take part with their own clocks (TL-394).
+  - Open: the ruler's offset labels of markers count from the exact cursor, its comb labels from the tick. Comments, the item table and the inspector say the whole ticks they store.
   - Where: `eventfull_view/src/moments.rs`, `arrange/readout.rs`, `ruler/`, `card/text.rs`, `state/mod.rs`, `selection.rs`, `jump.rs`, `snap.rs`, `filter/next.rs`, `context.rs`, `through.rs`, `running.rs`; `eventfull_timeline/src/window/select.rs`, `widget/settings.rs`, `widget/convert.rs`, `widget/list/mod.rs`.
   - Tested: view `tests/it/fine_clock.rs`; kittest `tests/ui/fine_clock.rs`, on a 1 ps clock and at 2 h 30 min of a 1 fs clock; view `tests/it/readout.rs`.
 - ✅ **TL-203 event-icons**
@@ -4993,6 +5054,26 @@ checked against the code on 3 Dec 2026.
     (`the_player_stops_at_the_end_of_a_views_stretch`); `eventfull_timeline/tests/ui/transport.rs`
     (`the_jumps_go_to_the_recordings_ends`), `tests/ui/run_end.rs` (`a_jump_with_shift_stops_where_one_lane_does`),
     `tests/ui/transport.rs` (`space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
+
+- ✅ **TL-397 slow-play**
+  - A speed is an exact ratio with a direction (`Speed::of`), from 1 ns of data per second to the top speed. Whole speeds
+    play, step and read as before.
+  - Shift+J (`transport.slower`, `Transport::slower`) goes one step slower in the same direction: 3, 2, 1, then 1/2, 1/5,
+    1/10 and on. Below real time L and J turn round at the same speed; the key of the direction it plays in goes back up.
+    Paused, Shift+J plays at 1/2.
+  - Below the whole speeds, the speed menu has Slower, then 1/2, 1/5, 1/10 and each power of ten, forward. At 1 ns/s Slower is off with the reason.
+  - A speed reads `1/5×` down to 1/100 and as data per second below that: `1 ms/s`, `1 ns/s`.
+  - Below real time the playhead is the exact start plus elapsed time by the ratio, a `Moment` between two ticks (TL-396).
+    Loops, stops at a stretch's end and linked views go by it. Whole speeds stay on whole ticks.
+  - A host's player says with `Transport::set_slow_play` what it does: `Plays`, `Silent` (no sound) or `Refused`, the default.
+    Refused speeds are off in the menu with the reason and never play. `eventfull_player` shows the picture at any ratio
+    by the wall clock, without sound.
+  - Open: sound below real time; slow speeds backward in the menu (J turns a slow play round).
+  - Where: `eventfull_view/src/speed.rs`, `transport.rs`, `running.rs`, `state/stretches.rs`; `eventfull_player/src/player/mod.rs`;
+    `eventfull_timeline/src/window/transport.rs`, `widget/transport.rs`.
+  - Tested: `eventfull_view/tests/it/slow_play.rs`; `eventfull_player/tests/it/play.rs`
+    (`slow_play_shows_the_picture_on_the_wall_clock_without_sound`); `eventfull_timeline/tests/ui/transport.rs`
+    (`slow_play_by_key_and_menu_says_its_speed_and_its_end`, `a_player_of_whole_speeds_has_the_slow_ones_off`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
@@ -5710,6 +5791,7 @@ that model; the new viewer starts here.
     `eventfull_view/tests/it/transport.rs` (`the_host_drives_the_playhead_and_follow_keeps_it_in_view`).
 - ✅ **IX-22 shuttle-speed**
   - L steps the speed one times faster, J one times slower, through real time into backward; K pauses, play starts at 1.
+    Below real time: TL-397.
   - `Transport::set_top_speed` bounds the steps (`SPEED_TOP_DEFAULT` 8, at most `SPEED_LIMIT` 127).
   - Where: `eventfull_view/src/transport.rs`; `eventfull_timeline/src/widget/transport.rs`; gallery page Transport.
   - Tested: `eventfull_view/tests/it/transport.rs` (`l_and_j_step_one_times_each_way_and_k_pauses`,

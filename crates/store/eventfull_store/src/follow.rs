@@ -84,7 +84,7 @@ use crate::relations::StoredValues;
 use crate::sources::{PieceFiles, PieceSources, open_files_over};
 use crate::stream_place::{StreamPlace, find_stream};
 use crate::verdicts::{PieceId, VerdictTable};
-use crate::walk::{ANEW_MAX, ChainWalk, Step, id_at, is_replaced, replaced_too_often};
+use crate::walk::{ANEW_MAX, ChainWalk, Looks, Step, id_at, is_replaced, replaced_too_often};
 
 /// What one [ProjectFollower::refresh] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -277,7 +277,7 @@ impl StreamFollow {
             None => (follow(FollowStart::First, None)?, None, Vec::new()),
         };
         Ok(Self {
-            chain: ChainWalk::new(chain),
+            chain: ChainWalk::new(chain, Looks::of(is_folder)),
             through: Arc::clone(files),
             watch: folder.clone().map(|f| FolderWatch::new(f, there)),
             home: folder.map_or_else(|| PieceHome::File(path.clone()), PieceHome::Folder),
@@ -954,7 +954,7 @@ impl ProjectFollower {
         let (seed, from) = pinned.clone().map(seed_of).transpose()?.flatten().unzip();
         let from = from.flatten();
         let chain = through.follow(path, options, from).map_err(follow_error)?;
-        let chain = ChainWalk::new(chain);
+        let chain = ChainWalk::new(chain, Looks::of(folder));
         let owner = project.id_owner();
         let home = if folder {
             PieceHome::Folder(crate::live::FolderPieces::new(through, path.to_path_buf(), project.marks()))
