@@ -27,6 +27,7 @@ use crate::describe::{Described, Seen};
 use crate::error::{ItemRule, Neighbour, Refused, StoreError, fs_err, io};
 use crate::files::StoreFiles;
 use crate::gone_pieces::GonePieces;
+use crate::held_pieces::HeldPieces;
 use crate::hidden::HiddenArc;
 use crate::keep_hole::Gone;
 use crate::layout::open_piece;
@@ -96,6 +97,8 @@ pub struct FolderPieces {
     left: Arc<Mutex<Vec<u64>>>,
     /// The pieces a keep rule let go of (CORE-277), of a folder that one track has to itself: caches let go of their chunks
     gone: Arc<GonePieces>,
+    /// Those of such a folder that are in memory still; none of a project's folder
+    held: HeldPieces,
 }
 
 impl FolderPieces {
@@ -108,7 +111,25 @@ impl FolderPieces {
             lives: HiddenArc::new(Mutex::new(marks.lock("folder.runs"), Vec::new())),
             left: Arc::new(Mutex::new(marks.lock("folder.left"), Vec::new())),
             gone: Arc::default(),
+            held: HeldPieces::default(),
         }
+    }
+
+    /// Those of its pieces that `held` has are in memory.
+    pub(crate) fn with_held(self, held: HeldPieces) -> Self {
+        Self { held, ..self }
+    }
+
+    /// The pieces in memory.
+    pub(crate) fn held(&self) -> &HeldPieces {
+        &self.held
+    }
+
+    /// The number of the newest piece, in memory or a file; None without one.
+    pub(crate) fn newest(&self) -> Result<Option<u64>, StoreError> {
+        // memory first: one that moves meanwhile is among the files then
+        let held = self.held.seqs()?.last().copied();
+        Ok(held.max(self.listed()?.last().map(|f| f.seq)))
     }
 
     /// The folder.
@@ -128,6 +149,9 @@ impl FolderPieces {
 
     /// Bytes of piece `seq`; 0 for one that is not there.
     pub(crate) fn size_of(&self, seq: u64) -> Result<u64, StoreError> {
+        if let Some(piece) = self.held.get(seq)? {
+            return ByteSource::size(&piece).map_err(StoreError::read);
+        }
         let path = self.dir.join(ww_tape_fs::chain::piece_name(seq));
         match self.files.stat(&path) {
             Ok(m) => Ok(m.len),
@@ -280,6 +304,9 @@ impl PieceLoc {
                 file.read_at(offset, buf).map_err(StoreError::read)
             }
             PieceHome::Folder(f) => {
+                if let Some(piece) = f.held.get(self.seq)? {
+                    return piece.read_at(offset, buf).map_err(StoreError::read);
+                }
                 let gone = || StoreError::NoLongerHeld { piece: self.seq };
                 let path = f.path_of(self.seq)?.ok_or_else(gone)?;
                 let file = open_piece(&path, |p| files.get_fs(p)).map_err(fs_err)?;
@@ -2103,6 +2130,15 @@ impl Shows {
     }
 }
 
+/// `held` with what the describe records `records` add.
+fn with_records(held: &Described, records: &[Vec<u8>]) -> Result<Arc<Described>, StoreError> {
+    let mut next = held.clone();
+    for r in records {
+        next.take(r)?;
+    }
+    Ok(Arc::new(next))
+}
+
 impl LiveRun {
     /// Run `run`, its chunks' verdicts kept in `verdicts`, its pieces only in memory with `memory`, on the timeline as
     /// `shows` says.
@@ -2233,17 +2269,33 @@ impl LiveRun {
         if to == from {
             return Ok(held);
         }
-        let mut next = Described::clone(&held);
-        for r in &records {
-            next.take(r)?;
-        }
-        let next = Arc::new(next);
+        let next = with_records(&held, &records)?;
         let mut d = self.described.held("no panic holds the definitions read");
         // a reader that took more meanwhile keeps its own
         if d.0 < to {
             *d = (to, Arc::clone(&next));
         }
         Ok(Arc::clone(&d.1))
+    }
+
+    /// Take the definitions the writer holds, for readers that come once it is gone ([Self::described]). Of a writer whose thread
+    /// panicked with them in hand, what was read last stays. Called in a drop: nothing here panics.
+    fn take_last_described(&self) {
+        let Some(writer) = self.writer.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Some((from, held)) = self.described.held_unless_poisoned().map(|d| (d.0, Arc::clone(&d.1))) else {
+            return;
+        };
+        let mut records = Vec::new();
+        let Some(Ok(to)) = writer.describe_since_at_drop(from, &mut records) else {
+            return;
+        };
+        // records that don't read were refused as they were made
+        let Ok(next) = with_records(&held, &records) else { return };
+        if let Some(mut d) = self.described.held_unless_poisoned().filter(|d| d.0 < to) {
+            *d = (to, next);
+        }
     }
 
     /// The pieces dropped, shared: a run kept in memory adds to them at each drop.
@@ -2305,6 +2357,7 @@ impl LiveRun {
         if let Some(b) = self.backfill() {
             b.leave();
         }
+        self.take_last_described();
         self.left.store(true, Ordering::Release);
         self.notify.raise();
     }

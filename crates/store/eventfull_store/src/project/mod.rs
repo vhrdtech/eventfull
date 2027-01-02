@@ -3076,6 +3076,7 @@ pub(crate) mod judge_marks;
 pub(crate) mod judges;
 pub(crate) mod keep_apply;
 pub(crate) mod keep_window;
+mod lost_in_memory;
 mod lost_places;
 mod next_item;
 mod one_describe;

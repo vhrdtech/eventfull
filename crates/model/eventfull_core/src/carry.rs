@@ -202,7 +202,8 @@ impl ProjectModel {
             | SlotKey::Hole(_)
             | SlotKey::NotKept(_)
             | SlotKey::Judges(_)
-            | SlotKey::Overview(_) => self.keep_slot(key)?,
+            | SlotKey::Overview(_)
+            | SlotKey::InMemory(_) => self.keep_slot(key)?,
             SlotKey::Put(_) | SlotKey::Unknown(_) => return None,
         })
     }
@@ -311,6 +312,7 @@ impl ProjectModel {
                 | SlotKey::KeepRules(RunTrackKey { run, .. })
                 | SlotKey::NotKept(RunTrackKey { run, .. })
                 | SlotKey::Judges(RunTrackKey { run, .. })
+                | SlotKey::InMemory(RunTrackKey { run, .. })
                 | SlotKey::Hole(HoleKey { run, .. })
                 | SlotKey::Overview(OverviewKey { run, .. })
                 | SlotKey::KeptStretch(FactRef { run, .. }) => {

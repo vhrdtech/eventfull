@@ -75,10 +75,10 @@ impl Pieces {
         Self { own: Own { chain, summaries: LevelsSummaries::default() }, of }
     }
 
-    /// Cut the piece being written, its summaries ended.
-    fn cut(&mut self, id: u64, check: u32) -> Result<(), StoreError> {
+    /// Cut the piece being written, its summaries ended; the next change is number `next`.
+    fn cut(&mut self, id: u64, check: u32, next: u64) -> Result<(), StoreError> {
         self.own.end_summaries(id, check)?;
-        self.of.cut(&mut self.own.chain)
+        self.of.cut(&mut self.own.chain, next)
     }
 
     /// Write the chunk of `columns`, its first change number `first`, after a cut where one is due; the summaries that are due
@@ -96,17 +96,17 @@ impl Pieces {
         let ticks = (head.first_tick, last_said(head.kind, head.last_tick, head.latest_end));
         let of_rules = self.of.cut_due(chain, ticks);
         if of_rules || chain.cut_due(Some(chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
-            self.cut(id, shape.check())?;
+            self.cut(id, shape.check(), first)?;
         }
         shared.sync_stream(&mut self.own.chain)?;
-        self.of.before_chunk(first, ticks.0)?;
+        let end = first + u64::from(head.count);
+        self.of.before_chunk(&self.own.chain, (first, end), ticks.0)?;
         let due = if self.of.is_in_files() {
             self.own.write_chunk(shape, &head, columns)?
         } else {
             self.own.chain.out()?.write_chunk(&head, &columns.columns())?;
             Vec::new()
         };
-        let end = first + u64::from(head.count);
         self.of.wrote(self.own.chain.seq(), Items { first, end, starts: ticks })?;
         Ok(due)
     }

@@ -4,17 +4,17 @@
 //! What it holds whatever the operations:
 //! - every read gives each change, gap and level said anew before the tick passed once, in order;
 //! - a copy of the files taken at any moment, as a kill leaves them, opens and gives all of that before some tick, which is
-//!   no earlier than the last seal's;
+//!   no earlier than the last seal's, or tells that the rest was in memory alone;
 //! - a keep rule lets go of what its entries name, never of a tick that a stretch keeps, and every read gives the rest;
 //! - a close, a compact, a reopen and a spill change nothing of it, and the file's state is what its entries make.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{CallOwned, KeepRule, KeepWindow, KeptSpan, KeptStretchOwned, NamedByOwned, RunId, TrackId};
+use eventfull_core::{CallOwned, KeepOnDisk, KeepRule, KeepWindow, KeptSpan, KeptStretchOwned, NamedByOwned, RunId, TrackId};
 use eventfull_store::{
-    Aborted, BankChain, BankOptions, BankWriter, CloseAs, Instants, MemoryBound, Refused, RunReader, Store, StoreError, StoreOptions,
-    StoreWriter,
+    Aborted, BankChain, BankOptions, BankWriter, CloseAs, Instants, KeepHoleWhy, MemoryBound, Refused, RunReader, Store, StoreError,
+    StoreOptions, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Bytes, Nanos};
@@ -167,7 +167,8 @@ impl BankModel {
 struct Check {
     model: BankModel,
     backing: Backing,
-    is_ruled: bool,
+    /// What of its window the disk has, under a keep rule; None without one
+    rule: Option<KeepOnDisk>,
     bank: Option<BankWriter>,
     writer: Option<StoreWriter>,
     store: Store,
@@ -201,16 +202,18 @@ pub struct BanksSeen {
 /// [check_banks], and what the keep rule did.
 pub fn check_banks_seen(ops: &[BankOp]) -> Result<BanksSeen, BanksMismatch> {
     let mut seen = BanksSeen::default();
-    for (backing, chain, is_ruled) in [
-        (Backing::Memory, BankChain::Shared, false),
-        (Backing::File, BankChain::Shared, false),
-        (Backing::File, BankChain::Own, false),
-        (Backing::Memory, BankChain::Pieces, false),
-        (Backing::Memory, BankChain::Pieces, true),
-        (Backing::File, BankChain::Pieces, false),
-        (Backing::File, BankChain::Pieces, true),
+    let (on_disk, in_memory) = (Some(KeepOnDisk::Window), Some(KeepOnDisk::KeptWhileRecording));
+    for (backing, chain, rule) in [
+        (Backing::Memory, BankChain::Shared, None),
+        (Backing::File, BankChain::Shared, None),
+        (Backing::File, BankChain::Own, None),
+        (Backing::Memory, BankChain::Pieces, None),
+        (Backing::Memory, BankChain::Pieces, in_memory),
+        (Backing::File, BankChain::Pieces, None),
+        (Backing::File, BankChain::Pieces, on_disk),
+        (Backing::File, BankChain::Pieces, in_memory),
     ] {
-        let mut c = Check::new(backing, chain, is_ruled)?;
+        let mut c = Check::new(backing, chain, rule)?;
         for op in ops {
             c.apply(op)?;
         }
@@ -253,7 +256,7 @@ fn written(chain: BankChain) -> BankOptions {
 }
 
 impl Check {
-    fn new(backing: Backing, chain: BankChain, is_ruled: bool) -> Result<Self, BanksMismatch> {
+    fn new(backing: Backing, chain: BankChain, rule: Option<KeepOnDisk>) -> Result<Self, BanksMismatch> {
         let dir = crate::drive::scratch().map_err(BanksMismatch::Scratch)?;
         let (store, file) = match backing {
             Backing::File => {
@@ -272,16 +275,19 @@ impl Check {
         let bank = writer.add_bank_track(&def, Tick(0), written(chain)).map_err(refused("track"))?;
         let track = eventfull_store::describe::track_def_id(&def);
         store.put(writer.id(), &[track], None, Aborted::Allow).map_err(refused("put"))?;
-        if is_ruled {
+        if let Some(disk) = rule {
             // a tick of the clock is a nanosecond
             let window = KeepWindow { age: Some(Nanos::new(WINDOW_TICKS)), bytes: None };
-            let rule = KeepRule::new(window, Bytes::new(1), Bytes::new(1 << 20));
+            let rule = KeepRule {
+                disk,
+                ..KeepRule::new(window, Bytes::new(1), Bytes::new(1 << 20))
+            };
             store.set_keep_rule(None, (writer.id(), track), rule).map_err(refused("rule"))?;
         }
         Ok(Self {
             model: BankModel::default(),
             backing,
-            is_ruled,
+            rule,
             bank: Some(bank),
             run: writer.id(),
             writer: Some(writer),
@@ -358,7 +364,7 @@ impl Check {
     }
 
     fn keep(&mut self, back: i64, len: i64) -> Result<(), BanksMismatch> {
-        if !self.is_ruled {
+        if self.rule.is_none() {
             return Ok(());
         }
         let from = (self.model.known_to - back).max(0);
@@ -450,7 +456,9 @@ impl Check {
         let store = store.map_err(refused("open a copy"))?;
         let run = store.read_run(self.run).map_err(refused("read a copy"))?;
         let known_to = self.told("copy", (&store, &run))?;
-        if self.model.sealed_to.is_some_and(|sealed| known_to < sealed) {
+        // what was sealed and in memory only is gone, and told so
+        let is_told = self.taken(&store).last().is_some_and(|(_, end)| *end >= known_to);
+        if self.model.sealed_to.is_some_and(|sealed| known_to < sealed) && !is_told {
             return Err(differs("copy", format!("known to {known_to}, sealed to {:?}", self.model.sealed_to)));
         }
         drop(run);
@@ -461,10 +469,15 @@ impl Check {
     fn told(&self, at: &'static str, (store, run): (&Store, &RunReader)) -> Result<i64, BanksMismatch> {
         let bank = run.bank(self.track).map_err(refused(at))?;
         let gone = self.gone(store);
-        if !gone.is_empty() && !self.is_ruled {
+        if !gone.is_empty() && self.rule.is_none() {
             return Err(differs(at, format!("no rule lets go: {gone:?}")));
         }
-        if let Some((t, hole)) = gone.iter().find_map(|(a, b)| Some((self.kept.range(a..b).next()?, (a, b)))) {
+        let taken = self.taken(store);
+        if !taken.is_empty() && (at != "copy" || self.rule != Some(KeepOnDisk::KeptWhileRecording)) {
+            return Err(differs(at, format!("no stop took anything: {taken:?}")));
+        }
+        let by_rule = self.holes(store, |why| !matches!(why, KeepHoleWhy::NotOnDisk(_)));
+        if let Some((t, hole)) = by_rule.iter().find_map(|(a, b)| Some((self.kept.range(a..b).next()?, (a, b)))) {
             return Err(differs(at, format!("tick {t} is kept, and went with {hole:?}")));
         }
         let is_in_hole = |t: i64| gone.iter().any(|(a, b)| *a <= t && t < *b);
@@ -474,7 +487,10 @@ impl Check {
         for signal in 0..BANK_SIGNALS {
             let got = said(run, &bank, signal as u32).map_err(|why| differs(at, why))?;
             let want = self.model.before(signal, bank.known_to());
-            let want = gone.iter().fold(want, |said, hole| without(&said, *hole));
+            let want = gone
+                .iter()
+                .filter(|(from, _)| *from < bank.known_to())
+                .fold(want, |said, hole| without(&said, *hole));
             // where a signal is lost at the tick at which the chunk behind a hole starts, that chunk still says what it was
             let (got, want) = if gone.is_empty() {
                 (got, want)
@@ -491,8 +507,17 @@ impl Check {
     /// The ticks that a keep rule let go of, each stretch from its first tick to behind its last, in order, as the entries of
     /// `store` say.
     fn gone(&self, store: &Store) -> Vec<(i64, i64)> {
+        self.holes(store, |_| true)
+    }
+
+    /// Of [Self::gone] what a stop took, as it was in memory only.
+    fn taken(&self, store: &Store) -> Vec<(i64, i64)> {
+        self.holes(store, |why| matches!(why, KeepHoleWhy::NotOnDisk(_)))
+    }
+
+    fn holes(&self, store: &Store, of: impl Fn(&KeepHoleWhy) -> bool) -> Vec<(i64, i64)> {
         let mut gone: Vec<(i64, i64)> = Vec::new();
-        for h in store.dropped_by_rules(self.run, self.track) {
+        for h in store.dropped_by_rules(self.run, self.track).into_iter().filter(|h| of(&h.why)) {
             let (from, to) = (h.span.start().0, h.span.end().0);
             match gone.last_mut() {
                 Some((_, end)) if *end == from => *end = to,

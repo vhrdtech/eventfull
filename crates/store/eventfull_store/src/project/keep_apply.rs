@@ -7,18 +7,23 @@
 //! Late items are in a backfill run, a run of its own: its writer sets the rule in force on the track's own run there too, by
 //! the store's own actor, so that no person's undo steps on it.
 
+use std::sync::Arc;
+
 use eventfull_core::{
-    CallOwned, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, JudgeMarksOwned, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk,
-    KeepRefusal, KeepRuleFrom, KeptNowOwned, KeptSpan, KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, ProjectModel, Refusal,
-    RuleSince, RunId, SetKeepRule, TrackId, UnjudgedOwned, UserRefusal,
+    CallOwned, DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, EntryRef, FactRef, HeldInMemory, InMemory, JudgeMarksOwned,
+    KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepWindow, KeptNowOwned, KeptSpan,
+    KeptStretchOwned, NamedByOwned, NotKeptOwned, NotKeptWhy, NotOnDisk, ProjectModel, Refusal, RuleSince, RunId, SetKeepRule, TrackId,
+    UnjudgedOwned, UserRefusal,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
 use super::judge_marks::Output;
 use super::keep_window::Why;
-use super::own_chains::{Items, OwnChain, OwnKey};
+use super::overview_make::Small;
+use super::own_chains::{Items, OwnChain, OwnKey, ToWrite};
 use super::own_files::OwnGuard;
+use super::piece_deleter::Job;
 use super::{ProjectInner, Written};
 use crate::error::{Refused, StoreError};
 use crate::judge::{JudgeNotice, JudgeNoticeWhat, KeepNow};
@@ -67,9 +72,8 @@ pub struct KeepRuleSet {
     /// recorded from now on goes as the rule says; [KeptBy::File] where the rule takes no effect yet. None for a rule that
     /// covers the whole track. Say it to the person who set the rule.
     pub kept_by: Option<KeptBy>,
-    /// The disk holds the whole window, where the rule asks for what is kept alone
-    /// ([KeepOnDisk::KeptWhileRecording](eventfull_core::KeepOnDisk::KeptWhileRecording)): a project in a file writes its tracks
-    /// whole.
+    /// The disk holds the whole window, as the rule asks for ([KeepOnDisk::Window](eventfull_core::KeepOnDisk::Window)) and the
+    /// project lies in a file: all that the track records is written. Else the window is in memory, and a stop loses it.
     pub writes_window: bool,
 }
 
@@ -112,6 +116,7 @@ impl ProjectInner {
             CallOwned::KeepRuleFrom(KeepRuleFrom { run, track, .. })
             | CallOwned::Dropped(DroppedOwned { run, track, .. })
             | CallOwned::JudgeMarks(JudgeMarksOwned { run, track, .. })
+            | CallOwned::HeldInMemory(HeldInMemory { run, track, .. })
                 if own(*run, *track) =>
             {
                 Err(StoreError::Refused(Refused::OwnApi { what: "the writer of a track with a keep rule" }))
@@ -173,7 +178,125 @@ impl ProjectInner {
             if !kept.is_some_and(|k| own.keep(k)) {
                 own.take_rules(model, None);
             }
+            let keys = if own.in_files() { own.keys() } else { Vec::new() };
+            drop(own);
+            for key in keys {
+                // one that can't be asked for here is with the next piece, or at the close
+                _ = self.write_kept(key);
+            }
         }
+    }
+
+    /// Have the pieces in memory of the track `key` that are to be on the disk moved to its folder, on a thread of its own.
+    fn write_kept(&self, key: OwnKey) -> Result<(), StoreError> {
+        let Some(to) = self.own_chains().take_to_write(key)? else {
+            return Ok(());
+        };
+        self.deleter.give(Job::moving((to.dir, to.held), to.seqs, Arc::downgrade(&to.told)))
+    }
+
+    /// The pieces in memory of each of run `run`'s tracks with a folder; none for a project in memory.
+    pub(crate) fn held_pieces(&self, run: RunId) -> std::collections::BTreeMap<TrackId, crate::held_pieces::HeldPieces> {
+        let own = self.own_chains();
+        let folders = own.of_run(run).filter_map(|(track, c)| Some((track, c.folder()?.held)));
+        folders.collect()
+    }
+
+    /// Say that no item of the track `key` from number `before` on is in memory before the next word of it, the track being
+    /// written up to `tick` and the first item that goes there now starting at `from`, or for None that none is in memory only; synced, as a stop must find it. False, and nothing said,
+    /// where no rule holds the track's items there.
+    pub(crate) fn hold_in_memory(&self, key: OwnKey, held: Option<(u64, Tick, Tick)>) -> Result<bool, StoreError> {
+        let (run, track) = (key.0, TrackId(key.1));
+        let mux = self.mux()?;
+        {
+            let mut w = self.lock();
+            let keep = w.model.state.runs.get(&run).map(|r| &r.keep);
+            let said = keep.and_then(|k| k.in_memory.get(&track));
+            let held = match held {
+                Some((before, from, tick)) => {
+                    let rule = keep.and_then(|k| k.rule(track)).map(|r| r.by);
+                    let Some(rule) = rule.or(said.map(|h| h.rule)) else {
+                        return Ok(false);
+                    };
+                    let from = said.map_or(from, |h| h.from);
+                    Some(InMemory { rule, before, from, tick })
+                }
+                None if said.is_none() => return Ok(true),
+                None => None,
+            };
+            self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::HeldInMemory(HeldInMemory { run, track, held }))?;
+        }
+        mux.sync().map_err(StoreError::Mux)?;
+        Ok(true)
+    }
+
+    /// Move all of the track `key` that is in memory to its folder, its chain being closed: piece by piece, each let go of here
+    /// once it is on the disk. The track reads as before meanwhile, as no lock is held.
+    ///
+    /// # Errors
+    ///
+    /// The disk refused: what is on it stays, and the rest is gone, as an entry says.
+    pub(crate) fn write_window(&self, key: OwnKey) -> Result<(), StoreError> {
+        let Some(to) = self.own_chains().get(key).and_then(OwnChain::folder) else {
+            return Ok(());
+        };
+        let moved = self.deleter.move_all((&to.dir, &to.held), Arc::downgrade(&to.told));
+        if moved.is_err() {
+            self.drop_unwritten(key)?;
+        }
+        self.hold_in_memory(key, None)?;
+        if moved.is_ok() {
+            self.give_rest(&to)?;
+        }
+        moved
+    }
+
+    /// Delete the file that stayed last in the folder of a closed chain while the window was in memory.
+    fn give_rest(&self, to: &ToWrite) -> Result<(), StoreError> {
+        let rest = to.told.take_let_go();
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.deleter.give(Job::of_closed(to.dir.clone(), rest, Arc::downgrade(&to.told)))
+    }
+
+    /// Let go of what the track `key` has in memory only, as the disk refused it.
+    fn drop_unwritten(&self, key: OwnKey) -> Result<(), StoreError> {
+        let (run, track) = (key.0, TrackId(key.1));
+        let said = self.with_run(run, |r| {
+            let by = r.keep.in_memory.get(&track)?.rule;
+            let rules = r.keep.rules.get(&track).map_or(&[][..], Vec::as_slice);
+            Some((by, rules.iter().find(|r| r.by == by).map(|r| r.rule.clone())))
+        });
+        let (by, rule) = said.flatten().unzip();
+        // one turned off since asks for no overview
+        let rule = rule.flatten().unwrap_or_else(|| KeepRule {
+            overview: false,
+            ..KeepRule::new(KeepWindow { age: None, bytes: None }, Bytes::new(0), Bytes::new(0))
+        });
+        let (seqs, left) = self.own_chains().get(key).map_or(Ok(Default::default()), |c| c.in_memory_only(&rule))?;
+        let mut overviews = self.make_overviews(key, &left);
+        let mux = self.mux()?;
+        {
+            let mut w = self.lock();
+            for pieces in left.chunks(DROPPED_SPANS_MAX) {
+                let by = by.ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
+                let made = pieces.iter().filter_map(|p| overviews.remove(&p.seq).flatten()).collect();
+                // the disk that refused the data may refuse a long overview too: the hole is told all the same
+                let overview = self.write_overview(&mux, &w.model, key, (made, Small::default())).ok().flatten();
+                let entry = DroppedOwned {
+                    run,
+                    track,
+                    rule: by,
+                    spans: pieces.iter().map(|p| p.gone).collect(),
+                    why: DropWhyOwned::NotOnDisk(NotOnDisk::DiskRefused),
+                    overview,
+                };
+                self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry))?;
+            }
+        }
+        mux.sync().map_err(StoreError::Mux)?;
+        self.own_chains().let_go(key, &seqs)
     }
 
     /// Give the chain of the track `key`, just made or taken up again, the rules it has.
@@ -223,6 +346,7 @@ impl ProjectInner {
     pub(crate) fn own_wrote(&self, key: OwnKey, seq: u64, items: Option<Items>) -> Result<(), StoreError> {
         self.own_chains().wrote(key, seq, items)?;
         self.drop_due(key)?;
+        self.write_kept(key)?;
         self.write_evicted()?;
         self.shared_bound().map_or(Ok(()), |bound| bound.enforce())
     }
@@ -428,6 +552,7 @@ impl ProjectInner {
         let own = self.own_chains();
         let key = (run, track.0);
         let (bytes, past) = own.holds(key)?;
+        let folder = own.get(key).and_then(OwnChain::folder);
         Some(KeepNow {
             rule,
             window: Bytes::new(bytes.saturating_sub(past.waiting + past.kept + past.without_rule)),
@@ -437,6 +562,9 @@ impl ProjectInner {
             judges: own.judge_marks(key),
             unjudged: Bytes::new(0),
             undeleted: own.get(key).and_then(|c| c.told().undeleted()),
+            in_memory: Bytes::new(folder.as_ref().map_or(Ok(0), |f| f.held.bytes()).unwrap_or(0)),
+            written: Bytes::new(folder.as_ref().map_or(0, |f| f.held.written())),
+            unwritten: folder.and_then(|f| f.told.unwritten()),
             is_stopped: own.is_stopped(key),
             around: AroundNow::default(),
         })

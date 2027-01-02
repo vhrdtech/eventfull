@@ -31,6 +31,7 @@ use crate::live::PieceHome;
 use crate::read::{ChainReader, NodeView, NumberBufs, ReadMode};
 use crate::sink::RunTapes;
 use crate::sources::{ChainPlace, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceFiles, ProjectPieces};
+use crate::track_folder::TrackFolder;
 
 /// Samples a node stands for at most while its track's overview is below its share.
 pub(crate) const NODE_SAMPLES_MAX: u64 = 1 << 18;
@@ -182,8 +183,13 @@ impl ToGo {
                 ProjectPieces::Memory(MemoryChain::one(home.tapes.clone(), place, Arc::clone(files), self.seq)?)
             }
             PieceHome::Folder(folder) => {
-                let path = folder.path_of(self.seq)?.ok_or(StoreError::NoLongerHeld { piece: self.seq })?;
-                ProjectPieces::File(PieceFiles::new(vec![path], Arc::clone(files)))
+                // memory first: a piece that moves meanwhile has its file by then
+                if let Some(held) = TrackFolder::one(folder.dir(), folder.held(), Arc::clone(files), self.seq)? {
+                    ProjectPieces::Track(held)
+                } else {
+                    let path = folder.path_of(self.seq)?.ok_or(StoreError::NoLongerHeld { piece: self.seq })?;
+                    ProjectPieces::File(PieceFiles::new(vec![path], Arc::clone(files)))
+                }
             }
             PieceHome::File(path) => ProjectPieces::File(PieceFiles::new(vec![path.clone()], Arc::clone(files))),
         };

@@ -181,6 +181,7 @@ impl StoreFiles for NotedFiles {
             path: path.to_path_buf(),
             notes: Arc::clone(&self.notes),
         };
+        let chain = super::OverHoles::new(chain);
         Ok(Box::new(match from {
             Some(from) => ChainFollower::over_from(chain, from, options.poll)?,
             None => ChainFollower::over(chain, options.start, options.poll)?,

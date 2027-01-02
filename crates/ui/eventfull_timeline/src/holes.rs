@@ -58,6 +58,7 @@ pub fn look(colors: &Colors, kind: HoleKind) -> HoleLook {
         HoleKind::Unjudged => (c.warn_bg, Some((Lean::Rising, c.warn)), Some(c.warn)),
         HoleKind::KeptFull => (c.stripe, Some((Lean::Crossed, c.warn)), Some(c.warn)),
         HoleKind::LetGo => (c.stripe, Some((Lean::Crossed, c.ink4)), Some(c.ink4)),
+        HoleKind::NotOnDisk => (c.error_bg, Some((Lean::Crossed, c.error)), Some(c.error)),
     };
     HoleLook { fill, hatch, edges, word: Absence::Hole(kind).word() }
 }

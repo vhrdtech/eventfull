@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use eventfull_core::{DROP_BATCH_PIECES, DROP_BATCH_TIME, FactRef, KeepRule, KeepWindow, OnHungJudge, OnKeptFull, RuleSince};
+use eventfull_core::{DROP_BATCH_PIECES, DROP_BATCH_TIME, FactRef, KeepOnDisk, KeepRule, KeepWindow, OnHungJudge, OnKeptFull, RuleSince};
 use eventfull_time::{Clock, Tick, TickSpan};
 use exact_units::{Bytes, Rounding};
 
@@ -142,6 +142,11 @@ pub(crate) struct Held<'a> {
     pub judges: &'a Judges,
 }
 
+/// The ticks that the items of `piece` lie in, up to the piece after it; None for one without an item.
+fn ticks_of(piece: &OwnPiece) -> Option<TickSpan> {
+    Some(dropped_span(piece.items?, piece.bytes, piece.next_start)?.span)
+}
+
 impl Keeping {
     pub(crate) fn new(clock: Option<Clock>, in_files: bool) -> Self {
         Self { clock, in_files, ..Self::default() }
@@ -199,11 +204,13 @@ impl Keeping {
         let Some(rule) = self.rules.last() else {
             return (piece_bytes, i64::MAX);
         };
-        let max = if self.in_files {
+        let holds_in_memory = self.holds_in_memory();
+        let max = if self.in_files && !holds_in_memory {
             FILE_PIECE_BYTES_MAX
         } else {
             KEPT_PIECE_BYTES_MAX
         };
+        let piece_bytes = if holds_in_memory { piece_bytes.min(max) } else { piece_bytes };
         let of_window = |b: u64| (b / PIECES_OF_WINDOW).clamp(KEPT_PIECE_BYTES_MIN, max);
         let window = rule.rule.window;
         let bytes = window.bytes.map_or(piece_bytes, |b| of_window(b.get()));
@@ -262,11 +269,26 @@ impl Keeping {
 
     /// Whether a stretch kept, or let go less than a window ago, touches `piece`.
     fn is_kept(&self, piece: &OwnPiece) -> bool {
-        let Some(span) = piece.items.and_then(|i| dropped_span(i, piece.bytes, piece.next_start)).map(|s| s.span) else {
-            return false;
-        };
+        let Some(span) = ticks_of(piece) else { return false };
+        self.is_held(span) || self.let_go.iter().any(|l| l.span.overlaps(span))
+    }
+
+    /// Whether a stretch kept now touches `span`.
+    fn is_held(&self, span: TickSpan) -> bool {
         let next = self.held.get(self.held.partition_point(|h| h.end() <= span.start() && !h.is_instant()));
-        next.is_some_and(|h| h.overlaps(span)) || self.let_go.iter().any(|l| l.span.overlaps(span))
+        next.is_some_and(|h| h.overlaps(span))
+    }
+
+    /// Whether the rule in force holds the window in memory, and has only what is kept in the track's folder.
+    pub(crate) fn holds_in_memory(&self) -> bool {
+        self.in_files && self.rules.last().is_some_and(|r| r.rule.disk == KeepOnDisk::KeptWhileRecording)
+    }
+
+    /// Whether `piece`, finished, is to be a file now: no piece is made in memory any more, a stretch kept touches it, or no rule
+    /// covers it.
+    pub(crate) fn is_for_disk(&self, piece: &OwnPiece) -> bool {
+        let is_bare = |items| self.over(piece, items).is_empty();
+        !self.holds_in_memory() || piece.items.is_some_and(is_bare) || ticks_of(piece).is_some_and(|s| self.is_held(s))
     }
 
     /// Whether a judge has not passed `piece` yet.

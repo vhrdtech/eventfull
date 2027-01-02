@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use ww_tape::ByteSource;
-use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
+use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions, LocalChain};
 #[cfg(any(unix, windows))]
 use ww_tape_fs::mapped::{MapError, MappedTape};
 use ww_tape_fs::{FileSource, FsError};
@@ -39,7 +39,7 @@ mod view;
 mod wait;
 
 pub use away::{LinkError, NotHere};
-pub use grown::FollowChain;
+pub use grown::{FollowChain, OverHoles};
 #[cfg(any(unix, windows))]
 pub use grown::{MapChunk, MapTape};
 #[cfg(feature = "fakes")]
@@ -333,9 +333,10 @@ impl StoreFiles for FileSystem {
     }
 
     fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError> {
+        let chain = OverHoles::new(LocalChain::new(path, options.tapes));
         Ok(Box::new(match from {
-            Some(from) => ChainFollower::from_checkpoint(path, options, from)?,
-            None => ChainFollower::new(path, options)?,
+            Some(from) => ChainFollower::over_from(chain, from, options.poll)?,
+            None => ChainFollower::over(chain, options.start, options.poll)?,
         }))
     }
 

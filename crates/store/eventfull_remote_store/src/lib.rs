@@ -43,7 +43,9 @@ use std::time::Duration;
 
 #[cfg(any(unix, windows))]
 use eventfull_store::MapTape;
-use eventfull_store::{FileId, FileKind, FileStat, FollowChain, LinkError, Listing, OnArrival, ReadView, StoreFile, StoreFiles, Volume};
+use eventfull_store::{
+    FileId, FileKind, FileStat, FollowChain, LinkError, Listing, OnArrival, OverHoles, ReadView, StoreFile, StoreFiles, Volume,
+};
 use ww_tape_fs::FsError;
 use ww_tape_fs::follow::{ChainFollower, FollowError, FollowFrom, FollowOptions};
 #[cfg(any(unix, windows))]
@@ -302,7 +304,7 @@ impl StoreFiles for RemoteStoreFiles {
     }
 
     fn follow(&self, path: &Path, options: FollowOptions, from: Option<FollowFrom>) -> Result<Box<dyn FollowChain>, FollowError> {
-        let chain = RemoteStoreChain::new(&self.0, path, options.tapes)?;
+        let chain = OverHoles::new(RemoteStoreChain::new(&self.0, path, options.tapes)?);
         Ok(Box::new(match from {
             Some(from) => ChainFollower::over_from(chain, from, options.poll)?,
             None => ChainFollower::over(chain, options.start, options.poll)?,

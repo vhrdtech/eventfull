@@ -275,6 +275,34 @@ pub struct MarkOfJudge<'i> {
     pub mark: Option<Tick>,
 }
 
+/// Which data of track `track` of run `run` is held in memory only, in place of what an earlier one says of the track. Nothing
+/// undoes it.
+///
+/// A writer stopped by a crash leaves it: whoever opens the project next knows by it that what is missing was never in a file,
+/// and that the numbers before [InMemory::before] may have been given out.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct HeldInMemory {
+    pub run: RunId,
+    pub track: TrackId,
+    /// None once all that is left of the track is in its files.
+    pub held: Option<InMemory>,
+}
+
+/// Data of a track that its keep rule holds in memory: the window, and what waits to be written or to go
+/// ([KeepOnDisk::KeptWhileRecording]).
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct InMemory {
+    /// The entry that put the rule in force.
+    pub rule: FactRef,
+    /// No item or sample numbered from here on is recorded before the next [HeldInMemory] of the track. Most of the numbers
+    /// before it may never have been given out: a writer says it ahead, so that it need not for every chunk.
+    pub before: u64,
+    /// Where the first item started that was held in memory since the track has data there.
+    pub from: Tick,
+    /// How far the track had got when this was written.
+    pub tick: Tick,
+}
+
 /// Data of track `track` of run `run` that goes by rule `rule`, for the reason `why`. Nothing undoes it.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Dropped<'i> {
@@ -317,6 +345,19 @@ pub enum DropWhy<'i> {
     KeptFull(Bytes<u64>),
     /// It was kept, and went for newer stretches at [KeepRule::kept_max], given here.
     LetGo(Bytes<u64>),
+    /// It was held in memory only ([HeldInMemory]) and never reached a file, kept or not.
+    #[since = "w4.31"]
+    NotOnDisk(NotOnDisk),
+}
+
+/// Why data held in memory never reached a file.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum NotOnDisk {
+    /// Its writer stopped without closing the run: a crash, a kill or a power cut. Found at the next open to write, so how much
+    /// it was is not known: [DroppedSpan::end] is the most there can have been, and [DroppedSpan::bytes] is 0.
+    WriterStopped,
+    /// The disk refused it while the run was closed: it was full, or failed.
+    DiskRefused,
 }
 
 /// The judges that were behind.
@@ -416,6 +457,9 @@ pub enum KeepRefusal {
     /// The overview of a [Dropped] is not one, or takes the place of a part that is not there.
     #[since = "w4.30"]
     BadOverview,
+    /// No [HeldInMemory] in force says that the rule named holds items from `first` on in memory.
+    #[since = "w4.31"]
+    NotInMemory { first: u64 },
 }
 
 /// A setting of a [KeepRule] that may not be 0.

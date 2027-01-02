@@ -94,12 +94,14 @@ impl OwnEvents {
         if of_rules || self.chain.cut_due(Some(head.track_number.get()), shared.describe_len.load(Ordering::Acquire)) {
             self.end_tree()?;
             match &mut self.pieces {
-                Some(p) => p.cut(&mut self.chain)?,
+                Some(p) => p.cut(&mut self.chain, head.first_item.get())?,
                 None => self.chain.cut()?,
             }
         }
         shared.sync_stream(&mut self.chain)?;
-        self.pieces.as_mut().map_or(Ok(()), |p| p.before_chunk(head.first_item.get(), starts.0))
+        let first = head.first_item.get();
+        let items = (first, first + u64::from(head.count));
+        self.pieces.as_mut().map_or(Ok(()), |p| p.before_chunk(&self.chain, items, starts.0))
     }
 
     /// End the item tree of the piece being written, its blocks deferred into the piece.

@@ -19,6 +19,7 @@ use super::{ModelRead, ProjectInner, ProjectOptions};
 use crate::describe::{Described, TrackOwner};
 use crate::error::StoreError;
 use crate::files::FileSystem;
+use crate::held_pieces::HeldPieces;
 use crate::read::project_index::ProjectIndex;
 use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
@@ -100,7 +101,7 @@ pub(crate) fn described(place: &StreamPlace, open: &Arc<OpenFiles>, owner: Owner
 /// The chain at `place`, a run's of `owner`, opened to read.
 pub(super) fn stream(place: &StreamPlace, open: &Arc<OpenFiles>, owner: OwnerId) -> Result<ChainReader<ProjectPieces>, StoreError> {
     // of one owner: read as it is, no index of it filed for other readers
-    ChainReader::open_indexed(place.pieces(open)?, ReadMode::Prefix, TrackOwner::Of(owner), &[None])
+    ChainReader::open_indexed(place.pieces(open, HeldPieces::default())?, ReadMode::Prefix, TrackOwner::Of(owner), &[None])
 }
 
 impl ProjectInner {

@@ -41,12 +41,14 @@ struct Told {
     items: Gone,
     /// No entry comes any more: the run is closed
     is_all: bool,
+    /// What is missing may be in the memory of the process that writes the track, or was until it stopped: no one lost it yet
+    in_memory: bool,
 }
 
 impl Told {
-    fn new(spans: Vec<DroppedSpan>, is_all: bool) -> Self {
+    fn new(spans: Vec<DroppedSpan>, (is_all, in_memory): (bool, bool)) -> Self {
         let items = spans.iter().map(|s| (s.first, s.end)).collect();
-        Self { spans, items, is_all }
+        Self { spans, items, is_all, in_memory }
     }
 
     /// Whether `chunk` lies in a hole. One of a bank in which no signal changed has no item: the ticks tell.
@@ -123,7 +125,7 @@ impl<P: PieceSources> ChainReader<P> {
             hole.gone = said.with(missing.iter().map(|m| m.items)).behind(front);
             hole.lost = missing
                 .iter()
-                .filter(|m| !m.is_named && (m.is_closed || told.is_all))
+                .filter(|m| !told.in_memory && !m.is_named && (m.is_closed || told.is_all))
                 .flat_map(|m| told.items.left_of(m.items).into_iter().map(|items| (m.piece, items)))
                 .collect();
             let gone: BTreeSet<usize> = gone.iter().map(|c| c.piece).collect();
@@ -210,10 +212,13 @@ impl RunReader {
     /// Take what the project's entries say that keep rules let go of, for the chains in files.
     pub(crate) fn set_rule_holes(&mut self, state: &RunState) {
         let is_all = state.is_closed();
+        let in_memory = |track: &TrackId| !is_all && state.keep.in_memory.contains_key(track);
         for (track, holes) in &state.keep.holes {
             let chain = self.streams.get_mut(track).unwrap_or(&mut self.events);
             if !chain.sources.in_memory() {
-                chain.rule_holes.set(*track, Told::new(holes.iter().map(|h| h.gone).collect(), is_all));
+                chain
+                    .rule_holes
+                    .set(*track, Told::new(holes.iter().map(|h| h.gone).collect(), (is_all, in_memory(track))));
             }
         }
         // a folder's pieces may be missing where no entry says why
@@ -222,7 +227,7 @@ impl RunReader {
             .iter_mut()
             .filter(|(t, c)| c.sources.numbers_pieces() && !state.keep.holes.contains_key(t));
         for (track, chain) in folders {
-            chain.rule_holes.set(*track, Told::new(Vec::new(), is_all));
+            chain.rule_holes.set(*track, Told::new(Vec::new(), (is_all, in_memory(track))));
         }
     }
 

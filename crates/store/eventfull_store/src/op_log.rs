@@ -23,6 +23,10 @@ pub enum FileOp {
     Truncate(u64),
     Sync,
     Remove,
+    /// Named so, in place of any file there. The disk may have the old name until the folder is synced.
+    Rename(PathBuf),
+    /// The names in the folder are on the disk.
+    SyncFolder,
 }
 
 /// What a stop takes with it beside what came after it.
@@ -30,7 +34,7 @@ pub enum FileOp {
 pub enum Loses {
     /// Nothing: the process was killed.
     Nothing,
-    /// What was written and not synced; a new file keeps its name, and a delete stays.
+    /// What was written and not synced, and new names whose folder was not synced; a new file keeps its name, and a delete stays.
     Unsynced,
     /// As [Self::Unsynced], and deletes since the last new file: they come back.
     UnsyncedAndDeletes,
@@ -78,6 +82,8 @@ pub(crate) fn note(path: &Path, doing: Doing<'_>) -> Result<()> {
         Doing::Truncate(len) => FileOp::Truncate(len),
         Doing::Sync => FileOp::Sync,
         Doing::Remove => FileOp::Remove,
+        Doing::Rename(to) => FileOp::Rename(to.to_path_buf()),
+        Doing::SyncFolder => FileOp::SyncFolder,
     };
     if log.refuses_deletes && op == FileOp::Remove {
         return Err(Error::other("another program holds the file"));
@@ -134,7 +140,7 @@ impl OpLog {
     /// Write the files as a stop after the first `count` operations leaves them, to the new folder `to`.
     pub fn stop_after(&self, count: usize, loses: Loses, to: &Path) -> Result<()> {
         let ops: Vec<_> = self.held().ops.iter().take(count).cloned().collect();
-        let mut files: BTreeMap<&Path, File> = BTreeMap::new();
+        let mut files: BTreeMap<&Path, File<'_>> = BTreeMap::new();
         let mut deleted: BTreeSet<&Path> = BTreeSet::new();
         for (path, op) in &ops {
             if *op == FileOp::Create {
@@ -143,9 +149,21 @@ impl OpLog {
                 deleted.clear();
                 continue;
             }
+            if *op == FileOp::SyncFolder {
+                for (_, file) in files.iter_mut().filter(|(at, _)| at.parent() == Some(path)) {
+                    file.before = None;
+                }
+                deleted.retain(|at| at.parent() != Some(path));
+                continue;
+            }
+            if let FileOp::Rename(to) = op {
+                let file = files.remove(path.as_path()).ok_or_else(|| Error::other("a file never made is renamed"))?;
+                files.insert(to, File { before: Some(path), ..file });
+                continue;
+            }
             let file = files.get_mut(path.as_path()).ok_or_else(|| Error::other("an operation on a file never made"))?;
             match op {
-                FileOp::Create => {}
+                FileOp::Create | FileOp::Rename(_) | FileOp::SyncFolder => {}
                 FileOp::Append(bytes) => file.bytes.extend_from_slice(bytes),
                 FileOp::Truncate(len) => file.bytes.truncate(usize::try_from(*len).map_err(Error::other)?),
                 FileOp::Sync => file.synced = file.bytes.len(),
@@ -164,6 +182,7 @@ impl OpLog {
             if file.is_gone && !is_back {
                 continue;
             }
+            let path = file.before.filter(|_| loses != Loses::Nothing).unwrap_or(path);
             let copy = to.join(path.strip_prefix(&self.root).map_err(Error::other)?);
             copy.parent().map_or(Ok(()), std::fs::create_dir_all)?;
             std::fs::write(&copy, file.bytes.get(..len).unwrap_or_default())?;
@@ -177,9 +196,11 @@ impl OpLog {
 }
 
 #[derive(Default)]
-struct File {
+struct File<'a> {
     bytes: Vec<u8>,
     /// Bytes as of its last sync
     synced: usize,
     is_gone: bool,
+    /// The name the disk has for it, until its folder is synced
+    before: Option<&'a Path>,
 }

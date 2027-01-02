@@ -81,6 +81,14 @@ pub struct KeepNow {
     pub unjudged: Bytes<u64>,
     /// Files of pieces let go of that could not be deleted; they are tried again.
     pub undeleted: Option<Undeleted>,
+    /// What lies in memory only, the piece being written with it: a stop loses it. Nothing for a track of a memory store, and none
+    /// where the disk holds the window ([KeepOnDisk::Window](eventfull_core::KeepOnDisk::Window)). While the run is closed it is
+    /// what is left to write.
+    pub in_memory: Bytes<u64>,
+    /// What moved from memory to files since the track was opened to write, those let go of later with it.
+    pub written: Bytes<u64>,
+    /// Pieces to be on the disk that it refused; they are tried again.
+    pub unwritten: Option<Unwritten>,
     /// The run takes no more data: a judge was behind by all that the rule allows, and the rule says to stop then.
     pub is_stopped: bool,
     /// What came of keeping the data around what decoders marked ([KeepRule::around]).
@@ -91,6 +99,15 @@ pub struct KeepNow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Undeleted {
     /// Their numbers in the track's folder, oldest first: the first is the one whose delete failed.
+    pub pieces: Vec<u64>,
+    /// Why, for people.
+    pub why: String,
+}
+
+/// Pieces that a kept stretch holds and that could not be written to the track's folder: they are in memory still.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unwritten {
+    /// Their numbers, oldest first: the first is the one whose write failed.
     pub pieces: Vec<u64>,
     /// Why, for people.
     pub why: String,

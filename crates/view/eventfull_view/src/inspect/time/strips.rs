@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn each_kind_of_hole_has_its_count_and_its_words() {
-        let span = TickSpan::new(Tick(0), Tick(100)).expect("ordered");
+        let span = TickSpan::new(Tick(0), Tick(110)).expect("ordered");
         let gone = Eviction {
             span,
             bytes_max: exact_units::Bytes::new(1_000),
@@ -349,6 +349,7 @@ mod tests {
             dropped(KeepHoleWhy::Unjudged(limit)),
             dropped(KeepHoleWhy::KeptFull(limit)),
             dropped(KeepHoleWhy::LetGo(limit)),
+            dropped(KeepHoleWhy::NotOnDisk(eventfull_core::NotOnDisk::WriterStopped)),
         ];
         let holes: Vec<Hole> = (0_i64..).zip(whys).map(|(k, why)| hole(k * 10, k * 10 + 5, why)).collect();
         let counts = counts(&holes, &clock(), Some(span));

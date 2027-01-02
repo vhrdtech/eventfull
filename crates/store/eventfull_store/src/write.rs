@@ -418,6 +418,7 @@ fn remove_unread_folder(path: &std::path::Path) -> Result<(), StoreError> {
         Err(e) if crate::layout::Missing::missing(&e) => return Ok(()),
         Err(e) => return Err(crate::error::fs_err(e)),
     };
+    crate::held_pieces::remove_parts(path)?;
     for piece in pieces {
         std::fs::remove_file(&piece.path).map_err(crate::error::io(failed, &piece.path))?;
     }
@@ -815,6 +816,12 @@ impl Shared {
         let core = self.core();
         core.describe.records_since(from, out)?;
         Ok(core.describe.seen())
+    }
+
+    /// [Self::describe_since] for a drop, which must not panic: None where a panic left the shared chain in no state to trust.
+    pub(crate) fn describe_since_at_drop(&self, from: Seen, out: &mut Vec<Vec<u8>>) -> Option<Result<Seen, StoreError>> {
+        let core = self.core.held_unless_poisoned()?;
+        Some(core.describe.records_since(from, out).map(|()| core.describe.seen()))
     }
 
     /// The tracks that the project file defines, not a stream file of their own.
@@ -1325,7 +1332,8 @@ impl Shared {
         let piece_bytes = crate::project::own_files::piece_bytes(&self.options);
         let (chain, path) = self.add_beside(def, note, Some(piece_bytes))?;
         let (project, clock, late_of) = self.of_own_chain(def);
-        let home = PieceHome::Folder(crate::live::FolderPieces::new(Arc::clone(project.through()), path.clone(), self.marks()));
+        let folder = crate::live::FolderPieces::new(Arc::clone(project.through()), path.clone(), self.marks());
+        let home = PieceHome::Folder(folder.with_held(chain.held_pieces()));
         let ask = OwnAsk {
             key,
             home: home.clone(),
@@ -1787,6 +1795,11 @@ impl Shared {
             }
         }
         let project = Arc::clone(self.core().project.project());
+        // minutes of a fast track may be in memory: the run reads on while they are written
+        let in_folders: Vec<TrackId> = project.own_chains().of_run(self.id).map(|(t, _)| t).collect();
+        for track in in_folders {
+            failed.of(project.write_window((self.id, track.0)));
+        }
         failed.of(project.save_marks_of(self.id));
         let mut core = self.core();
         if let Some(log) = self.log_at() {

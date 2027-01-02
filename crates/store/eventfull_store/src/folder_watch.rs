@@ -16,6 +16,8 @@ pub(crate) struct FolderWatch {
     folder: FolderPieces,
     /// The piece files there
     there: BTreeSet<u64>,
+    /// The pieces that the walk read
+    read: BTreeSet<u64>,
     /// The items that entries name as let go of
     named: Gone,
     /// The pieces that closes name as removed
@@ -27,26 +29,41 @@ pub(crate) struct FolderWatch {
     /// The newest piece the walk read, and whether it passed one over since the last look
     newest: Option<u64>,
     has_passed: bool,
+    /// The writer may have what is missing in memory
+    in_memory: bool,
+}
+
+/// What a look at a folder gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settled {
+    Same,
+    Changed,
+    /// A piece came behind the place where the walk is: the folder is to be walked anew
+    CameBetween,
 }
 
 impl FolderWatch {
-    pub(crate) fn new(folder: FolderPieces) -> Self {
+    /// A watch of `folder`, which holds the pieces `there` before the walk begins.
+    pub(crate) fn new(folder: FolderPieces, there: BTreeSet<u64>) -> Self {
         Self {
             folder,
-            there: BTreeSet::new(),
+            there,
+            read: BTreeSet::new(),
             named: Gone::default(),
             removed: Gone::default(),
             unnamed: Gone::default(),
             is_unsure: false,
             newest: None,
             has_passed: true,
+            in_memory: false,
         }
     }
 
     /// The walk reads piece `seq` now.
     pub(crate) fn at_piece(&mut self, seq: u64) {
         self.has_passed |= self.newest.is_some_and(|n| n + 1 != seq);
-        self.newest = Some(seq);
+        self.newest = self.newest.max(Some(seq));
+        self.read.insert(seq);
     }
 
     /// A close names the pieces of `holes` as removed, each from its first to its last.
@@ -55,13 +72,21 @@ impl FolderWatch {
     }
 
     /// Look at the folder after a walk: the chunks of `sealed` whose piece is gone, or whose items entries name as `named`, leave it.
-    /// Whether anything changed.
-    pub(crate) fn settle(&mut self, sealed: &mut ChunkList, named: Gone) -> Result<bool, StoreError> {
+    /// With `in_memory` an entry says that the writer has pieces in memory that it may write later, or never: what is missing is not
+    /// there, and not lost.
+    pub(crate) fn settle(&mut self, sealed: &mut ChunkList, named: Gone, in_memory: bool) -> Result<Settled, StoreError> {
         let there: BTreeSet<u64> = self.folder.listed()?.iter().map(|f| f.seq).collect();
+        let came = |seq: &u64| !self.there.contains(seq) && !self.read.contains(seq);
+        if self.newest.is_some_and(|newest| there.range(..newest).any(came)) {
+            return Ok(Settled::CameBetween);
+        }
+        self.read.retain(|seq| there.contains(seq));
+        self.has_passed |= self.in_memory != in_memory;
+        self.in_memory = in_memory;
         let same = self.there.is_subset(&there) && self.named == named && !self.has_passed && !self.is_unsure;
         self.there = there;
         if same {
-            return Ok(false);
+            return Ok(Settled::Same);
         }
         (self.named, self.has_passed) = (named, false);
         let mut gone = BTreeSet::new();
@@ -87,7 +112,7 @@ impl FolderWatch {
         sealed.drop_between(|seq| gone.contains(&seq));
         let said = self.said(&sealed.gaps());
         sealed.tell_gaps(&said);
-        Ok(true)
+        Ok(Settled::Changed)
     }
 
     /// The items in `gaps` that were let go of, as far as it is known now.
@@ -102,6 +127,10 @@ impl FolderWatch {
             said.extend(self.named.part_of(gap.items));
             let left = self.named.left_of(gap.items);
             let is_file_missing = (pieces.0..pieces.1).any(|seq| !self.there.contains(&seq));
+            if is_file_missing && self.in_memory {
+                said.extend(left);
+                continue;
+            }
             if is_file_missing {
                 fresh.extend(left.iter().flat_map(|items| self.unnamed.left_of(*items)));
             }

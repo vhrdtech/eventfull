@@ -155,6 +155,8 @@ pub(crate) struct SeriesTrack {
     grid: SeriesGrid,
     /// The first sample on [Self::grid] at its scale
     grid_from: u64,
+    /// The grid is that of a reopen behind samples lost from memory, and no chunk and no summary names it yet
+    is_grid_unnamed: bool,
     open: Box<dyn AnyOpen>,
     /// Its own chain; None in the shared chain
     own: Option<Own>,
@@ -204,6 +206,7 @@ impl SeriesTrack {
             next_index,
             grid,
             grid_from,
+            is_grid_unnamed: grid_from == next_index,
             open,
             own: None,
             out: None,
@@ -263,7 +266,7 @@ impl SeriesTrack {
         if of_rules || own.chain.cut_due(Some(own.chain.track().get()), shared.describe_len.load(Ordering::Acquire)) {
             own.summaries.restart(&mut own.chain.out()?, None)?;
             match own.of.pieces() {
-                Some(p) => p.cut(&mut own.chain)?,
+                Some(p) => p.cut(&mut own.chain, self.next_index)?,
                 None => own.chain.cut()?,
             }
             shared.sync_stream(&mut own.chain)?;
@@ -271,7 +274,7 @@ impl SeriesTrack {
         }
         shared.sync_stream(&mut own.chain)?;
         match (own.of.pieces(), ticks) {
-            (Some(p), Some((first, _))) => p.before_chunk(self.next_index, first),
+            (Some(p), Some((first, _))) => p.before_chunk(&own.chain, (self.next_index, self.next_index + self.open.open_frames()), first),
             _ => Ok(()),
         }
     }
@@ -412,12 +415,16 @@ impl SeriesTrack {
         if g == current {
             return Ok(());
         }
-        if self.next_index == 0 {
-            // no sample yet: nothing names the first grid, the new one takes its place
-            g.chunk_ticks(self.period, ww_tape::ItemNum::ZERO, 1).map_err(series_err)?;
+        if self.next_index == 0 || self.is_grid_unnamed && self.next_index == self.grid_from {
+            // no sample yet: nothing names the grid, the new one takes its place
+            let first = self.next_index;
+            g.chunk_ticks(self.period, ww_tape::ItemNum::new(first), 1).map_err(series_err)?;
+            if first > 0 && g.grid_tick < current.grid_tick {
+                return Err(series_err(SeriesError::GridTooClose { first_item: ww_tape::ItemNum::new(first) }));
+            }
             self.grid = g;
-            self.open.restart(0, g);
-            let start = self.start_at(0);
+            self.open.restart(first, g);
+            let start = self.start_at(first);
             // the project's mux takes the grid from each chunk's head
             if let Some(own) = self.own.as_mut() {
                 own.summaries.begin(start)?;
@@ -440,6 +447,7 @@ impl SeriesTrack {
         }
         self.grid = g;
         self.grid_from = first_item;
+        self.is_grid_unnamed = false;
         self.open.restart(first_item, g);
         let start = self.start_at(first_item);
         let told = self.told();
@@ -588,6 +596,7 @@ impl SeriesWriter {
             next_index: 0,
             grid,
             grid_from: 0,
+            is_grid_unnamed: true,
             open,
             own: None,
             out: None,

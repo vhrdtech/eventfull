@@ -396,7 +396,8 @@ impl NoDataCard<'static> {
             | HoleKind::PastWindow
             | HoleKind::Unjudged
             | HoleKind::KeptFull
-            | HoleKind::LetGo => Lead::Lost,
+            | HoleKind::LetGo
+            | HoleKind::NotOnDisk => Lead::Lost,
             HoleKind::Gap => Lead::NoData,
         };
         let title = if unknown { "Value unknown" } else { kind.title() };
@@ -416,7 +417,8 @@ impl NoDataCard<'static> {
         match why {
             HoleWhy::Evicted(e) => rows.push(size("limit", e.bytes_max.get())),
             // the sentence has the rule's limit; what several holes held together is not known here
-            HoleWhy::Dropped(h) if mark.joined == 0 => rows.push(size("held", h.bytes.get())),
+            // after a crash nobody knows how much it was
+            HoleWhy::Dropped(h) if mark.joined == 0 && h.bytes.get() > 0 => rows.push(size("held", h.bytes.get())),
             _ => {}
         }
         if mark.joined > 0 {

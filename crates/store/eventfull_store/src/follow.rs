@@ -71,7 +71,7 @@ use crate::error::{Refused, StoreError};
 use crate::file_hold::Hold;
 use crate::files::away::whole;
 use crate::files::{FileId, ReadView, StoreFiles};
-use crate::folder_watch::FolderWatch;
+use crate::folder_watch::{FolderWatch, Settled};
 use crate::hidden::Hidden;
 use crate::keep_hole::Gone;
 use crate::live::{ChunkList, ChunkLoc, FolderPieces, OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot};
@@ -249,6 +249,10 @@ impl StreamFollow {
         let identity_now = |path: &Path| if is_folder { Ok(None) } else { id_at(&**files, path) };
         let path = place.path().to_path_buf();
         let before = identity_now(&path)?;
+        let folder = is_folder.then(|| FolderPieces::new(Arc::clone(files), path.clone(), marks));
+        // before the walk: one that comes behind its place is met later
+        let there = folder.as_ref().and_then(|f| f.listed().ok()).unwrap_or_default();
+        let there = there.iter().map(|f| f.seq).collect();
         // an index that is away is waited for: the walk from the first block would ask for the whole file
         let seed = whole(|| Ok(stream_seed(files, place)))?;
         // the seed is of the file the walk opens, or it is not used
@@ -272,11 +276,10 @@ impl StreamFollow {
             }
             None => (follow(FollowStart::First, None)?, None, Vec::new()),
         };
-        let folder = is_folder.then(|| FolderPieces::new(Arc::clone(files), path.clone(), marks));
         Ok(Self {
             chain: ChainWalk::new(chain),
             through: Arc::clone(files),
-            watch: folder.clone().map(FolderWatch::new),
+            watch: folder.clone().map(|f| FolderWatch::new(f, there)),
             home: folder.map_or_else(|| PieceHome::File(path.clone()), PieceHome::Folder),
             path,
             identity,
@@ -344,23 +347,29 @@ impl StreamFollow {
     }
 
     /// Of a folder: the chunks of `track` of `tracks` that are gone from it, or that entries name as `named`, leave it. Whether any
-    /// did.
+    /// did, or that the folder is to be read anew.
     fn let_gone_go(
         &mut self,
         track: TrackId,
         tracks: &mut BTreeMap<TrackId, FollowedTrack>,
-        named: impl FnOnce() -> Gone,
-    ) -> Result<bool, StoreError> {
+        named: impl FnOnce() -> (Gone, bool),
+    ) -> Result<StreamRead, StoreError> {
         // removed by a prune or a compact, which the project file tells next
         if !self.is_there() {
-            return Ok(false);
+            return Ok(StreamRead::On(false));
         }
         let Some((w, t)) = self.watch.as_mut().zip(tracks.get_mut(&track)) else {
-            return Ok(false);
+            return Ok(StreamRead::On(false));
         };
-        let changed = w.settle(&mut t.sealed, named())?;
-        t.version += u64::from(changed);
-        Ok(changed)
+        let (named, in_memory) = named();
+        match w.settle(&mut t.sealed, named, in_memory)? {
+            Settled::Same => Ok(StreamRead::On(false)),
+            Settled::Changed => {
+                t.version += 1;
+                Ok(StreamRead::On(true))
+            }
+            Settled::CameBetween => Ok(StreamRead::Replaced),
+        }
     }
 
     /// Whether the track has a folder now that was looked for as a stream file, before its writer made either.
@@ -616,9 +625,11 @@ impl RunFollow {
         }
         let through = project.through();
         let named = |id: TrackId| {
-            let holes =
-                |r: &eventfull_core::RunState| r.keep.holes.get(&id).map(|h| h.iter().map(|h| (h.gone.first, h.gone.end)).collect());
-            project.with_run(self.run, holes).flatten().unwrap_or_default()
+            let of = |r: &eventfull_core::RunState| {
+                let holes = r.keep.holes.get(&id).map(|h| h.iter().map(|h| (h.gone.first, h.gone.end)).collect());
+                (holes.unwrap_or_default(), r.keep.in_memory.contains_key(&id))
+            };
+            project.with_run(self.run, of).unwrap_or_default()
         };
         for c in self.described.manifest.keys() {
             let ChainRef::Stream(id) = *c else { continue };
@@ -640,9 +651,9 @@ impl RunFollow {
                     Ok(false) => s.refresh((self.run, id.0), &mut self.tracks, verdicts, passed),
                     Err(e) => Err(e),
                 };
-                let read = read.and_then(|read| {
-                    changed |= s.let_gone_go(*id, &mut self.tracks, || named(*id))?;
-                    Ok(read)
+                let read = read.and_then(|read| match (read, s.let_gone_go(*id, &mut self.tracks, || named(*id))?) {
+                    (StreamRead::On(took), StreamRead::On(went)) => Ok(StreamRead::On(took | went)),
+                    _ => Ok(StreamRead::Replaced),
                 });
                 // the counts only grow while the file is followed: their sum changes with any of them
                 self.stream_defs += s.described.changes() - before;

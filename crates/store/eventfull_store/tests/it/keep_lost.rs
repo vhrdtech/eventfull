@@ -10,7 +10,7 @@ use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
 use crate::common;
-use crate::keep_window::{MIB, begin, begin_with, push, rx_id, set, window};
+use crate::keep_window::{MIB, begin, begin_with, push, rx_id, set, window_on_disk};
 
 pub(crate) fn open(root: &Path) -> Store {
     Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("the project")
@@ -33,7 +33,7 @@ pub(crate) fn pieces(root: &Path, run: RunId) -> Vec<u64> {
     seqs
 }
 
-fn piece(root: &Path, run: RunId, seq: u64) -> PathBuf {
+pub(crate) fn piece(root: &Path, run: RunId, seq: u64) -> PathBuf {
     folder(root, run).join(format!("{seq:08}.wwt"))
 }
 
@@ -63,7 +63,7 @@ fn a_follower_counts_a_removed_file_as_lost() {
         let mut w = begin_with(&store, EventsChain::Pieces, options);
         let run = w.id();
         if has_rule {
-            set(&store, run, rx_id(), Some(window(None, Some(3 * MIB))));
+            set(&store, run, rx_id(), Some(window_on_disk(None, Some(3 * MIB))));
         }
         push(&mut w, 0, 9000);
         w.seal_all().expect("sealed");
@@ -104,7 +104,7 @@ fn no_file_goes_whose_entry_is_not_synced() {
     let store = open(root.path());
     let mut w = begin(&store);
     let run = w.id();
-    set(&store, run, rx_id(), Some(window(None, Some(2 * MIB))));
+    set(&store, run, rx_id(), Some(window_on_disk(None, Some(2 * MIB))));
     push(&mut w, 0, 2000);
     log.refuse_syncs_of(&common::project_path(root.path()));
     let mut refused = Vec::new();

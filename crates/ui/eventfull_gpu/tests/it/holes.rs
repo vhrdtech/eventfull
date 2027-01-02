@@ -3,7 +3,7 @@
 //! nothing recorded only its edges.
 
 use egui::{Color32, Rect, Ui, pos2, vec2};
-use eventfull_core::{Eviction, FactRef, KeepWindow, RunId};
+use eventfull_core::{Eviction, FactRef, KeepWindow, NotOnDisk, RunId};
 use eventfull_store::{Damage, Hole, HoleWhy, KeepHole, KeepHoleWhy, Missing};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::holes::{Lean, look};
@@ -14,7 +14,7 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 use crate::{gpu_harness, with_lanes};
 
-const LEN_PX: f32 = 1100.0;
+const LEN_PX: f32 = 1200.0;
 const LANE_PX: f32 = 48.0;
 /// Ticks of the samples' nanosecond clock per second; the axis shows 22 s, 50 points each, the last hole's end among them.
 const S: i64 = 1_000_000_000;
@@ -59,6 +59,7 @@ fn every_kind() -> Vec<Hole> {
         hole(15, dropped(KeepHoleWhy::Unjudged(limit))),
         hole(17, dropped(KeepHoleWhy::KeptFull(limit))),
         hole(19, dropped(KeepHoleWhy::LetGo(limit))),
+        hole(21, dropped(KeepHoleWhy::NotOnDisk(NotOnDisk::WriterStopped))),
     ]
 }
 
@@ -68,7 +69,7 @@ fn lane(ui: &Ui, theme: &Theme) {
         return;
     }
     let clock = eventfull_samples::ns_clock().expect("the clock");
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(22.0)).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(24.0)).expect("a window");
     let axis =
         TimeAxis::new(&clock, w, Viewport::new(f64::from(LEN_PX)).expect("a length"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let (flags, width, look) = (
@@ -210,7 +211,7 @@ fn each_kind_of_hole_has_its_look() {
     let img = render(&theme);
     let bg = theme.colors.bg;
     for (k, kind) in HoleKind::ALL.into_iter().enumerate() {
-        let k = u32::try_from(k).expect("ten kinds");
+        let k = u32::try_from(k).expect("eleven kinds");
         let (a, b) = (50 + 100 * k, 100 + 100 * k);
         assert_inside(&img, &theme, kind, (a, b));
         assert_edges(&img, &theme, kind, (a, b));

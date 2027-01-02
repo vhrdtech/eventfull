@@ -689,7 +689,11 @@ fn number_of(id: RunId) -> u64 {
 
 /// How many gaps the run's entries ended, and how many are open: another pair after any gap entry.
 fn gaps_of(run: &eventfull_core::RunState) -> (usize, usize) {
-    (run.gaps.values().map(Vec::len).sum(), run.open_gaps.len())
+    // a hole without an entry is lost only once nothing may be in memory
+    (
+        run.gaps.values().map(Vec::len).sum(),
+        run.open_gaps.len() + run.keep.in_memory.len() * usize::from(!run.is_closed()),
+    )
 }
 
 impl Inner {
@@ -767,6 +771,7 @@ impl Inner {
             verdicts: &self.verdicts,
             growing: self.project.inner().grows(),
             is_closed: !self.is_changing(id),
+            held: self.project.inner().held_pieces(id),
         }
     }
 

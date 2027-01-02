@@ -75,15 +75,16 @@ impl<P: PieceSources> ChainReader<P> {
         let (chunks, tree_blocks) = self.chunk_bytes_of(track)?;
         let summary_blocks = self.summary_block_bytes(track)?;
         let memory = self.sources.in_memory();
+        let here = self.sources.bytes_here();
         let cached = self.cache.as_ref().map_or(0, |(c, p)| c.track_bytes(p.run, track));
         let open = self.open.get(&track).map_or(0, crate::OpenSeries::held_bytes);
         let tree = (tree_blocks * size_of::<Block>()) as u64;
         let series = self.series_blocks.held("no panic holds the series blocks").track_bytes(track);
         let in_memory = |n: u64| if memory { n } else { 0 };
         Ok(TrackBytes {
-            data_ram: in_memory(chunks) + cached + open,
+            data_ram: in_memory(chunks) + here + cached + open,
             summaries_ram: in_memory(summary_blocks) + tree + series,
-            disk: (!memory).then_some(chunks + summary_blocks),
+            disk: (!memory).then_some((chunks + summary_blocks).saturating_sub(here)),
         })
     }
 

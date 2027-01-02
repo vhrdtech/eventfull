@@ -10,6 +10,7 @@ use eventfull_core::{RunId, TrackId};
 
 use crate::error::{Refused, StoreError, io};
 use crate::files::{FileKind, FileStat, StoreFiles};
+use crate::held_pieces::HeldPieces;
 use crate::layout::{stream_file, stream_folder};
 use crate::sources::{OpenFiles, PieceFiles, ProjectPieces};
 use crate::track_folder::{TrackFolder, piece_paths};
@@ -117,11 +118,11 @@ impl StreamPlace {
         }
     }
 
-    /// Its pieces to read, opened through `open`.
-    pub(crate) fn pieces(&self, open: &Arc<OpenFiles>) -> Result<ProjectPieces, StoreError> {
+    /// Its pieces to read, opened through `open`; of a folder those in `held` are in memory.
+    pub(crate) fn pieces(&self, open: &Arc<OpenFiles>, held: HeldPieces) -> Result<ProjectPieces, StoreError> {
         Ok(match self {
             Self::File(path) => ProjectPieces::File(PieceFiles::new(vec![path.clone()], Arc::clone(open))),
-            Self::Folder(dir) => ProjectPieces::Track(TrackFolder::new(dir.clone(), Arc::clone(open), None)?),
+            Self::Folder(dir) => ProjectPieces::Track(TrackFolder::new(dir.clone(), held, Arc::clone(open), None)?),
         })
     }
 
@@ -149,6 +150,7 @@ impl StreamPlace {
             Self::File(path) => std::fs::remove_file(path),
             Self::Folder(dir) if !dir.exists() => return Ok(false),
             Self::Folder(dir) => {
+                crate::held_pieces::remove_parts(dir)?;
                 for path in self.files(&crate::files::FileSystem)? {
                     std::fs::remove_file(&path).map_err(io("removing a piece file", &path))?;
                 }

@@ -60,13 +60,21 @@ impl Ends {
             is_whole: reader.events.blocks_lost() == Some(0),
             ..Self::default()
         };
+        let state = project.run(run);
         for def in defs {
             let track = track_def_id(def);
+            // what a stop took with it from memory has numbers too, behind all that is in the files
+            let holes = state
+                .as_ref()
+                .filter(|_| reader.streams.contains_key(&track))
+                .and_then(|r| r.keep.holes.get(&track));
+            let gone = holes.and_then(|h| h.last()).map(|h| h.gone);
+            let gone_end = gone.map_or(0, |g| g.end);
             let lost = || StoreError::Runs(RunRefused::EndLost { run, track });
             match &def.kind {
                 TrackKindOwned::Events(_) | TrackKindOwned::Levels(_) if def.repeat.state().is_none() => {
                     let next = asked.next_item(track, asked.listed(track)?)?.ok_or_else(lost)?;
-                    ends.items.insert(track, next.item);
+                    ends.items.insert(track, next.item.max(gone_end));
                     ends.unproven.extend((!next.is_proven).then_some(track));
                 }
                 TrackKindOwned::Series(s) if s.axes.is_empty() => {
@@ -78,7 +86,14 @@ impl Ends {
                     // a last chunk listed that doesn't read has no grid to go on with, and its samples keep their numbers
                     let next = asked.next_item(track, asked.listed(track)?.max(held))?.ok_or_else(lost)?;
                     ends.unproven.extend((!next.is_proven).then_some(track));
-                    let last = if next.item == held {
+                    let last = if let Some(gone) = gone.filter(|g| g.end > next.item) {
+                        let scale = last.map_or(s.scale, |l| l.grid.scale);
+                        Some(SeriesStretch {
+                            first_item: ww_tape::ItemNum::new(gone.end),
+                            end_item: ww_tape::ItemNum::new(gone.end),
+                            grid: SeriesGrid { grid_index: gone.end, grid_tick: gone.span.end().0, scale },
+                        })
+                    } else if next.item == held {
                         last
                     } else {
                         Some(asked.stated_stretch(track, next.item).ok_or_else(lost)?)

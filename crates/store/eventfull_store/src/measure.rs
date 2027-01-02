@@ -352,7 +352,12 @@ impl Walk {
         // the walk stops in the newest piece it handed a block of
         let walked = self.ends.keys().next_back().copied();
         let ends = files.into_iter().filter_map(|(seq, path)| {
-            let end = *self.ends.get(&seq)?;
+            let end = match self.ends.get(&seq) {
+                Some(end) => *end,
+                // it came behind the walk, whole: its writer had it in memory until then
+                None if walked.is_some_and(|walked| seq < walked) => self.through.stat(&path).ok()?.len,
+                None => return None,
+            };
             let end = FileEnd {
                 path,
                 end,

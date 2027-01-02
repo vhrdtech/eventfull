@@ -249,9 +249,11 @@ fn a_quiet_chunk_at_the_end_of_a_hole_is_not_read_again() {
     let track = track_def_id(&def(3));
     let window = eventfull_core::KeepWindow { age: Some(exact_units::Nanos::new(6)), bytes: None };
     let none = exact_units::Bytes::new(1);
-    store
-        .set_keep_rule(None, (run, track), eventfull_core::KeepRule::new(window, none, none))
-        .expect("a rule");
+    let on_disk = eventfull_core::KeepRule {
+        disk: eventfull_core::KeepOnDisk::Window,
+        ..eventfull_core::KeepRule::new(window, none, none)
+    };
+    store.set_keep_rule(None, (run, track), on_disk).expect("a rule");
     bank.push_word(0, Tick(1), 1).expect("in order");
     for n in 1..=100 {
         bank.advance(Tick(4 * n)).expect("in order");

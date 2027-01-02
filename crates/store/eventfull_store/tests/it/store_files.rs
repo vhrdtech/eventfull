@@ -247,7 +247,7 @@ fn verdicts_are_shared_by_the_opens_of_one_file_and_by_no_other_files() {
 }
 
 /// The sources that name the file system themselves, from the crate's `src`: the seam, its files with their reads noted, and those that write.
-const NAME_THE_FILE_SYSTEM: [&str; 23] = [
+const NAME_THE_FILE_SYSTEM: [&str; 24] = [
     "attach.rs",
     "chain.rs",
     "contain.rs",
@@ -255,6 +255,7 @@ const NAME_THE_FILE_SYSTEM: [&str; 23] = [
     "files/noted.rs",
     "head.rs",
     "held_open.rs",
+    "held_pieces.rs",
     "join.rs",
     "op_log.rs",
     "origin.rs",
