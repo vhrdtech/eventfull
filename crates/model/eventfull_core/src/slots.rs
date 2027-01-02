@@ -16,12 +16,13 @@ use crate::blobs::StoredBlob;
 use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, KeptClock, ProjectId, Reference, SetMirror, Stretch};
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::keep::{Hole, KeptNow, MarkOfJudge, NotKeptCount, RuleSince};
+use crate::keep_overview::OverviewPart;
 use crate::paths::{PathKey, PathValue};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
 use crate::{
     entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, keep::HoleOwned, keep::KeptNowOwned, keep::MarkOfJudgeOwned,
-    keep::NotKeptCountOwned, paths::PathValueOwned, user::ActorDefOwned, user::UserItemOwned,
+    keep::NotKeptCountOwned, keep_overview::OverviewPartOwned, paths::PathValueOwned, user::ActorDefOwned, user::UserItemOwned,
 };
 use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
 
@@ -94,6 +95,9 @@ pub enum SlotKey {
     /// How far the judges of a track got ([JudgesSlot]).
     #[since = "w4.27"]
     Judges(RunTrackKey),
+    /// A part of the overview of what is gone of a track ([OverviewPart]).
+    #[since = "w4.30"]
+    Overview(OverviewKey),
 }
 
 impl SlotKey {
@@ -104,6 +108,7 @@ impl SlotKey {
             Self::Tracks(p) => Some(p.run),
             Self::Track(k) | Self::KeepRules(k) | Self::NotKept(k) | Self::Judges(k) => Some(k.run),
             Self::Hole(k) => Some(k.run),
+            Self::Overview(k) => Some(k.run),
             Self::Put(f) | Self::Cut(f) | Self::Withheld(f) | Self::KeptStretch(f) => Some(f.run),
             Self::Pin(k) => Some(k.run),
             _ => None,
@@ -140,6 +145,14 @@ pub struct HoleKey {
     pub track: TrackId,
     pub first: u64,
     pub from: Option<Tick>,
+}
+
+/// The part of the overview of track `track` of run `run` whose first item is `first`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct OverviewKey {
+    pub run: RunId,
+    pub track: TrackId,
+    pub first: u64,
 }
 
 /// The manual map segment of clocks `from` to `to` starting at `a0`.
@@ -201,6 +214,8 @@ pub enum Slot<'i> {
     NotKept(NotKeptSlot<'i>),
     #[since = "w4.27"]
     Judges(JudgesSlot<'i>),
+    #[since = "w4.30"]
+    Overview(OverviewPart<'i>),
 }
 
 /// How far the judges of a track got. Never empty.

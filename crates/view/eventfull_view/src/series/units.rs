@@ -85,6 +85,15 @@ impl LaneUnit {
         Self { symbol, read }
     }
 
+    /// `unit` kept: not read again.
+    pub(crate) fn of(unit: DisplayUnit<'_>) -> Self {
+        let read = match unit.tree {
+            UnitTree::Read(read) => Some(Arc::new(read)),
+            UnitTree::Symbol(_) | UnitTree::None => None,
+        };
+        Self { symbol: unit.symbol.to_owned(), read }
+    }
+
     /// The symbol: "mm/s", "g", or empty.
     pub fn symbol(&self) -> &str {
         &self.symbol

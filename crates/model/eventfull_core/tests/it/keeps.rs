@@ -88,7 +88,7 @@ fn gone(first: u64, end: u64) -> DroppedSpan {
 }
 
 fn dropped(rule: FactRef, spans: Vec<DroppedSpan>, why: DropWhyOwned) -> CallOwned {
-    CallOwned::Dropped(DroppedOwned { run: run(R), track: T, rule, spans, why })
+    CallOwned::Dropped(DroppedOwned { run: run(R), track: T, rule, spans, why, overview: None })
 }
 
 fn past(rule: &KeepRule) -> DropWhyOwned {
@@ -835,7 +835,7 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
                 1 => DropWhyOwned::LetGo(Bytes::new(KEPT_MAX)),
                 _ => DropWhyOwned::PastWindow(window),
             };
-            CallOwned::Dropped(DroppedOwned { run: r, track, rule, spans, why })
+            CallOwned::Dropped(DroppedOwned { run: r, track, rule, spans, why, overview: None })
         }
     }
 }
@@ -1013,4 +1013,135 @@ fn a_stretch_without_an_item_counts_as_a_hole() {
     assert_eq!(holes(&m).len(), HOLES_MAX);
     assert_eq!(holes(&m).last().map(|h| h.also.len()), Some(1));
     assert_carried(&m);
+}
+
+/// A part over the items of `gone`, a node of one number for each of `starts`.
+fn part(gone: DroppedSpan, starts: &[i64]) -> OverviewPartOwned {
+    OverviewPartOwned {
+        first: gone.first,
+        end: gone.end,
+        span: gone.span,
+        held: OverviewHeldOwned::Here(OverviewNodesOwned {
+            numbers: 1,
+            starts: starts.to_vec(),
+            counts: vec![1; starts.len()],
+            mins: vec![(-1.0_f64).to_bits(); starts.len()],
+            maxs: vec![1.0_f64.to_bits(); starts.len()],
+            means: vec![0; starts.len()],
+        }),
+    }
+}
+
+fn with_overview(rule: FactRef, why: DropWhyOwned, gone: DroppedSpan, parts: Vec<OverviewPartOwned>, replaced: Vec<u64>) -> CallOwned {
+    CallOwned::Dropped(DroppedOwned {
+        run: run(R),
+        track: T,
+        rule,
+        spans: vec![gone],
+        why,
+        overview: Some(OverviewChangeOwned { parts, replaced }),
+    })
+}
+
+/// The overview of what goes is kept with the hole, a joined part in the place of the small ones, and its project states the
+/// wire that reads it.
+#[test]
+fn an_overview_stays_of_what_is_gone() {
+    let r = rule(1);
+    let (mut m, at) = ruled(r.clone(), 0);
+    let wire = m.wire();
+    apply(&mut m, &dropped(at, vec![gone(0, 10)], past(&r)));
+    assert_eq!(m.wire(), wire, "a hole alone is read by the build before");
+    let call = with_overview(at, past(&r), gone(10, 20), vec![part(gone(10, 20), &[10, 15])], vec![]);
+    assert_eq!(call.wire(), WIRE_OF_KEEP_OVERVIEWS);
+    apply(&mut m, &call);
+    assert_eq!(m.wire(), WIRE_OF_KEEP_OVERVIEWS);
+    assert_carried(&m);
+    apply(
+        &mut m,
+        &with_overview(at, past(&r), gone(20, 30), vec![part(gone(10, 30), &[10, 15, 20])], vec![10]),
+    );
+    apply(&mut m, &with_overview(at, past(&r), gone(30, 40), vec![part(gone(30, 40), &[30])], vec![]));
+    let parts: Vec<_> = state(&m).overviews[&T].values().map(|p| (p.first, p.end)).collect();
+    assert_eq!(parts, [(10, 30), (30, 40)]);
+    assert_carried(&m);
+}
+
+/// An overview that would not read back is refused with the data still there.
+#[test]
+fn an_overview_that_is_none_is_refused() {
+    let r = rule(1);
+    let (mut m, at) = ruled(r.clone(), 0);
+    apply(&mut m, &with_overview(at, past(&r), gone(0, 10), vec![part(gone(0, 10), &[0])], vec![]));
+    let g = gone(10, 20);
+    let good = part(g, &[10]);
+    let held = |edit: fn(&mut OverviewNodesOwned)| {
+        let mut p = good.clone();
+        let OverviewHeldOwned::Here(nodes) = &mut p.held else {
+            unreachable!("made here")
+        };
+        edit(nodes);
+        p
+    };
+    let empty = OverviewPartOwned { end: good.first, ..good.clone() };
+    let cases = [
+        (vec![], vec![]),
+        (vec![good.clone()], vec![5]),
+        (vec![good.clone(), good.clone()], vec![]),
+        (vec![OverviewPartOwned { first: 0, ..good.clone() }], vec![]),
+        (vec![empty], vec![]),
+        (vec![part(g, &[])], vec![]),
+        (vec![part(g, &[21])], vec![]),
+        (vec![part(g, &[15, 12])], vec![]),
+        (vec![part(g, &[10; 200])], vec![]),
+        (vec![held(|n| n.counts.clear())], vec![]),
+        (vec![held(|n| n.numbers = 2)], vec![]),
+    ];
+    for (parts, replaced) in cases {
+        let call = with_overview(at, past(&r), g, parts, replaced);
+        assert_eq!(refusal(&m, &call), KeepRefusal::BadOverview, "{call:?}");
+    }
+    apply(&mut m, &with_overview(at, past(&r), g, vec![good], vec![]));
+}
+
+/// A drop of a build before reads as one without an overview; a node of one number takes the 32 bytes it is computed with.
+#[test]
+fn an_older_drop_has_no_overview_and_a_node_is_small() {
+    /// [Dropped] as wire 4.24 has it.
+    #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+    struct DroppedBefore<'i> {
+        run: RunId,
+        track: TrackId,
+        rule: FactRef,
+        spans: RefVec<'i, DroppedSpan>,
+        why: DropWhy<'i>,
+    }
+    let at = FactRef { run: run(R), ordinal: 1 };
+    let before = DroppedBeforeOwned {
+        run: run(R),
+        track: T,
+        rule: at,
+        spans: vec![gone(0, 9)],
+        why: past(&rule(1)),
+    };
+    let bytes = before.to_ww_bytes_owned().expect("encodes");
+    let read = DroppedOwned::from_ww_bytes_owned(&bytes).expect("reads");
+    assert_eq!((read.spans, read.overview), (before.spans, None));
+
+    let OverviewHeldOwned::Here(nodes) = part(gone(0, 100), &[7; 100]).held else {
+        unreachable!("made here")
+    };
+    let bytes = nodes.to_ww_bytes_owned().expect("encodes").len();
+    assert_eq!(nodes.bytes(), 3200);
+    assert!((3200..3200 + 16).contains(&bytes), "{bytes}");
+
+    let mut nodes = OverviewNodesOwned { numbers: 2, ..OverviewNodesOwned::default() };
+    let constant = OverviewRange { min: 0.1, max: 0.1, mean: 0.1 };
+    nodes.push(Tick(1), 5, &[Some(constant), None]);
+    nodes.push(Tick(4), 0, &[None, None]);
+    assert!(nodes.is_whole());
+    assert_eq!(nodes.range(0, 0), Some(constant), "a mean rounded stays within its bounds");
+    for (node, number) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+        assert_eq!(nodes.range(node, number), None, "{node} {number}");
+    }
 }

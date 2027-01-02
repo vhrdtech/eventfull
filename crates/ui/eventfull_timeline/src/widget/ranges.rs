@@ -77,6 +77,9 @@ pub(crate) fn share_ranges(
         let extents = Remotes::read(kept, ask.track, || readers.series_extents(store, facts));
         if let (Ok(extents), Some((_, v))) = (extents, ranges.get_mut(at)) {
             v.fitted.get_or_insert_with(Extents::default).merge(extents);
+            if let (Some(gone), Some(all)) = (readers.gone_extents(facts), &mut v.fitted) {
+                all.merge(&gone);
+            }
         }
     }
 }

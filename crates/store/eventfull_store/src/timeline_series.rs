@@ -401,8 +401,12 @@ impl TimelineTrack {
             Some(m) => crate::placed::span_on(m, span),
             None => Some(span),
         };
-        let extents: Vec<(RunId, Option<TickSpan>)> =
-            fresh.iter().map(|(run, _, extent)| (*run, extent.and_then(|s| on_track(*run, s)))).collect();
+        // what a keep rule let go of is the run's still, though its chain holds it no more
+        let gone = |run: RunId| self.run_at(run).and_then(|r| r.extent_dropped());
+        let extents: Vec<(RunId, Option<TickSpan>)> = fresh
+            .iter()
+            .map(|(run, _, extent)| (*run, extent.and_then(|s| on_track(*run, s)).into_iter().chain(gone(*run)).reduce(TickSpan::hull)))
+            .collect();
         Ok(merge(self, &self.owned_with(&extents), &timelines))
     }
 

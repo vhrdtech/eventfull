@@ -42,13 +42,15 @@ mod states;
 
 use std::ops::Range;
 
-use eventfull_store::{Answered, Hole, JoinedReads, Segment, StoreError};
+use eventfull_core::TrackId;
+use eventfull_store::{Answered, Hole, JoinedReads, Segment, Store, StoreError};
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::LaneMap;
 use crate::axis::{Orientation, TimeAxis};
 use crate::dropped::DroppedMark;
+use crate::gone::{GoneOverview, GoneReads, says_dropped};
 use crate::holes::{HoleKind, HoleMark};
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::texts::{Text, Texts};
@@ -573,6 +575,8 @@ pub struct EventLane {
     /// Where the track has holes, each drawn with its kind's look (TL-230): in order along the axis. A layout leaves it
     /// empty; [Self::mark_holes] fills it.
     pub holes: Vec<HoleMark>,
+    /// What is left of the data a keep rule let go of, drawn under its holes. A layout leaves it empty; [Self::mark_gone] fills it.
+    pub gone: GoneOverview,
     /// The glyphs: the normal pass in along order, then the errors' pass.
     pub marks: Vec<Mark>,
     /// Where the errors' pass starts in `marks`.
@@ -658,6 +662,24 @@ impl EventLane {
         Ok(())
     }
 
+    /// Lays out what is left of what the holes of `of`, a track of `store`, let go of ([GoneReads::lay]), for a lane `on` an axis
+    /// through a map. Each mark is as high as a histogram's bar of the items it had, on `scale`. After [Self::mark_holes].
+    #[expect(clippy::cast_precision_loss, reason = "a drawn height")]
+    pub fn mark_gone(
+        &mut self,
+        (store, reads): (&Store, &mut GoneReads),
+        of: (TrackId, &[Hole]),
+        on: (&TimeAxis, &Clock, Option<LaneMap<'_>>),
+        scale: CountScale,
+    ) {
+        reads.lay(store, of, on, &mut self.gone);
+        for m in &mut self.gone.marks {
+            m.level = level_of(m.count as f64 * BIN_PX / (m.along.1 - m.along.0).max(1.0), scale);
+        }
+        self.gone.tell(&mut self.holes);
+        self.dropped = self.dropped.filter(|d| !says_dropped(&self.holes, *d));
+    }
+
     /// Leaves out each label that reaches past `edge`, the live edge of the track's run, on a lane laid out by `input`
     /// (TL-330): the next item may still come under it. So a label appears once, when its room is known, and stays.
     ///
@@ -705,6 +727,7 @@ impl EventLane {
         self.band = band(across_px);
         self.dropped = None;
         self.holes.clear();
+        self.gone.clear();
         self.marks.clear();
         self.errors_from = 0;
         self.labels.clear();

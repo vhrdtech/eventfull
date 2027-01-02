@@ -106,6 +106,8 @@ pub struct HoleMark {
     pub hole: Hole,
     /// Holes of its kind joined into the mark after the first.
     pub joined: u32,
+    /// A thin overview is left of its data, drawn under it ([GoneOverview](crate::gone::GoneOverview)).
+    pub has_overview: bool,
 }
 
 impl HoleMark {
@@ -138,7 +140,7 @@ pub(crate) fn marks_into(holes: &[Hole], axis: &TimeAxis, seconds: impl Fn(i64) 
                 m.span = m.span.hull(h.span);
                 m.joined = m.joined.saturating_add(1);
             }
-            _ => out.push(HoleMark { along, span: h.span, hole: *h, joined: 0 }),
+            _ => out.push(HoleMark { along, span: h.span, hole: *h, joined: 0, has_overview: false }),
         }
     }
     out.sort_by(|x, y| x.along.0.total_cmp(&y.along.0));

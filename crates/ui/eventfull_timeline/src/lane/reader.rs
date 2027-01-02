@@ -317,10 +317,10 @@ fn address(body: &LaneBody) -> Option<usize> {
 /// Whether the layout that made `body` left something unread, of the numbers in `bins` too.
 pub(crate) fn is_pending(body: &LaneBody, bins: Option<&LayerBins>) -> bool {
     match body {
-        LaneBody::Events(l) => l.bins_pending || l.rows_pending,
+        LaneBody::Events(l) => l.bins_pending || l.rows_pending || l.gone.is_pending,
         LaneBody::Packets(l) => l.events().bins_pending,
         LaneBody::Heatmap(l) => l.pending,
-        LaneBody::Series(l) => (l.range_unread && l.range_waits.is_none()) || bins.is_some_and(|b| b.number.pending()),
+        LaneBody::Series(l) => (l.range_unread && l.range_waits.is_none()) || l.gone.is_pending || bins.is_some_and(|b| b.number.pending()),
         LaneBody::Icons(l) => l.range_unread && l.range_waits.is_none(),
         LaneBody::Clips(l) => l
             .clips

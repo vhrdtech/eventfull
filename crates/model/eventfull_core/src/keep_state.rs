@@ -1,6 +1,6 @@
 //! What the calls of keep rules (CORE-277) make of a run: its rules, kept stretches, holes and counts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
 use std::vec::Vec;
 
@@ -15,9 +15,10 @@ use crate::keep::{
     NotKeptCountOwned, NotKeptOwned, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince, SetKeepRule,
 };
 use crate::keep_holes::{HoleAt, Holes, joined};
+use crate::keep_overview::{OVERVIEW_PARTS_MAX, OverviewChangeOwned, OverviewPartOwned};
 use crate::model::{Applied, ProjectModel, RunState};
 use crate::project::{Missing, Refusal, UserRefusal};
-use crate::slots::{JudgesSlotOwned, KeepRulesSlotOwned, NotKeptSlotOwned, RunTrackKey, SlotKey, SlotOwned};
+use crate::slots::{JudgesSlotOwned, KeepRulesSlotOwned, NotKeptSlotOwned, OverviewKey, RunTrackKey, SlotKey, SlotOwned};
 use eventfull_time::{Tick, TickSpan};
 
 /// What keep rules did to a run ([SetKeepRule]): empty for a run whose tracks never had one.
@@ -44,13 +45,15 @@ pub struct KeepState {
     pub not_kept: BTreeMap<TrackId, Vec<NotKeptCountOwned>>,
     /// How far the judges of each track got when it was last written down. None for a track without one.
     pub judges: BTreeMap<TrackId, Vec<MarkOfJudgeOwned>>,
+    /// The overview of what is gone of each track, its parts by their first item. None for a track without one.
+    pub overviews: BTreeMap<TrackId, BTreeMap<u64, OverviewPartOwned>>,
 }
 
 impl KeepState {
     /// Whether no call of keep rules changed the run.
     pub fn is_empty(&self) -> bool {
         let nothing_gone = self.holes.is_empty() && self.not_kept.is_empty();
-        self.rules.is_empty() && self.kept.is_empty() && nothing_gone && self.judges.is_empty()
+        self.rules.is_empty() && self.kept.is_empty() && nothing_gone && self.judges.is_empty() && self.overviews.is_empty()
     }
 
     /// The rule of `track` in force.
@@ -94,6 +97,17 @@ impl KeepState {
     pub fn holder(&self, track: TrackId, spans: &[DroppedSpan]) -> Option<FactRef> {
         let going = Going::new(spans);
         self.held_by(track).find_map(|(at, held, _)| going.meets(held).then_some(at))
+    }
+
+    /// Whether `change` is an overview of `track` that fits what is there.
+    fn is_overview(&self, track: TrackId, change: &OverviewChangeOwned) -> bool {
+        let have = self.overviews.get(&track);
+        let is_there = |first: &u64| have.is_some_and(|parts| parts.contains_key(first));
+        let firsts: BTreeSet<u64> = change.parts.iter().map(|p| p.first).collect();
+        let replaced: BTreeSet<u64> = change.replaced.iter().copied().collect();
+        let few = !change.parts.is_empty() && change.parts.len() <= OVERVIEW_PARTS_MAX && change.replaced.len() <= OVERVIEW_PARTS_MAX;
+        let apart = firsts.len() == change.parts.len() && firsts.iter().all(|f| replaced.contains(f) || !is_there(f));
+        few && apart && replaced.iter().all(is_there) && change.parts.iter().all(OverviewPartOwned::is_whole)
     }
 
     /// Take a hole of `track` as a file has it; none where it holds nothing or lies across another.
@@ -309,6 +323,11 @@ impl CallOwned {
         matches!(self, Self::SetKeepRule(s) if s.rule.as_ref().is_some_and(|r| !r.around.is_empty()))
     }
 
+    /// Whether this leaves an overview of what it lets go of, which a reader before there were any would lose.
+    pub(crate) fn has_overview(&self) -> bool {
+        matches!(self, Self::Dropped(d) if d.overview.is_some())
+    }
+
     /// Whether the state tells all that this call says and nothing undoes it: a run makes them for as long as it is written.
     pub(crate) fn is_told_by_state(&self) -> bool {
         matches!(self, Self::Dropped(_) | Self::NotKept(_) | Self::JudgeMarks(_))
@@ -520,6 +539,9 @@ impl ProjectModel {
         if let Some(by) = keep.holder(d.track, &d.spans).filter(|_| !past_kept) {
             return Err(no(KeepRefusal::Held { by }));
         }
+        if d.overview.as_ref().is_some_and(|o| !keep.is_overview(d.track, o)) {
+            return Err(no(KeepRefusal::BadOverview));
+        }
         let mut changed = Vec::new();
         for s in &d.spans {
             let hole = HoleOwned {
@@ -532,8 +554,17 @@ impl ProjectModel {
             };
             changed.extend(keep.holes.entry(d.track).or_default().add(hole));
         }
+        let mut parts = BTreeSet::new();
+        if let Some(change) = &d.overview {
+            let of_track = keep.overviews.entry(d.track).or_default();
+            change.replaced.iter().for_each(|first| _ = of_track.remove(first));
+            of_track.extend(change.parts.iter().map(|p| (p.first, p.clone())));
+            parts.extend(change.replaced.iter().copied().chain(change.parts.iter().map(|p| p.first)));
+        }
         let key = |at: HoleAt| SlotKey::Hole(at.key(d.run, d.track));
         self.keep_slots.extend(changed.into_iter().map(key));
+        let part = |first| SlotKey::Overview(OverviewKey { run: d.run, track: d.track, first });
+        self.keep_slots.extend(parts.into_iter().map(part));
         Ok(Vec::new())
     }
 
@@ -555,6 +586,7 @@ impl ProjectModel {
                 let judges = keep.judges.get(&k.track)?.clone();
                 SlotOwned::Judges(JudgesSlotOwned { judges })
             }
+            SlotKey::Overview(k) => SlotOwned::Overview(keep.overviews.get(&k.track)?.get(&k.first)?.clone()),
             _ => return None,
         })
     }
@@ -568,6 +600,7 @@ impl ProjectModel {
                 | (SlotKey::Hole(_), SlotOwned::Hole(_))
                 | (SlotKey::NotKept(_), SlotOwned::NotKept(_))
                 | (SlotKey::Judges(_), SlotOwned::Judges(_))
+                | (SlotKey::Overview(_), SlotOwned::Overview(_))
         );
         if !is_of_keep_rules {
             return None;
@@ -579,6 +612,9 @@ impl ProjectModel {
             (SlotKey::Hole(k), SlotOwned::Hole(h)) if HoleAt::of(&h.gone) == HoleAt::of_key(&k) => keep.take_hole(k.track, h)?,
             (SlotKey::NotKept(k), SlotOwned::NotKept(n)) => _ = keep.not_kept.insert(k.track, n.counts),
             (SlotKey::Judges(k), SlotOwned::Judges(j)) if !j.judges.is_empty() => _ = keep.judges.insert(k.track, j.judges),
+            (SlotKey::Overview(k), SlotOwned::Overview(p)) if p.first == k.first && p.is_whole() => {
+                _ = keep.overviews.entry(k.track).or_default().insert(p.first, p);
+            }
             _ => return None,
         }
         Some(())
@@ -593,6 +629,9 @@ impl ProjectModel {
             keys.extend(r.keep.kept.keys().map(|at| SlotKey::KeptStretch(*at)));
             keys.extend(r.keep.not_kept.keys().map(|t| SlotKey::NotKept(of(t))));
             keys.extend(r.keep.judges.keys().map(|t| SlotKey::Judges(of(t))));
+            for (track, parts) in &r.keep.overviews {
+                keys.extend(parts.keys().map(|first| SlotKey::Overview(OverviewKey { run: *run, track: *track, first: *first })));
+            }
             for (track, holes) in &r.keep.holes {
                 keys.extend(holes.iter().map(|h| SlotKey::Hole(HoleAt::of(&h.gone).key(*run, *track))));
             }
@@ -612,6 +651,12 @@ impl ProjectModel {
     pub(crate) fn has_judges(&self) -> bool {
         let own = |run: &RunId| !self.contributed.runs.contains(run);
         self.state.runs.iter().any(|(run, r)| !r.keep.judges.is_empty() && own(run))
+    }
+
+    /// Whether an overview of what is gone is kept of a run of the project's own.
+    pub(crate) fn has_overviews(&self) -> bool {
+        let own = |run: &RunId| !self.contributed.runs.contains(run);
+        self.state.runs.iter().any(|(run, r)| !r.keep.overviews.is_empty() && own(run))
     }
 
     /// Whether a rule of a run of the project's own keeps around items.

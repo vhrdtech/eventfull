@@ -14,6 +14,7 @@ impl EventLane {
         for h in &mut self.holes {
             by.stretch(&mut h.along);
         }
+        self.gone.move_along(by);
         for m in &mut self.marks {
             by.point(&mut m.along0);
             by.point(&mut m.along1);

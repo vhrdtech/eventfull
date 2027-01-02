@@ -59,11 +59,12 @@ use eventfull_store::{
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use exact_units::format::Held;
 use shrink_wrap::prelude::*;
-use ww_tape::{Element, TrackKindOwned};
+use ww_tape::{Element, Magnitude, TrackKindOwned};
 
 use crate::axis::{Orientation, TimeAxis};
 use crate::digits::Grouped;
 use crate::dropped::DroppedMark;
+use crate::gone::{GoneOverview, GoneReads, hull, says_dropped};
 use crate::holes::HoleMark;
 use crate::lane_map::Unplaced;
 use crate::{LaneMap, Text, TextList, Texts};
@@ -298,6 +299,10 @@ pub struct SeriesTrack {
     /// Samples before [Self::seen] that are not in [Self::extents] yet.
     unread: VecDeque<range::Unread>,
     widened: Vec<Widening>,
+    /// What the samples that went lay between, over all that went ([Self::show_gone]).
+    gone: Option<(f64, f64)>,
+    /// ... each value of a sample over those a lane shows.
+    gone_shown: Vec<Option<(f64, f64)>>,
 }
 
 /// The stretches of series track `track` of `chain` as the one source of a track.
@@ -374,6 +379,8 @@ impl SeriesTrack {
             seen: vec![0; sources],
             unread: VecDeque::new(),
             widened: Vec::new(),
+            gone: None,
+            gone_shown: Vec::new(),
         })
     }
 
@@ -422,11 +429,47 @@ impl SeriesTrack {
                 .and_then(|s| s.tick(w.index));
             self.edge.zip(tick).is_some_and(|(edge, t)| t > edge)
         };
-        self.widened
+        let of_samples = self
+            .widened
             .iter()
             .filter(|w| w.from.scale() == scale)
             .find(past)
-            .map_or(*self.axis_ref(scale), |w| w.from)
+            .map_or(*self.axis_ref(scale), |w| w.from);
+        let (Some((lo, hi)), false) = (self.gone, matches!(self.rule, RangeRule::Bounds(_))) else {
+            return of_samples;
+        };
+        let (from, to) = (of_samples.range.lo.value(), of_samples.range.hi.value());
+        if from <= lo && hi <= to {
+            return of_samples;
+        }
+        let mut all = self.extents.clone();
+        all.add(self.scale_shown(), lo, hi);
+        all.axis(scale)
+    }
+
+    /// The scale of its newest samples.
+    fn scale_shown(&self) -> Magnitude {
+        self.stretches.last().map_or(Magnitude::ONE, |s| s.stretch.grid.scale)
+    }
+
+    /// Has its lanes leave room for what is left of samples that went: `reads` those of a lane, `shown` as it lays them out.
+    ///
+    /// The range that follows the whole track holds what all of them lay between, one that follows the window what is shown. A range
+    /// set by hand stays.
+    pub fn show_gone(&mut self, reads: &GoneReads, shown: &GoneOverview) {
+        self.gone = (0..reads.numbers()).filter_map(|n| reads.bounds(n)).reduce(hull);
+        self.gone_shown.clear();
+        self.gone_shown.extend((0..shown.numbers()).map(|n| shown.bounds(n)));
+    }
+
+    /// What the samples that went lay between, for a range that lanes share: as an extent beside [Self::extents], which holds
+    /// samples alone.
+    pub fn gone_extents(&self) -> Extents {
+        let mut of = Extents::default();
+        if let Some((lo, hi)) = self.gone {
+            of.add(self.scale_shown(), lo, hi);
+        }
+        of
     }
 
     /// Holds its samples to tick `edge`, inclusive: those past it are not shown, as if not yet written. None shows
@@ -867,6 +910,8 @@ pub struct SeriesLane {
     /// Where the track has holes, each drawn with its kind's look (TL-230): in order along the axis. A layout leaves it
     /// empty; [Self::mark_holes] fills it.
     pub holes: Vec<HoleMark>,
+    /// What is left of the data a keep rule let go of, drawn under its holes ([Self::mark_gone]). A layout leaves it empty.
+    pub gone: GoneOverview,
     /// Envelopes, zoomed out.
     pub envelopes: Vec<Envelope>,
     /// The envelopes' columns ([Envelope::columns]).
@@ -945,6 +990,26 @@ impl SeriesLane {
     /// (TL-230).
     pub fn mark_holes(&mut self, holes: &[Hole], input: &SeriesLaneInput<'_>) {
         crate::holes::marks_into(holes, input.axis, through::seconds_of(input), &mut self.holes);
+    }
+
+    /// Takes `gone`, what is left of what the track's holes let go of, as it was given to the track before the layout
+    /// ([SeriesTrack::show_gone]). After [Self::mark_holes].
+    pub fn mark_gone(&mut self, gone: GoneOverview, input: &SeriesLaneInput<'_>) {
+        self.gone = gone;
+        self.gone.tell(&mut self.holes);
+        self.dropped = self.dropped.filter(|d| !says_dropped(&self.holes, *d));
+        if let Some(w) = input.wrap {
+            self.gone.wrap(w);
+        }
+        if let Some(axis) = self.axis.filter(|_| !self.gone.is_empty()) {
+            let digits = LaneDigits::of_lane(axis.range, (input.digits.readout(), input.digits_from), input.unit);
+            self.gone.written = Some((digits, LaneUnit::of(input.unit)));
+        }
+    }
+
+    /// The map of lane `lane`'s values across, as drawn: what is left of the data that went is drawn by it.
+    pub fn value_map(&self, lane: usize) -> Option<&ValueMap> {
+        self.scratch.maps.get(lane)
     }
 
     /// Leaves the dots out while a frame moves the lane's samples by `moved_px` points, by pan or zoom, more than
@@ -1032,7 +1097,7 @@ impl SeriesLane {
     /// Adds the channels folded for one stretch ([Scratch::chans]) whose values are worth `scale`: their edge marks,
     /// then their columns as envelopes or their points as traces, one per run, in a lane each when the lane has more.
     /// A wrapping series' lines are split where they cross an end of its range.
-    fn add_chans(&mut self, scale: ww_tape::Magnitude, (envelope, wrap): (bool, Option<Wrap>), len: f64) {
+    fn add_chans(&mut self, scale: Magnitude, (envelope, wrap): (bool, Option<Wrap>), len: f64) {
         let Self {
             lanes,
             marks,
@@ -1110,6 +1175,17 @@ impl SeriesLane {
         }
     }
 
+    /// Takes what is left of the samples that went as values the lane shows.
+    fn take_gone(&mut self, track: &SeriesTrack) {
+        let each = self.lanes.len() > 1;
+        for (c, (lo, hi)) in track.gone_shown.iter().enumerate().filter_map(|(c, of)| Some((c, (*of)?))) {
+            self.seen.add(track.scale_shown(), lo, hi);
+            if let Some(shown) = self.scratch.shown.get_mut(if each { c } else { 0 }) {
+                widen(shown, lo, hi);
+            }
+        }
+    }
+
     /// Puts the envelopes and lines laid out on the axis around the values they show, as `input`'s value axis says
     /// ([AutoRange]), each row's around its own channel's where they lie at different levels ([row_ranges]); answers
     /// the axis over all of them, None where they show none.
@@ -1141,6 +1217,7 @@ impl SeriesLane {
             ticks,
             dropped,
             holes,
+            gone,
             envelopes,
             columns,
             mean,
@@ -1178,6 +1255,7 @@ impl SeriesLane {
         axes.clear();
         ticks.clear();
         holes.clear();
+        gone.clear();
         envelopes.clear();
         columns.clear();
         traces.clear();
@@ -1480,6 +1558,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     } else {
         (None, 0)
     };
+    let shown_by = track;
     let track = with_tail.as_ref().unwrap_or(track);
     // a level whose nodes fit a column; where none does and the raw samples pass the bound, the finest level, its
     // nodes wider than a point
@@ -1519,6 +1598,7 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             lay_stretches(chains, (track, input), &how, (&piece_along, &mut reads), out)?;
         }
     }
+    out.take_gone(shown_by);
     if follows {
         value_axis = out.follow_shown(input).unwrap_or(value_axis);
     }

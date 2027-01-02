@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use eventfull_core::{BlobRef, ContentHash, StoredBlob};
+use eventfull_core::{BlobRef, ContentHash, HeadRef, StoredBlob};
 use exact_units::Bytes;
 use ww_tape::bytes_track::{Absence, BytesError, PartAt, PartDamage, PartError, ValueError, ValueId};
 use ww_tape::index::IndexEntry;
@@ -327,10 +327,20 @@ pub(crate) struct ValueReader {
 impl ValueReader {
     /// The value `stored` names in `pieces`; nothing is read yet.
     pub(crate) fn new(pieces: ProjectPieces, stored: StoredBlob) -> Self {
+        Self::on(blob_track(&stored), pieces, stored)
+    }
+
+    /// Value `at` of the heads track in `pieces`, which has one part and its seal.
+    pub(crate) fn of_head(pieces: ProjectPieces, at: HeadRef) -> Self {
+        let blob = BlobRef { hash: ContentHash(at.hash), len: at.len };
+        Self::on(crate::head::heads_id(), pieces, StoredBlob { blob, value: at.value, parts: 2, lane: 0 })
+    }
+
+    fn on(track: TrackId, pieces: ProjectPieces, stored: StoredBlob) -> Self {
         Self {
             source: pieces.first(),
             pieces,
-            track: blob_track(&stored),
+            track,
             tape: None,
             listed: 0,
             piece: 0,

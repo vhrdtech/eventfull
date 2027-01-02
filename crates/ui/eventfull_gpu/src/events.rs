@@ -13,6 +13,7 @@ use eventfull_timeline::theme::{CATEGORIES, Colors, Theme, VerdictThemes};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::filter::{Shading, Verdict};
+use eventfull_view::gone::GoneOverview;
 use eventfull_view::holes::HoleMark;
 use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
@@ -78,7 +79,10 @@ pub(crate) fn draw(
 ) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
     let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
-    holes(b, f, theme, &lane.holes, ppp);
+    let of_lane = colour.map_or(theme.colors.ink2, |l| theme.colors.lane(l));
+    let mut bars = |b: &mut Batch| gone_bars(b, f, of_lane, &lane.gone, (band, ppp));
+    let left: Option<&mut dyn FnMut(&mut Batch)> = if lane.gone.is_empty() { None } else { Some(&mut bars) };
+    holes(b, f, theme, &lane.holes, left, ppp);
     if let Some(d) = &lane.dropped {
         dropped(b, f, theme, d, ppp);
     }
@@ -280,25 +284,66 @@ pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, (
     }
 }
 
-/// Each of `holes` across the whole lane in its kind's look (TL-230): its fill, its hatch, a hairline at each end.
-pub(crate) fn holes(b: &mut Batch, f: &Frame, theme: &Theme, holes: &[HoleMark], ppp: f32) {
-    let band = (0.0, f.thick());
+/// Each of `holes` across the whole lane in its kind's look (TL-230): its fill, its hatch, a hairline at each end. What is
+/// `left` of the data that went lies between a hole's fill and its hatch.
+pub(crate) fn holes(b: &mut Batch, f: &Frame, theme: &Theme, holes: &[HoleMark], left: Option<&mut dyn FnMut(&mut Batch)>, ppp: f32) {
+    let Some(left) = left else {
+        for m in holes {
+            hole_fill(b, f, theme, m);
+            hole_lines(b, f, theme, m, ppp);
+        }
+        return;
+    };
     for m in holes {
-        let l = eventfull_timeline::holes::look(&theme.colors, m.kind());
-        let (along0, along1) = eventfull_timeline::holes::reach(m);
-        let r = f.rect(along0, along1, band.0, band.1);
-        if l.fill != Color32::TRANSPARENT {
-            fill(b, r, 0.0, l.fill);
+        hole_fill(b, f, theme, m);
+    }
+    left(b);
+    for m in holes {
+        hole_lines(b, f, theme, m, ppp);
+    }
+}
+
+fn hole_fill(b: &mut Batch, f: &Frame, theme: &Theme, m: &HoleMark) {
+    let l = eventfull_timeline::holes::look(&theme.colors, m.kind());
+    let (along0, along1) = eventfull_timeline::holes::reach(m);
+    if l.fill != Color32::TRANSPARENT {
+        fill(b, f.rect(along0, along1, 0.0, f.thick()), 0.0, l.fill);
+    }
+}
+
+fn hole_lines(b: &mut Batch, f: &Frame, theme: &Theme, m: &HoleMark, ppp: f32) {
+    let band = (0.0, f.thick());
+    let l = eventfull_timeline::holes::look(&theme.colors, m.kind());
+    let (along0, along1) = eventfull_timeline::holes::reach(m);
+    if let Some(lines) = l.hatch {
+        hole_hatch(b, f, ((along0, along1), band), lines, ppp);
+    }
+    if let Some(colour) = l.edges {
+        let stroke = Stroke::new(theme.sizes.hairline_px, colour);
+        for at in [along0, along1] {
+            line(b, [f.pt(at, band.0), f.pt(at, band.1)], stroke);
         }
-        if let Some(lines) = l.hatch {
-            hole_hatch(b, f, ((along0, along1), band), lines, ppp);
+    }
+}
+
+/// Opacity of the bars of items that went, against those of items that are there.
+const GONE_ALPHA: f32 = 0.4;
+
+/// A pale bar from the foot of `band` for each mark of `gone`, as high as its items' bar was. Bars end on whole pixels: two that
+/// share one would show as a seam.
+fn gone_bars(b: &mut Batch, f: &Frame, colour: Color32, gone: &GoneOverview, (band, ppp): ((f32, f32), f32)) {
+    let ppp = f64::from(ppp);
+    let whole = |along: f64| (along * ppp).round() / ppp;
+    let mut to = f64::NEG_INFINITY;
+    for m in &gone.marks {
+        let from = whole(m.along.0).max(to);
+        to = whole(m.along.1).max(from);
+        if from == to && from > whole(m.along.0) {
+            // its pixel is its neighbour's
+            continue;
         }
-        if let Some(colour) = l.edges {
-            let stroke = Stroke::new(theme.sizes.hairline_px, colour);
-            for at in [along0, along1] {
-                line(b, [f.pt(at, band.0), f.pt(at, band.1)], stroke);
-            }
-        }
+        to = to.max(from + 1.0 / ppp);
+        fill(b, from_foot(f, (from, to), band, m.level as f32), 0.0, colour.gamma_multiply(GONE_ALPHA));
     }
 }
 

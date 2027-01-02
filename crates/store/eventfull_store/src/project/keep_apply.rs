@@ -248,8 +248,12 @@ impl ProjectInner {
         if in_files {
             self.sync_made(&mux, key)?;
         }
+        // read before the lock is held: it takes as long as the pieces are large
+        let to_go = self.own_chains().going(key, now);
+        let mut overviews = self.make_overviews(key, &to_go);
+        let mut small = self.small_values(key);
         let mut w = self.lock();
-        let going = self.own_chains().mark(key, now);
+        let going = self.own_chains().mark(key, now, |seq| overviews.contains_key(&seq));
         if going.is_empty() {
             return Ok(false);
         }
@@ -264,10 +268,19 @@ impl ProjectInner {
                 Why::LetGo => DropWhyOwned::LetGo(g.rule.rule.kept_max),
                 Why::Unjudged => DropWhyOwned::Unjudged(UnjudgedOwned { wait_max: g.rule.rule.wait_max, judges: g.behind.clone() }),
             };
-            let entry = DroppedOwned { run, track, rule: g.rule.by, spans: g.spans.clone(), why };
-            written = written
-                .and_then(|()| self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry)))
-                .map(drop);
+            let made = g.seqs.iter().filter_map(|seq| overviews.remove(seq).flatten()).collect();
+            written = written.and_then(|()| {
+                let overview = self.write_overview(&mux, &w.model, key, (made, std::mem::take(&mut small)))?;
+                let entry = DroppedOwned {
+                    run,
+                    track,
+                    rule: g.rule.by,
+                    spans: g.spans.clone(),
+                    why,
+                    overview,
+                };
+                self.call_unchecked(&mux, &mut w, self.options.actor, CallOwned::Dropped(entry)).map(drop)
+            });
             if written.is_ok() {
                 told.extend(g.seqs);
                 if g.why == Why::Unjudged {

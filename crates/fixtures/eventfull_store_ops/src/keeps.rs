@@ -451,7 +451,10 @@ impl Project {
                     end: end.into(),
                     bytes: ByteCount::new(u64::from(end - first)),
                 };
-                (WRITER, CallOwned::Dropped(DroppedOwned { run, track, rule, spans: vec![gone], why }))
+                (
+                    WRITER,
+                    CallOwned::Dropped(DroppedOwned { run, track, rule, spans: vec![gone], why, overview: None }),
+                )
             }
             KeepOp::Undo | KeepOp::Redo | KeepOp::Cut | KeepOp::Compact | KeepOp::Open => return None,
         })

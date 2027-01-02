@@ -14,6 +14,7 @@ impl SeriesLane {
         for h in &mut self.holes {
             by.stretch(&mut h.along);
         }
+        self.gone.move_along(by);
         for c in &mut self.columns {
             by.point(&mut c.along);
         }
