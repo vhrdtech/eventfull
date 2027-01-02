@@ -17,6 +17,7 @@ mod ids;
 mod keep;
 #[cfg(feature = "std")]
 mod keep_holes;
+mod keep_overview;
 #[cfg(feature = "std")]
 mod keep_state;
 #[cfg(feature = "std")]
@@ -75,6 +76,10 @@ pub use keep::{
     KeptStretch, MarkOfJudge, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept, NotKeptCount, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince,
     SetKeepRule, Unjudged,
 };
+pub use keep_overview::{
+    OVERVIEW_HERE_BYTES_MAX, OVERVIEW_PARTS_MAX, OVERVIEW_VALUE_BYTES_MAX, OverviewChange, OverviewHeld, OverviewNodes, OverviewPart,
+    OverviewRange,
+};
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
 };
@@ -96,8 +101,8 @@ pub use run::{
 };
 pub use slots::{
     AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, HoleKey, ItemSlot, ItemVersion, JudgesSlot, KeepRulesSlot, Kept, MirrorsSlot,
-    NextSlot, NotKeptSlot, PathVersionKey, PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot, RunSegmentKey,
-    RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
+    NextSlot, NotKeptSlot, OverviewKey, PathVersionKey, PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot,
+    RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -135,6 +140,8 @@ pub use keep::{
 };
 #[cfg(feature = "std")]
 pub use keep_holes::Holes;
+#[cfg(feature = "std")]
+pub use keep_overview::{OverviewChangeOwned, OverviewHeldOwned, OverviewNodesOwned, OverviewPartOwned};
 #[cfg(feature = "std")]
 pub use keep_state::KeepState;
 #[cfg(feature = "std")]
@@ -196,7 +203,7 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS], one with a
 /// keep rule or what one left [WIRE_OF_KEEP_RULES], one with a bank of digital signals [WIRE_OF_BANKS],
 /// one with a track in a folder of piece files [WIRE_OF_KEEP_FOLDERS], one with a rule that keeps around items
-/// [WIRE_OF_KEEP_AROUND]. One that
+/// [WIRE_OF_KEEP_AROUND], one with an overview of what a rule let go of [WIRE_OF_KEEP_OVERVIEWS]. One that
 /// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -248,6 +255,11 @@ pub const WIRE_OF_KEEP_FOLDERS: WireVersion = WireVersion::new(4, 27);
 ///
 /// A build before it would show the rule without that, and keep nothing around what a decoder calls an error.
 pub const WIRE_OF_KEEP_AROUND: WireVersion = WireVersion::new(4, 28);
+
+/// The wire version a project states once an overview is kept of what a keep rule let go of ([Dropped::overview]).
+///
+/// A build before it would lose the overview, which nothing can make again.
+pub const WIRE_OF_KEEP_OVERVIEWS: WireVersion = WireVersion::new(4, 30);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
