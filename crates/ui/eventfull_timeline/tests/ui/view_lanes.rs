@@ -76,6 +76,7 @@ impl LaneView for Stretch {
         let t = at.tick?;
         Self::span().contains(t).then(|| ViewHit {
             span: Some(Self::span()),
+            span_moment: None,
             items: Vec::new(),
             title: "the stretch".to_owned(),
             lines: vec!["0.5 s to 0.7 s".to_owned()],

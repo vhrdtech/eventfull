@@ -20,6 +20,7 @@ mod expected;
 mod facts_beside;
 mod filter;
 mod fine_clock;
+mod fine_signals;
 mod folds;
 mod follow_style;
 mod graphs;

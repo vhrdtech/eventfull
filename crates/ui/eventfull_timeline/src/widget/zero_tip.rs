@@ -41,6 +41,7 @@ impl Timeline {
             format!("zero {track:?} {row}"),
             ViewHit {
                 span: None,
+                span_moment: None,
                 items: Vec::new(),
                 title: ZERO_OUTSIDE.to_owned(),
                 lines: Vec::new(),

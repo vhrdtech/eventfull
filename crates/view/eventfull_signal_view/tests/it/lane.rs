@@ -127,7 +127,7 @@ fn what_is_not_known_is_a_gap_and_before_the_start_nothing() {
 }
 
 /// A random signal of `width` wires told up to about `len` changes, with gaps.
-fn random(random: &mut Random, width: usize, len: usize) -> MemorySignal {
+pub fn random(random: &mut Random, width: usize, len: usize) -> MemorySignal {
     let letters = ["0", "1", "0", "1", "Z", "X", "L", "H", "W", "U", "-"];
     let value = |random: &mut Random| -> String { (0..width).map(|_| letters[random.below(letters.len())]).collect() };
     let mut signal = MemorySignal::new(info(width as u32)).expect("a signal");

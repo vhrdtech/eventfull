@@ -159,7 +159,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-27 sub-ns-timebase**
   - Each track counts ticks of its own exact-rate `Clock` (CORE-62), 1 ps included; a run defines several
     (`RunWriter::add_clock`).
-  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62). The view's cursor, selection, snaps and jumps hold it (TL-396).
+  - An edge of a 1 ps or 1 fs clock has an exact place on a 1 ns clock: `Moment` (CORE-62). The view's cursor, selection, snaps and jumps hold it (TL-396). Lanes of digital signals draw on it (TL-394).
   - A view that ends past a clock's last tick (2 h 34 min at 1 fs) reads up to that tick (`ClockMap::pieces`, `image`).
   - Open: tracks across epochs (`EpochChain`, `WideTick`) for captures past an i64 of ticks (about 106 days at 1 ps).
 - 🚧 **CORE-28 clock-domains**
@@ -4416,9 +4416,12 @@ checked against the code on 3 Dec 2026.
   - An app shows signals it picks in lanes of its own (`SignalLane`): several in one lane, in its order, from banks and from channels of a series of bits, as buses too. The bank's own lanes leave those out.
   - The card names the state under the pointer: the settled value of its instant with its name, since when, why a gap is there, and the signal's other names. Each lane writes its values beside the cursor. `[` and `]` go to the previous and next change.
   - A bank still being written draws as far as it is told. A bank on a clock without a map to the view's has a group on its own clock. Folded idle time and Fit all count banks as they count tracks.
-  - Where: `eventfull_signal_view`; painters in `eventfull_timeline/src/logic.rs` and `eventfull_gpu/src/logic.rs`; `eventfull_timeline/src/signals/`, `widget/banks.rs`, `widget/bank_reach.rs`; the gallery's pages "Digital signals" and "Signals an app picked".
-  - Tested: `eventfull_signal_view/tests/it/`, `eventfull_timeline/tests/ui/signals.rs`, `eventfull_gpu/tests/it/logic.rs` (every level at three zooms, both themes). Cost: `eventfull_benchmarks widget` with `CASE=signals`: 256 lanes over 10 million changes pan at 4 to 8 ms a frame; the pan adds 19 allocations to a still frame's, as it does over one series lane.
-  - Limits: an app's lane on a clock without a map to the view's stands in the main group and says why it does not open. A signal given by `with_signal` is not in the strip of a folded scope.
+  - Signals whose run counts another clock than the view's are read in ticks of their own clock, and placed through the run's map (`SignalRoute`). Three edges of a 1 ps or 1 fs clock inside 1 ns stand apart, are three jumps, and have their levels between them at the cursor. A click on a level selects it from edge to edge, exactly. This holds in a bank's lanes, in an app's lanes, where each signal may have a clock of its own, and in a folded scope, whose signals may count several.
+  - Each segment of a map is a line of its own, drawn from a tick near the window. Time the map leaves out is a gap that says so; its ends are jumps. Over a jump of the clock that loses no tick the level goes on. Segments shorter than a point are drawn as one line. Past the last tick of its clock (2 h 33 min 43 s at 1 fs) a lane is empty.
+  - Signals on the view's own clock are drawn as before, to the last bit.
+  - Where: `eventfull_signal_view` (`route.rs`: another clock); painters in `eventfull_timeline/src/logic.rs` and `eventfull_gpu/src/logic.rs`; `eventfull_timeline/src/signals/`, `widget/banks.rs`, `widget/bank_reach.rs`; the gallery's pages "Digital signals" and "Signals an app picked".
+  - Tested: `eventfull_signal_view/tests/it/`, `eventfull_timeline/tests/ui/signals.rs` and `fine_signals.rs`, `eventfull_gpu/tests/it/logic.rs` (every level at three zooms, both themes). Cost: `eventfull_benchmarks widget` with `CASE=signals`: 256 lanes over 10 million changes pan at 4 to 8 ms a frame; the pan adds 19 allocations to a still frame's, as it does over one series lane.
+  - Limits: an app's lane on a clock without a map to the view's stands in the main group and says why it does not open. A signal given by `with_signal` is not in the strip of a folded scope. A group on a clock without a map has no values at the cursor and no jumps. A one-way map places no signal; the lane says so.
   - 📋 The runs of one bank joined into one lane. A signal's page in the inspector, its menu entries.
 - ✅ **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
@@ -4445,7 +4448,8 @@ checked against the code on 3 Dec 2026.
   - Still in whole ticks, as `eventfull_core` saves ticks: shapes (TL-207), edits of user items, the editor's clipboard and comments. So are the ends of runs and stretches, a run placed by hand on its track's clock, `view.go_to`, and the card where a lane has no data.
   - A layout saves no cursor and no selection. A host that keeps them has `MomentDef`.
   - Texts say exact places: the readout bar, the ruler's cursor flag, pointer tag and selection labels, jump tips, and the cursor's, selection's and play's cards. Between ticks a text has the digits the zoom tells apart, at least the clock tick's, `~` where rounded; on whole ticks it is unchanged. The bar, which has no screen to ask, takes a thousandth of the window as a point.
-  - Open: lanes of digital signals jump on the view's clock only. The ruler's offset labels of markers count from the exact cursor, its comb labels from the tick. Comments, the item table and the inspector say the whole ticks they store.
+  - Lanes of digital signals take part with their own clocks (TL-394).
+  - Open: the ruler's offset labels of markers count from the exact cursor, its comb labels from the tick. Comments, the item table and the inspector say the whole ticks they store.
   - Where: `eventfull_view/src/moments.rs`, `arrange/readout.rs`, `ruler/`, `card/text.rs`, `state/mod.rs`, `selection.rs`, `jump.rs`, `snap.rs`, `filter/next.rs`, `context.rs`, `through.rs`, `running.rs`; `eventfull_timeline/src/window/select.rs`, `widget/settings.rs`, `widget/convert.rs`, `widget/list/mod.rs`.
   - Tested: view `tests/it/fine_clock.rs`; kittest `tests/ui/fine_clock.rs`, on a 1 ps clock and at 2 h 30 min of a 1 fs clock; view `tests/it/readout.rs`.
 - ✅ **TL-203 event-icons**

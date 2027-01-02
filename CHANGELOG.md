@@ -212,6 +212,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - That card also shows a track on another clock: one mapped, or one in its own lane group (TL-390).
 - `SurfaceProvider::models` and `ModelProvider`: a provider draws turned models; the default draws none, so providers need no change (TL-390).
 - `IconLane::only`, `MODEL_EYE` and `paint_pose` in `eventfull_view::icons`: one icon at a tick, for a card (TL-390).
+- Digital signals on a finer clock than the view's draw, jump and show values at their exact places (TL-394).
+- `SignalRoute`: a signal's clock with its map to the view's; `LogicRow::set_route` places a row by it (TL-394).
+- `neighbour_moments`, `span_on_view`, `LogicRow::state_at_moment` and `LogicLane::tell_cursor_moment` take exact places (TL-394).
+- `SignalLane::with_signal_on` takes an app's own signal with its route; `with_signal` stays (TL-394).
+- `StripSignal`: `ScopeStrip::lay_out` takes signals of several clocks; plain signals still go in as they are (TL-394).
+- A free click lands on ticks of the digital signals shown, where the zoom tells them apart (TL-394, TL-396).
+- **Breaking:** `ViewHit::span_moment`, the exact stretch a click selects; code that builds a `ViewHit` states it (TL-394).
+- **Breaking:** `ViewCx::cursor_moment`, the cursor's exact place; code that builds a `ViewCx` states it (TL-394).
+- `TimeAxis::moment_at`, `StepClock::mapped`, `stop_gap` and `gap_around`, for lanes that place by exact points (TL-396).
 
 ### Changed
 
@@ -357,6 +366,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Lanes draw, count, filter and jump to the items that came later than the reorder window (TL-388).
 - Over another PC the times of late items are asked for in one request; coarse blocks count them (TL-378).
 - Orientation icons take late items, of other tracks too; a lane names a track that leaves some out (TL-388).
+- A folded scope zoomed in until a tick is longer than a point no longer panics in debug builds (TL-394).
 
 ## [0.133.0] - 2026-12-31
 

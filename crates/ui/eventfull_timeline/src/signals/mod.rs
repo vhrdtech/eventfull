@@ -13,16 +13,17 @@ use egui::{Align2, Ui};
 use eventfull_core::{RunId, TrackId};
 use eventfull_signal::{Alphabet, GapCause, LevelsBuf, MemorySignal, SignalInfo, SignalRead};
 use eventfull_signal_view::{
-    LogicLane, LogicRow, LogicScratch, LogicView, ROW_GAP_PX, Told, ValueStyle, WIRE_ROW_MAX_PX, at_tick, neighbours,
+    LogicLane, LogicRow, LogicScratch, LogicView, ROW_GAP_PX, SignalRoute, StripSignal, Told, ValueStyle, WIRE_ROW_MAX_PX, at_tick,
+    neighbour_moments, neighbours, span_on_view,
 };
-use eventfull_time::{Clock, ClockKey, FloatSecs, Tick, TickSpan, Ticks};
-use eventfull_view::jump::{Neighbours, STOP_GAP_PX};
+use eventfull_time::{Clock, ClockKey, FloatSecs, Moment, Tick, TickSpan, Ticks};
+use eventfull_view::jump::{NeighbourMoments, Neighbours, stop_gap};
 use eventfull_view::time_text::{clock_time, duration_on};
-use eventfull_view::{Orientation, TimeAxis, ViewState};
+use eventfull_view::{MomentSpan, Orientation, TimeAxis, ViewState};
 use exact_units::Count;
 
 pub use runs::SignalRuns;
-pub(crate) use runs::{NotOpen, OpenMark};
+pub(crate) use runs::{FineClocks, NotOpen, OpenMark};
 
 use crate::lane_view::{LaneView, ViewAt, ViewCx, ViewHit, ViewPlace};
 use crate::logic;
@@ -111,6 +112,8 @@ pub struct SignalLane {
     others: Vec<String>,
     lane: LogicLane,
     scratch: LogicScratch,
+    /// The clock its rows were opened onto
+    onto: Option<ClockKey>,
 }
 
 impl fmt::Debug for SignalLane {
@@ -148,6 +151,7 @@ impl SignalLane {
             others: Vec::new(),
             lane: LogicLane::default(),
             scratch: LogicScratch::default(),
+            onto: None,
         }
     }
 
@@ -166,6 +170,22 @@ impl SignalLane {
         self.of.push(Of::Given);
         self.rows.push(LogicRow::new(signal, name, style));
         self
+    }
+
+    /// As [Self::with_signal], of a signal that counts a clock of its own, finer than the group's say, which `route` joins
+    /// to the group's: each edge stands at its exact place (TL-396).
+    #[must_use]
+    pub fn with_signal_on(
+        self,
+        name: impl Into<String>,
+        (signal, route): (Arc<dyn SignalRead>, Arc<SignalRoute>),
+        style: ValueStyle,
+    ) -> Self {
+        let mut lane = self.with_signal(name, signal, style);
+        if let Some(row) = lane.rows.last_mut() {
+            row.set_route(Some(route));
+        }
+        lane
     }
 
     /// In the group of lanes `path`, the outermost first: a scope, which folds. Lanes of one path share the group.
@@ -213,6 +233,7 @@ impl SignalLane {
 
     /// Takes the rows' signals as their runs are now.
     fn renew(&mut self, cx: &ViewCx<'_>, onto: ClockKey) {
+        self.onto = Some(onto);
         let from = (cx.store, cx.tracks);
         for (of, row) in self.of.iter_mut().zip(&mut self.rows) {
             let Of::Store { source, mark, problem } = of else { continue };
@@ -221,16 +242,18 @@ impl SignalLane {
                 continue;
             }
             match cx.signals.open(from, source, onto) {
-                Ok(signal) => {
+                Ok(StripSignal { signal, route }) => {
                     if !now.zip(*mark).is_some_and(|(now, before)| now.keeps(before)) {
                         row.forget();
                     }
                     row.follow(signal);
+                    row.set_route(route);
                     *problem = None;
                 }
                 Err(e) => {
                     if problem.as_ref() != Some(&e) {
                         row.follow(nothing(onto));
+                        row.set_route(None);
                         row.forget();
                     }
                     *problem = Some(e);
@@ -238,10 +261,49 @@ impl SignalLane {
             }
             *mark = now;
         }
+        self.rows.iter().filter_map(LogicRow::route).for_each(|r| cx.signals.show(r));
     }
 
-    /// What lies at `at` of row `i`, in words.
-    fn words(&self, i: usize, tick: Tick, clock: &Clock) -> Option<ViewHit> {
+    /// Row `row` and the clock its ticks count, as far as lanes name it.
+    fn row(&self, row: usize) -> Option<(&LogicRow, ClockKey)> {
+        let signal = self.rows.get(row)?;
+        let clock = match self.of.get(row)? {
+            Of::Given => signal.signal().info().clock,
+            Of::Store { .. } => self.onto?,
+        };
+        Some((signal, clock))
+    }
+
+    /// What lies at the place `m` of row `i`, whose signal counts a clock that `route` joins to `clock`, in words.
+    fn words_at(&self, i: usize, (m, clock): (Moment, &Clock), route: &SignalRoute) -> Option<ViewHit> {
+        let Some(tick) = route.tick_at(m) else {
+            let lines = vec![format!("not known: {}", why(GapCause::NotMapped))];
+            return Some(ViewHit {
+                title: self.title(self.rows.get(i)?),
+                lines,
+                ..ViewHit::default()
+            });
+        };
+        let (hit, span) = self.words(i, tick, (clock, Some(route)))?;
+        let signal = self.rows.get(i)?.signal();
+        let exact = span.and_then(|span| span_on_view(&**signal, route, (span, m)).ok().flatten());
+        Some(ViewHit { span: exact.map(MomentSpan::ticks), span_moment: exact, ..hit })
+    }
+
+    /// The scopes and the name of `row`.
+    fn title(&self, row: &LogicRow) -> String {
+        let mut title = String::new();
+        for part in &self.scope {
+            title.push_str(part);
+            title.push('.');
+        }
+        title.push_str(row.name());
+        title
+    }
+
+    /// What lies at `tick` of the signal of row `i`, in words, its times on `clock`; and the ticks it holds over. They count
+    /// `clock`, or the clock of `route`.
+    fn words(&self, i: usize, tick: Tick, (clock, route): (&Clock, Option<&SignalRoute>)) -> Option<(ViewHit, Option<TickSpan>)> {
         let row = self.rows.get(i)?;
         let signal = row.signal();
         let mut levels = LevelsBuf::default();
@@ -254,9 +316,14 @@ impl SignalLane {
                 row.style().write(&mut value, levels.levels(), signal.info().width.get()).unwrap_or_default();
                 lines.push(format!("{value}{}", meaning(&value, row.is_bus())));
                 if let Some(since) = since {
-                    lines.push(format!("since {}", clock_time(clock, since, None)));
+                    // a change the map leaves out has no time on the view's clock
+                    let on_view = route.map_or(Some(Moment::at(since)), |r| r.moment_of(since));
+                    lines.extend(on_view.map(|t| format!("since {}", clock_time(clock, t, None))));
                     if early.0 > 0 {
-                        lines.push(format!("changed up to {} before that", duration_on(clock, i128::from(early.0))));
+                        lines.push(format!(
+                            "changed up to {} before that",
+                            duration_on(route.map_or(clock, SignalRoute::clock), i128::from(early.0))
+                        ));
                     }
                     // the whole stretch of the level: what a click selects
                     let next = neighbours(&**signal, tick, Ticks(1)).ok().and_then(|n| n.after);
@@ -274,13 +341,8 @@ impl SignalLane {
         if !self.others.is_empty() {
             lines.push(format!("also {}", self.others.join(", ")));
         }
-        let mut title = String::new();
-        for part in &self.scope {
-            title.push_str(part);
-            title.push('.');
-        }
-        title.push_str(row.name());
-        Some(ViewHit { span, items: Vec::new(), title, lines })
+        let title = self.title(row);
+        Some((ViewHit { title, lines, ..ViewHit::default() }, span))
     }
 }
 
@@ -306,6 +368,7 @@ fn why(cause: GapCause) -> &'static str {
         GapCause::NotRecorded => "nothing was recorded",
         GapCause::Damaged => "the data is damaged",
         GapCause::Dropped => "the data was dropped",
+        GapCause::NotMapped => "its clock has no time here",
         _ => "the data was lost",
     }
 }
@@ -350,11 +413,11 @@ impl LaneView for SignalLane {
         };
         let Self { lane, rows, scratch, .. } = self;
         lane.lay_out(&view, rows, scratch);
-        // the cursor is a tick of the view's clock: a lane on a clock of its own has no value there
-        if let Some(t) = cx.cursor.filter(|_| cx.own.is_none())
-            && let Some(along) = axis.offset_of(clock, t).and_then(|s| axis.along_at(s))
+        // the cursor is a place on the view's clock: a lane on a clock without a map to it has no value there
+        if let Some(m) = cx.cursor_moment.filter(|_| cx.own.is_none())
+            && let Some(along) = axis.offset_of_moment(clock, m).and_then(|s| axis.along_at(s))
         {
-            lane.tell_cursor(t, along, rows);
+            lane.tell_cursor_moment(m, along, rows);
         }
         let problem = self.of.iter().find_map(|of| match of {
             Of::Store { problem, .. } => problem.as_ref(),
@@ -371,24 +434,44 @@ impl LaneView for SignalLane {
     }
 
     fn jumps(&self, clock: &Clock, (from, s_per_px): (Tick, FloatSecs), across: f32) -> Option<Result<Neighbours, String>> {
-        let signal = self.rows.get(self.lane.row_at(f64::from(across))?)?.signal();
-        if signal.info().clock != clock.key() {
+        let to = self.jump_moments(clock, (Moment::at(from), s_per_px), across)?;
+        // away from the tick it starts at, where a stop lies in the same one
+        Some(to.map(|to| Neighbours {
+            before: to.before.map(Moment::floor),
+            after: to.after.and_then(Moment::ceil),
+            coarse: to.coarse,
+        }))
+    }
+
+    fn jump_moments(&self, clock: &Clock, (from, s_per_px): (Moment, FloatSecs), across: f32) -> Option<Result<NeighbourMoments, String>> {
+        let (row, counts) = self.row(self.lane.row_at(f64::from(across))?)?;
+        let route = row.route().map(|r| &**r);
+        if route.map_or(counts, |r| r.map().to()) != clock.key() {
             return None;
         }
-        let gap = gap_ticks(clock, s_per_px);
-        Some(neighbours(&**signal, from, gap).map_err(|e| e.to_string()))
+        let gap = stop_gap(s_per_px.get() * ticks_per_second(clock), route.is_some());
+        Some(neighbour_moments(&**row.signal(), route, from, gap).map_err(|e| e.to_string()))
     }
 
     fn hit(&self, cx: &ViewCx<'_>, at: ViewAt) -> Option<ViewHit> {
         let row = self.lane.row_at(f64::from(at.across))?;
-        match cx.own {
-            None => self.words(row, at.tick?, cx.clock),
-            Some((clock, axis)) => {
-                let hit = self.words(row, tick_at(clock, axis, at.along)?, clock)?;
-                // a span of another clock selects nothing on the view's
-                Some(ViewHit { span: None, ..hit })
-            }
+        let (clock, axis) = cx.own.unwrap_or((cx.clock, cx.axis));
+        if let Some(route) = self.rows.get(row)?.route() {
+            at.tick?;
+            let m = axis.moment_at(clock, axis.offset_at(f64::from(at.along)))?;
+            let hit = self.words_at(row, (m, clock), route)?;
+            return Some(if cx.own.is_some() {
+                ViewHit { span: None, span_moment: None, ..hit }
+            } else {
+                hit
+            });
         }
+        if cx.own.is_some() {
+            // a span of another clock selects nothing on the view's
+            return Some(self.words(row, tick_at(clock, axis, at.along)?, (clock, None))?.0);
+        }
+        let (hit, span) = self.words(row, at.tick?, (clock, None))?;
+        Some(ViewHit { span, ..hit })
     }
 }
 
@@ -397,11 +480,10 @@ fn tick_at(clock: &Clock, axis: &TimeAxis, along: f32) -> Option<Tick> {
     axis.anchor().tick_at(clock, axis.offset_at(f64::from(along)), eventfull_time::Rounding::Floor)
 }
 
-/// How many ticks of `clock` lie in the least step of a jump, at `s_per_px`.
-fn gap_ticks(clock: &Clock, s_per_px: FloatSecs) -> Ticks {
-    let per_s = clock.ticks_per_second().map_or(0.0, |r| {
+/// The rate of `clock` as a float; 0 for one that counts places.
+fn ticks_per_second(clock: &Clock) -> f64 {
+    clock.ticks_per_second().map_or(0.0, |r| {
         let (num, den) = r.parts();
         num as f64 / den as f64
-    });
-    Ticks(((s_per_px.get() * STOP_GAP_PX * per_s).ceil() as i64).max(1))
+    })
 }

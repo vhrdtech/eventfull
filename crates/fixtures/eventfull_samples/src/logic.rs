@@ -8,7 +8,7 @@
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{BankOptions, BankWriter, CloseAs, RunOptions, Store, StoreWriter};
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, ClockMap, Tick};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::bank::{
     LevelsDefOwned, ScopeDefOwned, SignalDefOwned, SignalLevels, SignalNameOwned, ValueNameOwned, ValueNamesOwned, WireRange,
@@ -328,17 +328,9 @@ pub fn write(store: &Store) -> Result<(RunId, TrackId), SampleError> {
     Ok(of)
 }
 
-/// Writes a closed run with the bank `label` of `scopes` scopes, `block_0` and on, of `signals` wires each, `s0` and on,
-/// into `store`: the bank's track. Every wire is 0 and goes to 1 at its number in milliseconds.
-///
-/// # Errors
-///
-/// The store refused.
-pub fn write_blocks(store: &Store, label: &str, (scopes, signals): (u32, u32)) -> Result<TrackId, SampleError> {
-    let mut r = record();
-    r.producer.git_sha = label.into();
-    let mut writer = store.begin_run(&r, RunOptions::deterministic())?;
-    let clock = writer.add_clock(&ns_clock()?)?;
+/// The definition of the bank `label` on clock `clock` of its run: `scopes` scopes, `block_0` and on, of `signals` wires
+/// each, `s0` and on.
+fn blocks_def(label: &str, clock: u32, (scopes, signals): (u32, u32)) -> TrackDefOwned {
     let wire = SignalDefOwned {
         width: UNib32(1),
         levels: SignalLevels::Two,
@@ -346,7 +338,7 @@ pub fn write_blocks(store: &Store, label: &str, (scopes, signals): (u32, u32)) -
         value_names: UNib32(0),
     };
     let count = scopes * signals;
-    let d = TrackDefOwned {
+    TrackDefOwned {
         key: ww_tape::track_key(0x10_61c, &[ww_tape::Segment::Name(label)]),
         label: label.into(),
         kind: TrackKindOwned::Levels(LevelsDefOwned {
@@ -370,8 +362,22 @@ pub fn write_blocks(store: &Store, label: &str, (scopes, signals): (u32, u32)) -
             early: 0,
         }),
         ..def(clock)
-    };
-    let mut bank = writer.add_bank_track(&d, Tick(0), BankOptions::default())?;
+    }
+}
+
+/// Writes a closed run with the bank `label` of `scopes` scopes, `block_0` and on, of `signals` wires each, `s0` and on,
+/// into `store`: the bank's track. Every wire is 0 and goes to 1 at its number in milliseconds.
+///
+/// # Errors
+///
+/// The store refused.
+pub fn write_blocks(store: &Store, label: &str, (scopes, signals): (u32, u32)) -> Result<TrackId, SampleError> {
+    let mut r = record();
+    r.producer.git_sha = label.into();
+    let mut writer = store.begin_run(&r, RunOptions::deterministic())?;
+    let clock = writer.add_clock(&ns_clock()?)?;
+    let mut bank = writer.add_bank_track(&blocks_def(label, clock, (scopes, signals)), Tick(0), BankOptions::default())?;
+    let count = scopes * signals;
     for i in 0..count {
         bank.push_word(i, Tick(0), 0)?;
         bank.push_word(i, Tick(i64::from(i + 1) * 1_000_000), 1)?;
@@ -383,4 +389,41 @@ pub fn write_blocks(store: &Store, label: &str, (scopes, signals): (u32, u32)) -
     writer.close(CloseAs::Closed)?;
     store.set_current(run)?;
     Ok(track)
+}
+
+/// Writes a closed run with a bank of one scope, `block_0`, on `clock`, which `map` joins to the reference clock (TL-394),
+/// and makes it current: its run and the bank's track.
+///
+/// Signal `s0` and on for each list of `edges`: 0 from tick 0 on, and
+/// the other level at each tick of its list; all are told up to tick `end`. Two runs have the same bank.
+///
+/// # Errors
+///
+/// The store refused.
+pub fn write_mapped(
+    store: &Store,
+    (clock, map): (&Clock, &ClockMap),
+    edges: &[&[i64]],
+    end: Tick,
+) -> Result<(RunId, TrackId), SampleError> {
+    let mut r = record();
+    r.producer.git_sha = clock.label().into();
+    let mut writer = store.begin_run(&r, RunOptions::deterministic())?;
+    let number = writer.add_clock(clock)?;
+    writer.add_clock(&ns_clock()?)?;
+    writer.add_map(map)?;
+    let def = blocks_def("mapped", number, (1, edges.len() as u32));
+    let mut bank = writer.add_bank_track(&def, Tick(0), BankOptions::default())?;
+    for (edges, number) in edges.iter().zip(0..) {
+        bank.push_word(number, Tick(0), 0)?;
+        for (edge, level) in edges.iter().zip([1, 0].into_iter().cycle()) {
+            bank.push_word(number, Tick(*edge), level)?;
+        }
+    }
+    bank.advance(end)?;
+    let (track, run) = (bank.id(), writer.id());
+    drop(bank);
+    writer.close(CloseAs::Closed)?;
+    store.set_current(run)?;
+    Ok((run, track))
 }
