@@ -29,8 +29,8 @@ type Failed = Box<dyn std::error::Error>;
 
 /// Samples a driver hands over at a time: 128 KiB.
 const BATCH: usize = 1 << 16;
-/// Ticks of a kept stretch in seconds: 200 ms.
-const STRETCH_MS: u64 = 200;
+/// The length of a kept stretch.
+const STRETCH: Duration = Duration::from_millis(200);
 /// A chunk's sample bytes, the run writer's default; a push that adds more than this and some to what is in memory made a
 /// piece.
 const CHUNK_BYTES: u64 = 1 << 20;
@@ -39,14 +39,15 @@ const CHUNK_BYTES: u64 = 1 << 20;
 #[derive(Debug, Clone)]
 pub(crate) struct Params {
     pub(crate) dir: PathBuf,
-    pub(crate) seconds: u64,
+    /// How much data is recorded, as time at the rate
+    pub(crate) length: Duration,
     /// MB/s of sample bytes
     pub(crate) rate: u64,
     pub(crate) window: u64,
     pub(crate) wait: u64,
     pub(crate) kept: u64,
-    pub(crate) keep_every: u64,
-    pub(crate) row: u64,
+    pub(crate) keep_every: Duration,
+    pub(crate) row: Duration,
     pub(crate) free: u64,
     pub(crate) window_on_disk: bool,
     pub(crate) slow_judge: bool,
@@ -56,6 +57,11 @@ pub(crate) struct Params {
 impl Params {
     fn samples_per_sec(&self) -> u64 {
         self.rate * 1_000_000 / 2
+    }
+
+    /// Samples in `time` of data.
+    fn samples_in(&self, time: Duration) -> u64 {
+        u64::try_from(time.as_millis() * u128::from(self.samples_per_sec()) / 1000).unwrap_or(u64::MAX)
     }
 
     /// Ticks of 1 ns of sample `n`: a sample is `2000 / rate` ns.
@@ -178,7 +184,8 @@ impl Default for Hist {
 }
 
 impl Hist {
-    fn bin(us: u64) -> usize {
+    fn bin(wait: Duration) -> usize {
+        let us = u64::try_from(wait.as_micros()).unwrap_or(u64::MAX);
         if us < 32 {
             return us as usize;
         }
@@ -195,8 +202,9 @@ impl Hist {
         (32 + (i % 32) as u64) << (octave - 5)
     }
 
-    fn add(&mut self, us: u64) {
-        self.bins[Self::bin(us)] += 1;
+    fn add(&mut self, wait: Duration) {
+        let us = u64::try_from(wait.as_micros()).unwrap_or(u64::MAX);
+        self.bins[Self::bin(wait)] += 1;
         self.count += 1;
         self.max = self.max.max(us);
         self.sum += us;
@@ -327,10 +335,10 @@ fn free(dir: &Path) -> Result<u64, Failed> {
     Ok(s.f_bavail * s.f_frsize)
 }
 
-/// A judge beside the writer: it names a stretch of [STRETCH_MS] every `keep_every` seconds of data and moves its mark after.
+/// A judge beside the writer: it names a stretch of [STRETCH] every `keep_every` of data and moves its mark after.
 fn judge(store: &Store, at: (RunId, TrackId), p: &Params, (pushed, is_done): (&AtomicU64, &AtomicBool)) -> Result<(u64, u64), Failed> {
     let mut judge = store.add_judge(at, "soak")?;
-    let (every, len) = (p.keep_every * p.samples_per_sec(), STRETCH_MS * p.samples_per_sec() / 1000);
+    let (every, len) = (p.samples_in(p.keep_every), p.samples_in(STRETCH));
     let mut next = every / 2;
     let (mut named, mut gone) = (0, 0);
     loop {
@@ -374,17 +382,18 @@ pub(crate) fn record(p: &Params) -> Result<(), Failed> {
     let folder = eventfull_store::layout::stream_folder(&eventfull_store::layout::files_dir(&path), at.0, at.1);
     let noise = Noise::new();
     let mut batch = vec![0_i16; BATCH];
-    let total = p.seconds * p.samples_per_sec() / BATCH as u64;
+    let total = p.samples_in(p.length) / BATCH as u64;
     let (pushed, is_done) = (AtomicU64::new(0), AtomicBool::new(false));
     println!(
-        "# keep-soak: {} MB/s, {} s, window {} MiB {}, wait {} MiB, kept {} MiB, a stretch of {STRETCH_MS} ms every {} s{}",
+        "# keep-soak: {} MB/s, {} s, window {} MiB {}, wait {} MiB, kept {} MiB, a stretch of {} ms every {} s{}",
         p.rate,
-        p.seconds,
+        p.length.as_secs(),
         p.window >> 20,
         if p.window_on_disk { "on disk" } else { "in memory" },
         p.wait >> 20,
         p.kept >> 20,
-        p.keep_every,
+        STRETCH.as_millis(),
+        p.keep_every.as_secs(),
         if p.slow_judge { ", slow judge" } else { "" }
     );
     println!("# waits: count mean/p99.9/max ms per class of push; GB = 1e9 bytes");
@@ -395,7 +404,7 @@ pub(crate) fn record(p: &Params) -> Result<(), Failed> {
             let mut all: [Hist; 4] = Default::default();
             let mut row: [Hist; 4] = Default::default();
             let mut seen = Seen::new(folder.clone());
-            let row_batches = (p.row * p.samples_per_sec() / BATCH as u64).max(1);
+            let row_batches = (p.samples_in(p.row) / BATCH as u64).max(1);
             let start = Instant::now();
             let (mut row_start, mut behind, mut checked) = (Instant::now(), Duration::ZERO, Instant::now());
             for k in 0..total {
@@ -410,9 +419,9 @@ pub(crate) fn record(p: &Params) -> Result<(), Failed> {
                 noise.batch(k, &mut batch);
                 let from = Instant::now();
                 series.push_samples(&batch)?;
-                let us = u64::try_from(from.elapsed().as_micros()).unwrap_or(u64::MAX);
+                let wait = from.elapsed();
                 pushed.store((k + 1) * BATCH as u64, Ordering::Release);
-                row[seen.class(&store, at, p.window_on_disk)].add(us);
+                row[seen.class(&store, at, p.window_on_disk)].add(wait);
                 if checked.elapsed() >= Duration::from_secs(1) {
                     checked = Instant::now();
                     if free(&p.dir)? < p.free {
@@ -598,13 +607,13 @@ pub(crate) fn run(args: &[String]) -> Result<(), Failed> {
     let slow = flag("--slow-judge");
     let p = Params {
         dir: dir.into(),
-        seconds: second.filter(|s| *s != "check").map(str::parse).transpose()?.unwrap_or(3600),
+        length: Duration::from_secs(second.filter(|s| *s != "check").map(str::parse).transpose()?.unwrap_or(3600)),
         rate: env("RATE", 200)?,
         window: env("WINDOW_MIB", 2048)? << 20,
         wait: env("WAIT_MIB", 2048)? << 20,
         kept: env("KEPT_MIB", 16384)? << 20,
-        keep_every: env("KEEP_EVERY_S", 60)?,
-        row: env("ROW_S", 60)?,
+        keep_every: Duration::from_secs(env("KEEP_EVERY_S", 60)?),
+        row: Duration::from_secs(env("ROW_S", 60)?),
         free: env("FREE_GB", 60)? * 1_000_000_000,
         window_on_disk: flag("--window-on-disk"),
         slow_judge: slow,
@@ -628,13 +637,13 @@ mod tests {
             let dir = tempfile::tempdir().expect("scratch");
             let p = Params {
                 dir: dir.path().join("soak"),
-                seconds: 12,
+                length: Duration::from_secs(12),
                 rate: 2,
                 window: 4 << 20,
                 wait: 1 << 30,
                 kept: 1 << 30,
-                keep_every: 4,
-                row: 6,
+                keep_every: Duration::from_secs(4),
+                row: Duration::from_secs(6),
                 free: 0,
                 window_on_disk,
                 slow_judge: false,
@@ -659,7 +668,7 @@ mod tests {
     fn percentiles_are_within_their_step() {
         let mut h = Hist::default();
         for us in 1..=10_000 {
-            h.add(us);
+            h.add(Duration::from_micros(us));
         }
         assert!((9600..=10_000).contains(&h.p999()), "{}", h.p999());
         assert_eq!(h.max, 10_000);
