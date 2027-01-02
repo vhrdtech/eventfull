@@ -18,6 +18,9 @@ use crate::held_pieces::HeldPieces;
 use crate::read::Numbered;
 use crate::sources::{ChainPlace, OpenFiles, PieceError, PieceFile, PieceSources, ProjectPiece, Rescanned, ranges_of};
 
+/// Pieces by number: those in memory, and the files of all, which those in memory get once they move.
+type Looked = (BTreeMap<usize, MemPiece>, BTreeMap<usize, PathBuf>);
+
 /// The pieces of one track's folder: source `i` is piece `i`, found by its file's name, or in memory.
 ///
 /// It holds the pieces it found until a [rescan](PieceSources::rescan) finds their files gone. A read of one that went after
@@ -48,8 +51,10 @@ impl TrackFolder {
     /// Piece `seq` of `memory` alone, of the track with the folder `dir`; None where it is not there: its file is in the folder by
     /// then, unless it went.
     pub(crate) fn one(dir: &Path, memory: &HeldPieces, open: Arc<OpenFiles>, seq: u64) -> Result<Option<Self>, StoreError> {
-        let Some(piece) = memory.get(seq)? else { return Ok(None) };
-        let i = usize::try_from(seq).map_err(|_| StoreError::NoLongerHeld { piece: seq })?;
+        // no source has a number past an address ([Self::look])
+        let Some((i, piece)) = usize::try_from(seq).ok().zip(memory.get(seq)?) else {
+            return Ok(None);
+        };
         let mut folder = Self {
             dir: dir.to_path_buf(),
             open,
@@ -64,7 +69,7 @@ impl TrackFolder {
     }
 
     /// The pieces there now: those in memory, and all of them by number.
-    fn look(&self) -> Result<(BTreeMap<usize, MemPiece>, BTreeMap<usize, PathBuf>), StoreError> {
+    fn look(&self) -> Result<Looked, StoreError> {
         // memory first: one that moves meanwhile is among the files then
         let mut here = BTreeMap::new();
         for seq in self.memory.seqs()? {

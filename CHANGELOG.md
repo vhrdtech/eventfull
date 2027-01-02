@@ -26,14 +26,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Cursors, packet readers, lanes and the storage page read again only when a call touched their tracks (CORE-286).
 - Keep rules in a project file: a track's pieces are files in a folder, the oldest deleted (CORE-277).
 - A project with a track in `Pieces` needs core wire `w4.27`; an older build refuses it (CORE-277).
-- Under a keep rule a track's window is in memory by default; kept pieces move to disk, a close writes the window (CORE-277).
+- A keep rule's window is in memory by default; kept pieces move to disk, a close writes the window (CORE-277).
 - `KeepOnDisk::Window` writes the whole window to disk; `KeepRuleSet::writes_window` tells it (CORE-277).
 - A track's data that was in memory alone when its writer stopped is a hole that says so (CORE-277).
 - **Breaking:** `KeepNow` has `in_memory`, `written` and `unwritten`, pieces the disk refused (`Unwritten`); literals add them (CORE-277).
 - **Breaking:** `FileOp` of `OpLog` has `Rename` and `SyncFolder`; `OpLog::refuse_syncs_of` fails one file's syncs (CORE-277).
 - **Breaking:** `Rescanned` has `came_between`, pieces that came behind newer ones; sources of pieces state it (CORE-277).
 - `PieceSources::bytes_here` counts the bytes a source holds in memory (CORE-277).
-- The card of a keep rule tells what is only in memory and what was written to disk; a refused write warns (CORE-277).
+- A keep rule's card tells what is only in memory and what was written; a refused write warns (CORE-277).
 - `OverHoles` lets a `ChainFollower` go on past missing pieces; `StoreFiles::follow` of other files wraps theirs (CORE-277).
 - `Judge::makes` names a track a judge writes: its mark is saved only after that data is on disk (CORE-277).
 - Judges' marks outlast a restart; `Store::let_judge_go` lets go of a saved judge by its name (CORE-277).
@@ -178,7 +178,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `surface::Body` has `Logic`, a signal lane; surface providers that match every body take it (TL-394).
 - **Breaking:** `KeepRule`, `RuleSince` and `SetKeepRule` are no longer `Copy` or `Hash`; literals add `around` (CORE-277).
 - **Breaking:** `OutputError` has the variant `Keep`; exhaustive matches add it (CORE-277).
-- `eventfull_core` is at wire `w4.31`; only a project with track data in memory alone, or a hole of it, states it (CORE-277).
+- `eventfull_core` is at wire `w4.31`; only a project with data held or lost in memory states it (CORE-277).
 - **Breaking:** `Next` and `Position` of `eventfull_feed_api` have `known_to`, `None` but for a bank; literals add it (FEED-11).
 - **Breaking:** `Attached` and `Begin` have `wanted`; literals add an empty list, hosts pass `eventfull_feed::wanted` (FEED-11).
 - **Breaking:** `GapCause::NotRecorded`, `News::Levels` and `TrackShape::Levels` are new; exhaustive matches add them (FEED-11).

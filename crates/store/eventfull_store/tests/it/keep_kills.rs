@@ -173,7 +173,7 @@ fn seen_apart(store: &Store, track: TrackId, what: &str) -> Option<(BTreeSet<u64
     for h in &got.holes {
         match &h.why {
             HoleWhy::Dropped(h) if matches!(h.why, KeepHoleWhy::NotOnDisk(NotOnDisk::WriterStopped)) => {
-                from_memory.extend(h.items.0..h.items.1)
+                from_memory.extend(h.items.0..h.items.1);
             }
             HoleWhy::Dropped(h) => by_rule.extend(h.items.0..h.items.1),
             why => panic!("{what}: {why:?} at {:?}", h.span),
@@ -438,10 +438,10 @@ fn fails(case: Case) {
         let what = format!("failing from {at} of {ops}: {failed:?}");
         let store = open(root.path()).unwrap_or_else(|e| panic!("{what}: {e}"));
         let found = check(&store, &what);
-        if let Some((run, _)) = found {
-            if case.disk == KeepOnDisk::Window {
-                check_named(root.path(), run, &what);
-            }
+        if let Some((run, _)) = found
+            && case.disk == KeepOnDisk::Window
+        {
+            check_named(root.path(), run, &what);
         }
         store.close().unwrap_or_else(|e| panic!("{what}: {e}"));
         if let Some((run, _)) = found {

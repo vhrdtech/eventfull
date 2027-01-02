@@ -470,8 +470,8 @@ impl OwnChains {
     }
 
     /// The pieces in memory of the track `key` that are to be files now and were not asked for yet.
-    pub(super) fn to_write(&mut self, key: OwnKey) -> Result<Option<ToWrite>, StoreError> {
-        self.chains.get_mut(&key).map_or(Ok(None), OwnChain::to_write)
+    pub(super) fn take_to_write(&mut self, key: OwnKey) -> Result<Option<ToWrite>, StoreError> {
+        self.chains.get_mut(&key).map_or(Ok(None), OwnChain::take_to_write)
     }
 
     /// Whether pieces of the track `key` are to go now ([Keeping::batch]); false for a chain no longer written.
@@ -814,7 +814,7 @@ impl OwnChain {
     }
 
     /// The pieces in memory that are to be files now, those asked for before left out; they count as asked for from now on.
-    fn to_write(&mut self) -> Result<Option<ToWrite>, StoreError> {
+    fn take_to_write(&mut self) -> Result<Option<ToWrite>, StoreError> {
         if !std::mem::take(&mut self.is_to_ask) {
             return Ok(None);
         }

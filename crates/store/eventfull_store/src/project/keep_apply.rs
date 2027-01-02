@@ -181,7 +181,7 @@ impl ProjectInner {
             let keys = if own.in_files() { own.keys() } else { Vec::new() };
             drop(own);
             for key in keys {
-                // one that can't be asked for now is with the next piece, or at the close
+                // one that can't be asked for here is with the next piece, or at the close
                 _ = self.write_kept(key);
             }
         }
@@ -189,7 +189,7 @@ impl ProjectInner {
 
     /// Have the pieces in memory of the track `key` that are to be on the disk moved to its folder, on a thread of its own.
     fn write_kept(&self, key: OwnKey) -> Result<(), StoreError> {
-        let Some(to) = self.own_chains().to_write(key)? else {
+        let Some(to) = self.own_chains().take_to_write(key)? else {
             return Ok(());
         };
         self.deleter.give(Job::moving((to.dir, to.held), to.seqs, Arc::downgrade(&to.told)))

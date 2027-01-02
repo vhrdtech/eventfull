@@ -318,7 +318,7 @@ fn a_piece_the_disk_refuses_stays_and_is_told() {
     push(&mut w, 0, 9000);
     let left = until(|| now(&store, run).unwritten);
     assert_eq!(left.pieces, [2], "{left:?}");
-    assert!(!left.why.is_empty());
+    assert_ne!(left.why, "", "the disk said why");
     assert!(gone(&store, 9000).1.is_empty());
     assert!((1100..1200).all(|n| !gone(&store, 9000).0.contains(&n)), "it is read from memory");
     log.refuse_syncs_of(Path::new("none"));

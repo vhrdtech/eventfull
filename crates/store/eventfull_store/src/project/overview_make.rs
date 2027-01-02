@@ -184,12 +184,11 @@ impl ToGo {
             }
             PieceHome::Folder(folder) => {
                 // memory first: a piece that moves meanwhile has its file by then
-                match TrackFolder::one(folder.dir(), folder.held(), Arc::clone(files), self.seq)? {
-                    Some(held) => ProjectPieces::Track(held),
-                    None => {
-                        let path = folder.path_of(self.seq)?.ok_or(StoreError::NoLongerHeld { piece: self.seq })?;
-                        ProjectPieces::File(PieceFiles::new(vec![path], Arc::clone(files)))
-                    }
+                if let Some(held) = TrackFolder::one(folder.dir(), folder.held(), Arc::clone(files), self.seq)? {
+                    ProjectPieces::Track(held)
+                } else {
+                    let path = folder.path_of(self.seq)?.ok_or(StoreError::NoLongerHeld { piece: self.seq })?;
+                    ProjectPieces::File(PieceFiles::new(vec![path], Arc::clone(files)))
                 }
             }
             PieceHome::File(path) => ProjectPieces::File(PieceFiles::new(vec![path.clone()], Arc::clone(files))),
