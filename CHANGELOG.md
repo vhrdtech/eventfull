@@ -297,7 +297,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A folder of many pieces and runs opens faster: each piece's index is read once, not once per run (CORE-295).
-- A trim that would leave a piece with a damaged head first is refused; it left a folder that did not open (CORE-292).
+- A trim that would leave a piece with a damaged head first is refused; the folder no longer opened (CORE-292).
 - Pieces left without the project's track are refused as `StateNotHeld`, and no open begins a new project in them (CORE-292).
 - A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
 - `ViewState::set_span` takes a femtosecond width far from the window's anchor (TL-201).
