@@ -159,7 +159,7 @@ fn a_tracks_start_waits_for_no_further_numbers() {
     let store = open(root.path());
     let (mut w, key) = crate::overview::series(&store, window(None, Some(64 * MIB)));
     for _ in 0..8 {
-        w.push_samples(20, &[7_i32; 50_000]).expect("pushed");
+        w.push_samples(20, &vec![7_i32; 50_000]).expect("pushed");
         w.seal_all().expect("sealed");
     }
     let now = store.keep_now(key).expect("its rule");
