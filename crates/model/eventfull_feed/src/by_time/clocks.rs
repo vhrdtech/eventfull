@@ -3,10 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
+use eventfull_time::{ClockKey, ClockMap, MapSegment, Moment, Tick};
 use ww_tape::{ClockMapOwned, ClockNum};
-
-use super::moment::Moment;
 
 /// The clock maps of a feed that order its tracks, both ways of one counted as two. A run has a map for each clock beside
 /// the first and one for each epoch; the groups are found anew at each map, so more would only cost time.

@@ -41,6 +41,7 @@ mod clock;
 mod date;
 mod epoch;
 mod map;
+mod moment;
 mod period;
 mod text;
 mod tick;
@@ -55,6 +56,7 @@ pub use exact_units::{Ratio64, Rounding};
 pub use map::{
     ClockMap, ComposeError, ConvertError, FitError, MapError, MapFit, MapPath, MapPiece, MapSegment, Mapped, Refit, SpanImage, TimeOrder,
 };
+pub use moment::Moment;
 pub use period::{Period, SampleRate, SeriesTiming};
 pub use text::PushArgs;
 pub use tick::{At, ClockSpan, Tick, TickSpan, Ticks, TimeError};

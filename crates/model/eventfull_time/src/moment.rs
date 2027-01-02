@@ -1,8 +1,8 @@
 //! A time between two ticks, to order items of several clocks.
 
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 
-use eventfull_time::MapSegment;
+use crate::map::MapSegment;
 
 /// A time in ticks of a clock, with the part of a tick after it as an exact fraction.
 ///
@@ -10,7 +10,7 @@ use eventfull_time::MapSegment;
 /// fraction stays exact over any two maps, and over more of them as long as the numbers of their rates multiply to less than
 /// 2^128. Past that it is rounded down to about 2^-63 of a tick, the same way for all times on the same maps.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Moment {
+pub struct Moment {
     whole: i64,
     /// Less than `den`
     num: u128,
@@ -20,17 +20,17 @@ pub(super) struct Moment {
 
 impl Moment {
     /// The time of `tick`.
-    pub(super) const fn at(tick: i64) -> Self {
+    pub const fn at(tick: i64) -> Self {
         Self { whole: tick, num: 0, den: 1 }
     }
 
     /// The last tick at or before it.
-    pub(super) const fn whole(self) -> i64 {
+    pub const fn whole(self) -> i64 {
         self.whole
     }
 
     /// It on the line of `segment`, inside the segment or not. A time that no tick has room for is the first or the last.
-    pub(super) fn along(self, segment: &MapSegment) -> Self {
+    pub fn along(self, segment: &MapSegment) -> Self {
         let (up, down) = segment.slope().parts();
         let (up, down) = (u128::from(up), u128::from(down));
         let Some((whole, num, den)) = self.scaled(i128::from(segment.a0().0), up, down) else {
@@ -138,10 +138,10 @@ impl Eq for Moment {}
 
 #[cfg(test)]
 mod tests {
-    use eventfull_time::Tick;
-    use ww_tape::Ratio64;
+    use exact_units::Ratio64;
 
     use super::*;
+    use crate::tick::Tick;
 
     fn line(a0: i64, b0: i64, up: u64, down: u64) -> MapSegment {
         MapSegment::new(Tick(a0), None, Tick(b0), Ratio64::new(up, down).expect("a rate"), 0).expect("a segment")

@@ -1,7 +1,6 @@
 //! Items of several tracks in order of time.
 
 mod clocks;
-mod moment;
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +9,7 @@ use std::ops::Range;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use eventfull_time::Tick;
+use eventfull_time::{Moment, Tick};
 use exact_units::Bytes;
 use ww_tape::{ClockNum, DescribeOwned, ItemNum, Ratio64, TrackDefOwned, TrackKindOwned, TrackNum};
 
@@ -18,7 +17,6 @@ use crate::batch::{EventBatch, News, SampleBatch};
 use crate::levels::LevelsParts;
 use crate::read::{NEWS_MAX, ReadItems};
 use clocks::Clocks;
-use moment::Moment;
 
 /// Reads the items of the tracks of `R` in order of time, by the marks of the tracks.
 ///
