@@ -2205,6 +2205,14 @@ checked against the code on 3 Dec 2026.
   - Not asked: a run or a stream file read by itself, `ProjectFile::read_state` (which gives the needs) and `check`.
   - Where: `eventfull_core/src/needs.rs`, `eventfull_store/src/needs.rs`, `follow.rs`, `references.rs`. Tested:
     `tests/it/needs.rs` of both (each survival, a kill at every block after the call, the same bytes without one).
+- ✅ **CORE-292 trim-leaves-a-project**
+  - A trim first reads the pieces it would leave as an open does: the project their first head names, then the state and the
+    entries. Where that fails nothing is removed, and `StoreError::TrimUnopened` says from which piece and why.
+  - A damaged head in the middle of a folder costs nothing until it is the first: a trim past it goes on.
+  - Pieces left without the definition of the project's track are refused as `Refused::StateNotHeld`. The state is not made
+    again from the tracks: they don't say which runs are closed, nor their paths, puts and actors.
+  - Where: `eventfull_store/src/project/pieces.rs` (`trim_leaves_a_project`), `project/mod.rs` (`read_chain`).
+  - Tested: `eventfull_store/tests/it/long_heads.rs`, `state_kills.rs`.
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.

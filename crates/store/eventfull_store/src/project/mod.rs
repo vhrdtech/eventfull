@@ -56,7 +56,7 @@ pub use gather::{GatherOptions, Gathered, ProjectClosed};
 pub use memory::{
     MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, MemoryKept, WhenFull,
 };
-pub use pieces::{PieceListed, TrimLeft, Trimmed};
+pub use pieces::{PieceListed, TrimLeft, TrimUnopened, Trimmed};
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
 pub const ENTRY_PATH: &str = "Entry";
@@ -2548,7 +2548,10 @@ fn read_chain(
         .ok_or(StoreError::Refused(Refused::NotAProject))?;
     let id = ProjectId::from_tape(&owner).ok_or(StoreError::Refused(Refused::NotAProject))?;
     if r.described().entry_track(PROJECT_TRACK).is_none() {
-        return if r.entry_order().is_empty() && r.pieces().len() == 1 {
+        return if !r.holds_first_piece() {
+            // a project trimmed or dropped up to here: its id is in the head, what it holds was in the pieces gone
+            Err(StoreError::Refused(Refused::StateNotHeld))
+        } else if r.entry_order().is_empty() && r.pieces().len() == 1 {
             Ok(None)
         } else {
             Err(StoreError::Refused(Refused::NotAProject))
