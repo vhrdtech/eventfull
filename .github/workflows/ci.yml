@@ -52,7 +52,10 @@ jobs:
   test:
     name: just test
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    # the tests of stops and power failures keep their many small projects in /dev/shm, which Docker makes 64 MB
+    container:
+      image: archlinux:latest
+      options: --shm-size=4g
     # about 95 minutes without a cache, which GitHub drops above 10 GB a repository, and a job cut off saves none
     timeout-minutes: 150
     steps:
@@ -127,7 +130,10 @@ jobs:
   coverage:
     name: just coverage
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    # the tests of stops and power failures keep their many small projects in /dev/shm, which Docker makes 64 MB
+    container:
+      image: archlinux:latest
+      options: --shm-size=4g
     timeout-minutes: 60
     steps:
       - run: pacman -Syu --noconfirm --needed git
