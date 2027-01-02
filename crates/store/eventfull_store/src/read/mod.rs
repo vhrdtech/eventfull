@@ -2827,7 +2827,7 @@ where
     taken.dedup();
     into.puts.0.unknown |= found.partial;
     // a closed piece's chunks are in its index pages, taken after its records; else each comes in its place among them
-    into.log.piece(!found.pages.pages.is_empty());
+    into.log.piece(found.pages.has_chunks());
     let mut buf = Vec::new();
     let mut last_read = None;
     // blocks of state records holding a definition no piece before named are checked, other blocks are not read
@@ -2907,8 +2907,8 @@ where
         return Ok(());
     };
     let at = log.place();
-    let mut pages: Vec<_> = (found.pages.pages.iter())
-        .filter(|p| p.track_id.get() == id.0 && p.key.kind == BlockKind::Events && p.row.end_item.get() > base)
+    let mut pages: Vec<_> = (found.pages.of_track(id.0))
+        .filter(|p| p.key.kind == BlockKind::Events && p.row.end_item.get() > base)
         .collect();
     pages.sort_by_key(|p| p.row.first_item.get());
     for page in pages {

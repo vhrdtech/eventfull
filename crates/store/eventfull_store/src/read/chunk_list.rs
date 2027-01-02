@@ -58,6 +58,50 @@ pub(crate) struct PagesFound {
     pub pages: Vec<IndexPage>,
     pub stretches: BTreeMap<u64, Stretches>,
     pub puts: Vec<IndexPage>,
+    /// The pages that name no one run, by track id, as the project file's index filed them for all its readers
+    /// ([project_index](super::project_index)): a reader takes those of its tracks' ids that [Self::pages] holds none of.
+    /// Empty where each reader finds its pages itself
+    pub shared: Arc<BTreeMap<u64, TrackPages>>,
+}
+
+impl PagesFound {
+    /// Whether the piece lists chunks in pages.
+    pub(crate) fn has_chunks(&self) -> bool {
+        !self.pages.is_empty() || !self.shared.is_empty()
+    }
+
+    /// The pages of track id `id`, in no order.
+    pub(crate) fn of_track(&self, id: u64) -> impl Iterator<Item = &IndexPage> {
+        let own = self.pages.iter().filter(move |p| p.track_id.get() == id);
+        let levels = self.shared.get(&id).into_iter().flat_map(|t| t.levels.values().chain([&t.chunks]));
+        own.chain(levels.flat_map(|list| list.iter()))
+    }
+}
+
+/// The pages of one track id in a closed piece, in the order the piece lists them.
+#[derive(Debug, Clone)]
+pub(crate) struct TrackPages {
+    /// Those of its chunks' lists
+    pub chunks: Arc<[IndexPage]>,
+    /// Those of its summary blocks' lists, by level
+    pub levels: BTreeMap<u8, Arc<[IndexPage]>>,
+    pub stretches: Option<Stretches>,
+}
+
+impl TrackPages {
+    /// `pages`, those of one track id, with the stretches the piece states of it.
+    pub(crate) fn of(pages: Vec<IndexPage>, stretches: Option<Stretches>) -> Self {
+        let (summary, chunks): (Vec<IndexPage>, Vec<IndexPage>) = pages.into_iter().partition(|p| p.key.kind == BlockKind::Summary);
+        let mut levels: BTreeMap<u8, Vec<IndexPage>> = BTreeMap::new();
+        for p in summary {
+            levels.entry(p.key.level).or_default().push(p);
+        }
+        Self {
+            chunks: chunks.into(),
+            levels: levels.into_iter().map(|(level, pages)| (level, pages.into())).collect(),
+            stretches,
+        }
+    }
 }
 
 /// A series track's stretches in a closed piece whose chunks of the track's id all go by one track number.
@@ -225,20 +269,9 @@ pub(crate) struct LevelPages {
 }
 
 impl LevelPages {
-    /// `pages`, a piece's pages of one track, as its chunks' pages and its summary levels' pages, each list kept as `keep`
-    /// says.
-    pub(crate) fn split(
-        pages: Vec<IndexPage>,
-        keep: impl Fn(Vec<IndexPage>) -> Arc<[IndexPage]>,
-    ) -> (Arc<[IndexPage]>, BTreeMap<u8, Self>) {
-        let (summary, chunks): (Vec<IndexPage>, Vec<IndexPage>) = pages.into_iter().partition(|p| p.key.kind == BlockKind::Summary);
-        let mut levels: BTreeMap<u8, Vec<IndexPage>> = BTreeMap::new();
-        for p in summary {
-            levels.entry(p.key.level).or_default().push(p);
-        }
-        let of_level = |pages| Self { pages: keep(pages), blocks: OnceLock::new() };
-        let levels = levels.into_iter().map(|(level, pages)| (level, of_level(pages))).collect();
-        (keep(chunks), levels)
+    /// `pages`, those of a level, their blocks not read yet.
+    pub(super) fn unread(pages: &Arc<[IndexPage]>) -> Self {
+        Self { pages: Arc::clone(pages), blocks: OnceLock::new() }
     }
 }
 

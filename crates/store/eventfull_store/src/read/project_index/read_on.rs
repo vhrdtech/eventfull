@@ -452,6 +452,8 @@ impl Filed {
         if said.is_empty() {
             return Some(());
         }
+        // made again with those added
+        self.for_every = std::sync::OnceLock::new();
         let mut slots = match self.slots.take() {
             Some(slots) => slots,
             None => Slots::of(&self.found)?,

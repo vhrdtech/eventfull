@@ -334,6 +334,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
 - `ViewState::set_span` takes a femtosecond width far from the window's anchor (TL-201).
 - `Timeline::stale` and a catalogue no longer open every run again when a project has more than 256 (CORE-291).
+- A run of a project written over many sessions opens without copying every index page of the file (CORE-293).
+- Run records no longer stay in memory for good: `run_facts_bytes_max` bounds them with the definitions (CORE-293).
 - Opening an unchanged run again no longer drops the kept tracks that read it (CORE-291).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).

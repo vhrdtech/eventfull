@@ -1707,8 +1707,14 @@ fn unowned(spans: Vec<Owned>, owned: &[Owned]) -> Vec<Owned> {
 impl Inner {
     /// Run `id`'s run record: as begun or read before, else from its files; None when they carry none.
     pub(crate) fn record_of(&self, id: RunId) -> Option<Arc<RunRecordOwned>> {
-        if let Some(r) = self.lock_records().get(&id).cloned() {
+        let kept = self.lock_readers().record(id);
+        if let Some(r) = kept {
             return Some(r);
+        }
+        let stamp = self.run_stamp(id);
+        let known = self.lock_readers().definitions(id, stamp);
+        if let Some(record) = known.as_ref().and_then(|d| d.run.as_ref()) {
+            return Some(self.learn_record(id, record));
         }
         let index = self.run_index_for(id, Need::Said).ok()?;
         Some(self.learn_record(id, run_of(&index.reader)?))

@@ -187,6 +187,11 @@ struct Filed {
     definitions: ByOwner,
     pages: ByOwner,
     puts: ByOwner,
+    /// The pages that name no one run, by track id: their positions in order, and as readers take them
+    shared_at: BTreeMap<u64, Vec<u32>>,
+    shared_pages: Arc<BTreeMap<u64, super::chunk_list::TrackPages>>,
+    /// The definitions every reader takes, all that one of a run with none of its own here does: made once for them all
+    for_every: std::sync::OnceLock<Listed>,
     /// Positions of the definitions every reader takes that may say something of clocks
     clocks_for_every: Vec<u32>,
     /// The slots of its definitions, once some were added past them: their list is in slot order without it, and every list
@@ -194,6 +199,14 @@ struct Filed {
     slots: Option<read_on::Slots>,
     /// About how many bytes it holds ([Self::count_bytes])
     bytes: usize,
+}
+
+/// Definitions of a piece as a reader takes them, as [PieceFound] holds them.
+#[derive(Debug, Clone)]
+struct Listed {
+    definitions: Arc<Vec<Arc<[u8]>>>,
+    hashes: Arc<Vec<ItemHash>>,
+    passed: Arc<Vec<Option<Passed>>>,
 }
 
 /// Positions in a list of a piece, by the reader that takes what is there.
@@ -730,35 +743,7 @@ impl ProjectIndex {
 
     /// [Self::taken_by] for a reader of `owner`'s tracks.
     pub(crate) fn of(&self, owner: OwnerId) -> SourceFound {
-        let found = self
-            .pieces
-            .iter()
-            .map(|p| {
-                p.as_ref().map(|f| {
-                    let own = f.by_owner.get(&owner.0).map_or(&[][..], Vec::as_slice);
-                    let entries = merged(own, &f.every).filter_map(|n| f.found.entries.get(n as usize).copied()).collect();
-                    let pages = f.pages.taken(owner, &f.found.pages.pages);
-                    let ids: BTreeSet<u64> = pages.iter().map(|p| p.track_id.get()).collect();
-                    let stretches = ids.iter().filter_map(|id| Some((*id, f.found.pages.stretches.get(id)?.clone()))).collect();
-                    let puts = f.puts.taken(owner, &f.found.pages.puts);
-                    let own = f.definitions.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
-                    let taken = f.merged(own, &f.definitions.every);
-                    PieceFound {
-                        entries,
-                        pages: super::chunk_list::PagesFound { pages, stretches, puts },
-                        definitions: listed(&taken, &f.found.definitions),
-                        hashes: listed(&taken, &f.found.hashes),
-                        passed: listed(&taken, &f.found.passed),
-                        wires: f.found.wires,
-                        bundles: Arc::clone(&f.found.bundles),
-                        lost: Arc::clone(&f.found.lost),
-                        partial: f.found.partial,
-                        check: Arc::clone(&f.found.check),
-                        logged: Arc::clone(&f.found.logged),
-                    }
-                })
-            })
-            .collect();
+        let found = self.pieces.iter().map(|p| p.as_ref().map(|f| f.of(owner))).collect();
         (Arc::clone(&self.infos), self.len, found)
     }
 }
@@ -792,6 +777,71 @@ fn merged<'a>(a: &'a [u32], b: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
 }
 
 impl Filed {
+    /// What a reader of `owner`'s tracks takes of the piece.
+    fn of(&self, owner: OwnerId) -> PieceFound {
+        let own = self.by_owner.get(&owner.0).map_or(&[][..], Vec::as_slice);
+        let entries = merged(own, &self.every).filter_map(|n| self.found.entries.get(n as usize).copied()).collect();
+        let Listed { definitions, hashes, passed } = match self.definitions.of.get(&owner.0) {
+            Some(own) => self.listed(&self.merged(own, &self.definitions.every)),
+            None => self.for_every.get_or_init(|| self.listed(&self.definitions.every)).clone(),
+        };
+        PieceFound {
+            entries,
+            pages: self.pages_of(owner),
+            definitions,
+            hashes,
+            passed,
+            wires: self.found.wires,
+            bundles: Arc::clone(&self.found.bundles),
+            lost: Arc::clone(&self.found.lost),
+            partial: self.found.partial,
+            check: Arc::clone(&self.found.check),
+            logged: Arc::clone(&self.found.logged),
+        }
+    }
+
+    /// The pages a reader of `owner`'s tracks takes: its own, those of their ids that name no one run among them in their
+    /// order, and the others of no one run as filed.
+    fn pages_of(&self, owner: OwnerId) -> super::chunk_list::PagesFound {
+        let all = &self.found.pages;
+        let mut at = self.pages.of.get(&owner.0).cloned().unwrap_or_default();
+        let id = |n: &u32| all.pages.get(*n as usize).map(|p| p.track_id.get());
+        let ids: BTreeSet<u64> = at.iter().filter_map(id).collect();
+        at.extend(ids.iter().filter_map(|id| self.shared_at.get(id)).flatten());
+        at.sort_unstable();
+        super::chunk_list::PagesFound {
+            pages: at.iter().filter_map(|n| all.pages.get(*n as usize).copied()).collect(),
+            stretches: ids.iter().filter_map(|id| Some((*id, all.stretches.get(id)?.clone()))).collect(),
+            puts: self.puts.taken(owner, &all.puts),
+            shared: Arc::clone(&self.shared_pages),
+        }
+    }
+
+    /// Its definitions at the positions `of`.
+    fn listed(&self, of: &[u32]) -> Listed {
+        Listed {
+            definitions: listed(of, &self.found.definitions),
+            hashes: listed(of, &self.found.hashes),
+            passed: listed(of, &self.found.passed),
+        }
+    }
+
+    /// File the pages that name no one run by track id, as every reader of one of them takes them.
+    fn share_pages(&mut self) {
+        let all = &self.found.pages;
+        self.shared_at = BTreeMap::new();
+        for n in &self.pages.every {
+            if let Some(page) = all.pages.get(*n as usize) {
+                self.shared_at.entry(page.track_id.get()).or_default().push(*n);
+            }
+        }
+        let list = |(id, at): (&u64, &Vec<u32>)| {
+            let pages = at.iter().filter_map(|n| all.pages.get(*n as usize).copied()).collect();
+            (*id, super::chunk_list::TrackPages::of(pages, all.stretches.get(id).cloned()))
+        };
+        self.shared_pages = Arc::new(self.shared_at.iter().map(list).collect());
+    }
+
     /// The entries a reader of the project's entries takes, in file order: those of the blocks that hold definitions or
     /// entries, or whose owner can't be told, and every state record's, whose block is not read for a put.
     fn shared_entries(&self) -> impl Iterator<Item = &IndexEntry> {
@@ -878,7 +928,8 @@ impl Filed {
     /// About how many bytes it holds: its definitions and its entries.
     fn count_bytes(&self) -> usize {
         let definitions: usize = self.found.definitions.iter().map(|d| d.len()).sum();
-        let pages = self.found.pages.pages.len() + self.found.pages.puts.len();
+        // those of no one run are held once more, by track id
+        let pages = self.found.pages.pages.len() + self.found.pages.puts.len() + self.pages.every.len();
         let logged: usize = self.found.logged.values().map(|s| LOGGED_BLOCK_BYTES + s.len() * size_of::<LogStep>()).sum();
         definitions + logged + self.found.entries.len() * size_of::<IndexEntry>() + pages * size_of::<ww_tape::IndexPage>()
     }
@@ -905,6 +956,7 @@ impl Filed {
         for (n, page) in self.found.pages.puts.iter().enumerate() {
             self.puts.put(n, of_number(page.key.state_track));
         }
+        self.share_pages();
         self.bytes = self.count_bytes();
     }
 
@@ -1064,6 +1116,9 @@ where
         definitions: ByOwner::default(),
         pages: ByOwner::default(),
         puts: ByOwner::default(),
+        shared_at: BTreeMap::new(),
+        shared_pages: Arc::default(),
+        for_every: std::sync::OnceLock::new(),
         clocks_for_every: Vec::new(),
         slots: None,
         bytes: 0,
