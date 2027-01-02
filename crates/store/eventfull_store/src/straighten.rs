@@ -28,6 +28,7 @@ use std::path::PathBuf;
 use eventfull_core::{CallOwned, RunId, RunOnly, StoreNote, TrackId};
 use ww_tape::{TrackDefOwned, TrackKindOwned};
 
+use crate::close_waits::OnRefused;
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::origin::{OriginDefs, SCRATCH_DIR, copy_track, origin_defs};
 use crate::read::RunReader;
@@ -221,7 +222,7 @@ impl Store {
         let removed = scratch.as_deref().map_or(Ok(()), remove_scratch);
         match copied {
             Ok(()) => {
-                w.end_noting(end.ending(), &read)?;
+                w.end_noting((end.ending(), OnRefused::Wait), &read)?;
                 removed?;
                 Ok(Some(Straightened {
                     run: id,

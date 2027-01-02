@@ -504,7 +504,7 @@ fn checkpoints_survive_a_crash_at_every_block_boundary() {
         let copy = common::RunAt::new(scratch.path(), dir.id());
         std::fs::write(copy.project(), &bytes[..cut]).expect("cut");
         // the project's open recovers every run that began and never closed
-        let recovered = ProjectFile::open(&copy.project(), ProjectOptions::deterministic()).and_then(ProjectFile::close);
+        let recovered = ProjectFile::open(&copy.project(), ProjectOptions::deterministic()).and_then(|p| p.close());
         if recovered.is_err() || copy.open(ReadMode::Prefix).is_err() {
             assert!(cut <= first_chunk, "only a cut inside the first describe set leaves no run: {cut}: {recovered:?}");
             continue;

@@ -30,6 +30,7 @@ use ww_tape_fs::follow::ChainWake;
 
 use crate::checkpoints::{Absent, Gone, LineageCheck, SourceProofs, SpanCheck, check_lineage, check_span};
 use crate::claims::{Claim, ReadBy, Reads};
+use crate::close_waits::OnRefused;
 use crate::describe::Described;
 use crate::error::{Refused, StoreError};
 use crate::files::away::whole;
@@ -1668,17 +1669,38 @@ impl Store {
     /// placed, the file's lock let go, though others may hold the store still. A run's writer, a timeline or a
     /// subscription holding it refuses what would write from then on ([Refused::ProjectClosed]) and reads what the
     /// file held. The unsaved runs are lost with it, unless taken off before ([Store::take_unsaved]).
+    ///
+    /// Where the disk refuses what runs have in memory only, the error is [StoreError::CloseWaits] and the store stays open: those
+    /// runs take no more data and read on, every other run goes on. Call again once there is room
+    /// ([RunWriter::close](crate::RunWriter::close)), or give the data up ([Self::close_losing_unwritten]).
     pub fn close(&self) -> Result<(), StoreError> {
         self.close_told().map(drop)
     }
 
     /// [Self::close], telling what the gather at the close did ([ProjectFile::close_told]).
     pub fn close_told(&self) -> Result<crate::ProjectClosed, StoreError> {
+        self.close_or_wait(OnRefused::Wait)
+    }
+
+    /// [Self::close_told], and data that the disk refuses is lost for good, named as holes
+    /// ([RunWriter::close_losing_unwritten](crate::RunWriter::close_losing_unwritten)).
+    pub fn close_losing_unwritten(&self) -> Result<crate::ProjectClosed, StoreError> {
+        self.close_or_wait(OnRefused::Lose)
+    }
+
+    /// What closes that the disk refused have left to write now, of every run; None where no close waits.
+    pub fn close_waits(&self) -> Option<crate::CloseWaits> {
+        self.inner.project.inner().close_waits()
+    }
+
+    fn close_or_wait(&self, on_refused: OnRefused) -> Result<crate::ProjectClosed, StoreError> {
+        // before anything stops: a store whose close waits is open
+        self.inner.project.inner().write_all_windows(on_refused)?;
         self.stop_watcher();
         self.inner.opens.stop();
         self.inner.late_fills.stop();
         let unsaved = self.inner.close_unsaved();
-        let closed = self.inner.project.inner().close_told()?;
+        let closed = self.inner.project.inner().close_told(on_refused)?;
         unsaved.map(|()| closed)
     }
 
@@ -2516,19 +2538,31 @@ impl StoreWriter {
 
     /// Close the run as `how` says, see [RunWriter::close]: the store reads it from the project file from then on.
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        self.end_as(how.into())
+        self.end_as(how.into(), OnRefused::Wait)
+    }
+
+    /// Close the run, losing what the disk refuses, see [RunWriter::close_losing_unwritten].
+    pub fn close_losing_unwritten(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
+        self.end_as(how.into(), OnRefused::Lose)
     }
 
     /// Notes first how much each track the run read whole holds now ([StoreNote::ReadUpTo]).
-    pub(crate) fn end_as(&mut self, how: crate::write::Ending<'_>) -> Result<RunClosed, StoreError> {
+    pub(crate) fn end_as(&mut self, how: crate::write::Ending<'_>, on_refused: OnRefused) -> Result<RunClosed, StoreError> {
         let read = Timeline::new(Arc::clone(&self.inner), Arc::default()).reads_now(self.writer.id());
-        self.end_noting(how, &read)
+        self.end_noting((how, on_refused), &read)
     }
 
     /// [Self::end_as] with `notes` on what the run read: a copy of a run read what that one did.
-    pub(crate) fn end_noting(&mut self, how: crate::write::Ending<'_>, notes: &[StoreNote]) -> Result<RunClosed, StoreError> {
-        self.writer.store_notes(notes)?;
-        let (done, failed) = self.writer.end_whole(how)?;
+    pub(crate) fn end_noting(
+        &mut self,
+        (how, on_refused): (crate::write::Ending<'_>, OnRefused),
+        notes: &[StoreNote],
+    ) -> Result<RunClosed, StoreError> {
+        // a close that waited noted them
+        if !self.writer.is_waiting() {
+            self.writer.store_notes(notes)?;
+        }
+        let (done, failed) = self.writer.end_whole(how, on_refused)?;
         // closed, also where a track failed to seal
         self.closed = true;
         self.inner.closed(&self.claims, &done);
