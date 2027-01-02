@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use eventfull_core::ProjectId;
-use eventfull_store::{Follow, MissingReferences, ProjectFile, Store, StoreOptions};
+use eventfull_store::{Follow, KnownNeeds, MissingReferences, ProjectFile, Store, StoreOptions};
 use exact_units::Bytes;
 
 pub use self::files::MOVE_FILES_MAX;
@@ -674,10 +674,12 @@ impl ProjectMove {
         if found != self.id {
             return Err(MoveError::NotTheProject { path: file, expected: self.id, found }.into());
         }
-        let options = StoreOptions {
+        let mut options = StoreOptions {
             missing_references: MissingReferences::Listed,
             ..StoreOptions::deterministic()
         };
+        // moved whole, none of its data shown
+        options.project.needs_known = KnownNeeds::All;
         Store::open_read(&file, options, Follow::OnRefresh)
             .map_err(|source| MoveError::NotAProject { path: file, source: Box::new(source) })?;
         Ok(())

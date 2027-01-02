@@ -5,6 +5,7 @@ use shrink_wrap::prelude::*;
 use crate::entry::{EntryRef, FactRef, FileId, ProjectId};
 use crate::ids::{RunId, TrackId};
 use crate::keep::KeepRefusal;
+use crate::needs::NeedRefusal;
 use crate::paths::PathRefusal;
 use eventfull_time::Tick;
 
@@ -78,6 +79,9 @@ pub enum UserRefusal {
     /// A call of keep rules breaks one of theirs.
     #[since = "w4.24"]
     Keep(KeepRefusal),
+    /// A [Need](crate::Need) breaks a rule of needs.
+    #[since = "w4.32"]
+    Need(NeedRefusal),
 }
 
 /// Why a [ShowPuts](crate::ShowPuts) is refused for the puts it names.

@@ -4,7 +4,9 @@
 //! [StoreOptions::files](eventfull_store::StoreOptions::files) takes them, and
 //! [Store::open_read](eventfull_store::Store::open_read) then opens, follows and maps every file through the folder:
 //! the project file, its stream files and pieces, and the projects it references in the folder. An open to write is
-//! refused ([Refused::NotWritable](eventfull_store::Refused::NotWritable)).
+//! refused ([Refused::NotWritable](eventfull_store::Refused::NotWritable)). A project with a
+//! [need](eventfull_store::needs) the store's options do not list is refused as one on this PC is, at the opening and while
+//! it is followed. The home that gives the files asks nothing: what reads them knows what it understands.
 //!
 //! # Waiting or not
 //!

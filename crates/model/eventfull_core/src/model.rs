@@ -91,6 +91,8 @@ pub struct ProjectState {
     pub kept: BTreeMap<RunId, KeptClocks>,
     /// What each path holds ([EditPaths](crate::EditPaths)); a removed one is not here.
     pub paths: BTreeMap<String, PathValueOwned>,
+    /// What a reader of this project must know ([Need](crate::Need)); those of the projects beneath are theirs.
+    pub needs: BTreeSet<String>,
 }
 
 /// One run of a [ProjectState].
@@ -805,6 +807,7 @@ impl ProjectModel {
             CallOwned::Absorb(a) => return self.absorb(a),
             CallOwned::PutBlob(p) => return self.put_blob(p),
             CallOwned::DropBlobs(d) => self.drop_blobs(d),
+            CallOwned::Need(n) => return self.need(n),
             _ => {}
         }
         // create, opened, saved as, store transactions, restore points, combine: recorded, nothing undoes them

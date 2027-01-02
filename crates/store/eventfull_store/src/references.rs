@@ -409,7 +409,7 @@ impl Resolve for Resolver {
         }
         if let Some(store) = self.registry.store(project) {
             if !self.elsewhere(&store, recorded) {
-                return Ok(Some(model_of(&store)));
+                return self.understood(project, &store).map(Some);
             }
             self.registry.forget(project);
         }
@@ -442,7 +442,7 @@ impl Resolve for Resolver {
                 };
             }
         };
-        let model = model_of(&store);
+        let model = self.understood(project, &store)?;
         let mut s = self.registry.lock();
         if let Some(folder) = store.path().and_then(Path::parent) {
             s.folders.push(folder.to_path_buf());
@@ -466,6 +466,14 @@ impl Resolve for Resolver {
 }
 
 impl Resolver {
+    /// The model of `store`, project `project`, refused for a [need](crate::needs) this open does not know: a store given to it
+    /// was opened with other options.
+    fn understood(&self, project: ProjectId, store: &Store) -> Result<Arc<ProjectModel>, StoreError> {
+        let model = model_of(store);
+        self.registry.options.project.needs_known.check_model(project, &model)?;
+        Ok(model)
+    }
+
     /// Whether the open project references `store`'s project at `recorded` and a file of that project lies there,
     /// not where `store` was opened: another copy of it, referenced in its place.
     fn elsewhere(&self, store: &Store, recorded: &str) -> bool {

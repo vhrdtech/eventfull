@@ -28,6 +28,7 @@ mod map_track;
 mod media;
 #[cfg(feature = "std")]
 mod model;
+mod needs;
 mod paths;
 mod project;
 #[cfg(feature = "std")]
@@ -89,6 +90,9 @@ pub use media::{
     Frame, FrameType, KEY_PATH, Key, MediaRef, MediaStream, PACKET_PADDING, PACKET_PATH, Packet, Ratio32, SideData, SoundParams,
     StreamKind, StreamMedia, StreamParams, StreamSetup, VideoParams,
 };
+#[cfg(feature = "std")]
+pub use needs::NeedOwned;
+pub use needs::{NEED_BYTES_MAX, NEEDS_MAX, Need, NeedRefusal};
 pub use paths::{
     EDIT_PATHS_MAX, EditPaths, MEDIA_TYPE_BYTES_MAX, PATH_BYTES_MAX, PATH_EDIT_BYTES_MAX, PATH_NAMED_MAX, PATH_VALUE_BYTES_MAX, PathBlob,
     PathContent, PathEdit, PathFault, PathKey, PathRefusal, PathRoot, PathValue, PutPath, RemovePath,
@@ -101,8 +105,9 @@ pub use run::{
 };
 pub use slots::{
     AbsorbedSlot, ClocksSlot, CutSlot, EntryMark, HeadSlot, HoleKey, ItemSlot, ItemVersion, JudgesSlot, KeepRulesSlot, Kept, MirrorsSlot,
-    NextSlot, NotKeptSlot, OverviewKey, PathVersionKey, PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot, ReferenceSlot,
-    RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot, WithheldSlot,
+    NeedsSlot, NextSlot, NotKeptSlot, OverviewKey, PathVersionKey, PathVersionSlot, PinKey, PinSlot, PutHold, PutShows, PutSlot,
+    ReferenceSlot, RunSegmentKey, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot,
+    TracksSlot, WithheldSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -169,8 +174,8 @@ pub use run::{
 #[cfg(feature = "std")]
 pub use slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, JudgesSlotOwned, KeepRulesSlotOwned, KeptOwned,
-    MirrorsSlotOwned, NotKeptSlotOwned, PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, SlotOwned,
-    TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
+    MirrorsSlotOwned, NeedsSlotOwned, NotKeptSlotOwned, PathVersionSlotOwned, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned,
+    RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned, WithheldSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use touched::{TOUCHED_TRACKS_MAX, Touched, TouchedTracks};
@@ -204,7 +209,7 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// keep rule or what one left [WIRE_OF_KEEP_RULES], one with a bank of digital signals [WIRE_OF_BANKS],
 /// one with a track in a folder of piece files [WIRE_OF_KEEP_FOLDERS], one with a rule that keeps around items
 /// [WIRE_OF_KEEP_AROUND], one with an overview of what a rule let go of [WIRE_OF_KEEP_OVERVIEWS], one whose data was held in
-/// memory only while it was recorded [WIRE_OF_HELD_IN_MEMORY]. One that
+/// memory only while it was recorded [WIRE_OF_HELD_IN_MEMORY], one with a need [WIRE_OF_NEEDS]. One that
 /// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -267,6 +272,11 @@ pub const WIRE_OF_KEEP_OVERVIEWS: WireVersion = WireVersion::new(4, 30);
 ///
 /// A build before it would take what is not in a file for damage.
 pub const WIRE_OF_HELD_IN_MEMORY: WireVersion = WireVersion::new(4, 31);
+
+/// The wire version a project states once it has a need ([Call::Need]).
+///
+/// A build before it would open the project without asking its host whether it knows the need.
+pub const WIRE_OF_NEEDS: WireVersion = WireVersion::new(4, 32);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -477,4 +487,7 @@ pub trait Project {
     /// says that none is. Only the store writes it.
     #[since = "w4.31"]
     fn held_in_memory(held: HeldInMemory) -> Result<EntryRef, Refusal>;
+    /// Whoever reads the project must know the need. Refused for a bad name and past [NEEDS_MAX]. Nothing undoes it.
+    #[since = "w4.32"]
+    fn need(need: Need<'i>) -> Result<EntryRef, Refusal>;
 }

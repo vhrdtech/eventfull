@@ -54,17 +54,17 @@ fn open(root: &Path) -> Store {
     Store::open(&project_path(root), StoreOptions::deterministic()).expect("a store")
 }
 
-fn begin(store: &Store, options: RunOptions) -> StoreWriter {
+pub(crate) fn begin(store: &Store, options: RunOptions) -> StoreWriter {
     let mut w = store.begin_run(&common::run_record(1), options).expect("a run");
     w.add_clock(&common::clock(ClockKey(1), "host")).expect("a clock");
     w
 }
 
-fn bank(w: &mut StoreWriter, signals: usize, options: BankOptions) -> BankWriter {
+pub(crate) fn bank(w: &mut StoreWriter, signals: usize, options: BankOptions) -> BankWriter {
     w.add_bank_track(&def(signals), Tick(0), options).expect("a bank")
 }
 
-fn on(chain: BankChain) -> BankOptions {
+pub(crate) fn on(chain: BankChain) -> BankOptions {
     BankOptions { chain, ..BankOptions::default() }
 }
 

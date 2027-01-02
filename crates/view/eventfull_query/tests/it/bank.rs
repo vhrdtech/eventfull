@@ -42,9 +42,15 @@ fn def(clock: u32) -> TrackDefOwned {
     }
 }
 
-/// A closed run with a bank of 3 signals and 1,000 changes, in the file at `path`.
-fn write(path: &Path, chain: BankChain) -> String {
-    let store = Store::open(path, StoreOptions::deterministic()).expect("a store");
+/// A closed run with a bank of 3 signals and 1,000 changes, on a clock of ten to the `digits` ticks a second, in the file at `path`; the project
+/// states a need when a tick is shorter than 1 ns.
+fn write(path: &Path, chain: BankChain, digits: i8) -> String {
+    let mut options = StoreOptions::deterministic();
+    options.project.needs_known = eventfull_store::KnownNeeds::named(["fine-clocks"]);
+    let store = Store::open(path, options).expect("a store");
+    if digits > 9 {
+        store.require_need("fine-clocks").expect("stated");
+    }
     let record = RunRecordOwned {
         producer: ProducerOwned {
             id: "probe".into(),
@@ -59,7 +65,7 @@ fn write(path: &Path, chain: BankChain) -> String {
         covers_parts: Vec::new(),
     };
     let mut run = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
-    let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into());
+    let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(digits)), "host".into());
     let clock = run.add_clock(&clock.expect("a clock")).expect("added");
     let options = BankOptions { chain, chunk_changes: 100, ..BankOptions::default() };
     let mut bank = run.add_bank_track(&def(clock), Tick(0), options).expect("a bank");
@@ -84,7 +90,7 @@ fn a_bank_tells_its_changes_and_is_refused_by_name_elsewhere() {
     for chain in [BankChain::Shared, BankChain::Own] {
         let dir = tempfile::tempdir().expect("scratch");
         let path = dir.path().join("p.wwt");
-        let run = write(&path, chain);
+        let run = write(&path, chain, 9);
         let source = Source::open(&path, "eventfull_query tests").expect("it opens");
         // no lane draws it, so the list of tracks leaves it out: its run names it
         let told = ask(&source, &format!(r#"{{"question": "run", "run": "{run}"}}"#));
@@ -98,5 +104,19 @@ fn a_bank_tells_its_changes_and_is_refused_by_name_elsewhere() {
             let why = refused(&source, &of(asked));
             assert!(why.contains(says), "{chain:?}: {asked}: {why}");
         }
+    }
+}
+
+/// Every need is known here, as times go by the clock's own rate: 1,001 ticks of 1 fs are about 1 ps.
+#[test]
+fn a_project_with_a_fine_clock_is_told_by_its_rate() {
+    for (digits, tick, length) in [(9, "1 ns", "~1.00 µs"), (15, "1 fs", "~1.00 ps")] {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p.wwt");
+        let run = write(&path, BankChain::Shared, digits);
+        let source = Source::open(&path, "eventfull_query tests").expect("it opens whatever it needs");
+        let id = format!("{:016x}", eventfull_store::describe::track_def_id(&def(1)).0);
+        let told = ask(&source, &format!(r#"{{"question": "track", "track": "{id}", "run": "{run}"}}"#));
+        assert_eq!((&told["clock"]["tick"], &told["track"]["span"]["length"]), (&tick.into(), &length.into()));
     }
 }

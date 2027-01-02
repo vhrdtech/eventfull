@@ -11,6 +11,7 @@ mod layers;
 mod lost_steps;
 mod map_track;
 mod model;
+mod needs;
 mod paths;
 mod round_trip;
 mod show_puts;
