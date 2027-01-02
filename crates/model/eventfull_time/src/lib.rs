@@ -64,6 +64,6 @@ pub use period::{Period, SampleRate, SeriesTiming};
 pub use text::PushArgs;
 pub use tick::{At, ClockSpan, Tick, TickSpan, Ticks, TimeError};
 #[cfg(feature = "shrink_wrap")]
-pub use wire::{ClockDef, ClockMapDef};
+pub use wire::{ClockDef, ClockMapDef, MomentDef};
 #[cfg(all(feature = "shrink_wrap", feature = "std"))]
 pub use wire::{ClockDefOwned, ClockMapDefOwned};

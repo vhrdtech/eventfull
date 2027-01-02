@@ -388,7 +388,8 @@ checked against the code on 3 Dec 2026.
     gives the source ranges over a target span, `Mapped::order` orders two points within their error bounds (CORE-28).
   - `Moment`: an exact point between ticks, a tick and a fraction. `MapSegment::map_moment`, `ClockMap::convert_moment` and
     their way back refuse what the map lacks and tell where they rounded; `ExactTicks` is the difference of two.
-  - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.1`, CORE-135).
+  - Where: `crates/model/eventfull_time/src/`; wire forms under feature `shrink_wrap` (`wire.rs`, wire `w1.2`, CORE-135).
+  - `MomentDef` is the wire form of a `Moment`, with one encoding for equal moments; a bad fraction does not decode.
   - Tested: `eventfull_time/tests/it/` (`map_props.rs`, `moments.rs`, `wire.rs`, `exact_positions.rs`, `drift.rs`), `map/tests.rs`.
 - ✅ **CORE-63 core-contract**
   - `eventfull_core` holds wire_weaver types only, no I/O: `TrackId`, `RunRecord`, `RunId`, the `Project` trait,
