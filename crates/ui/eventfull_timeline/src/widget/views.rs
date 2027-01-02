@@ -8,7 +8,7 @@ use egui::{Rect, Ui, UiBuilder};
 use eventfull_core::{ActorId, ClockKey, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
-use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, Moment, Rounding, TickSpan};
 use eventfull_view::arrange::LaneSize;
 use eventfull_view::events::Focus;
 use eventfull_view::lanes::ViewInfo;
@@ -240,7 +240,7 @@ pub(super) struct Reads<'a> {
     /// The window's run: what the overview spans.
     pub(super) run: Option<TickSpan>,
     /// The runs open for signal lanes, the view's clock and the cursor where lanes write their values at it.
-    pub(super) signals: (&'a SignalRuns, &'a Clock, Option<Tick>),
+    pub(super) signals: (&'a SignalRuns, &'a Clock, Option<Moment>),
 }
 
 impl<'a> Reads<'a> {
@@ -251,7 +251,7 @@ impl<'a> Reads<'a> {
         (theme, orientation): (&'a Theme, Orientation),
         bodies: &'a [(LaneTrack, Rect)],
         (lanes_area, run): (Rect, Option<TickSpan>),
-        signals: (&'a SignalRuns, &'a Clock, Option<Tick>),
+        signals: (&'a SignalRuns, &'a Clock, Option<Moment>),
     ) -> Self {
         Self {
             store,
@@ -281,7 +281,8 @@ impl<'a> Reads<'a> {
             axis,
             clock: self.signals.1,
             own,
-            cursor: self.signals.2,
+            cursor: self.signals.2.map(Moment::floor),
+            cursor_moment: self.signals.2,
             signals: self.signals.0,
             lanes: self.bodies,
             lanes_area: self.lanes_area,
@@ -614,17 +615,16 @@ impl super::Timeline {
         let next = match h {
             Some(h) if !h.items.is_empty() && mods.command => h.items.iter().fold(current.clone(), |s, i| s.toggled(*i)),
             Some(h) if !h.items.is_empty() => eventfull_view::Selection::new(h.items.iter().copied(), None),
-            Some(ViewHit { span: Some(span), .. }) => match (mods.shift, sources.is_empty()) {
-                (true, true) => {
-                    let span = (*span).into();
-                    current.with_range_moments(current.range_moments().map_or(span, |r| r.hull(span)))
+            Some(ViewHit { span: Some(span), span_moment, .. }) => {
+                let span = span_moment.unwrap_or_else(|| (*span).into());
+                let tracks = sources.iter().map(|l| self.shown.tracks.track_of(*l).track);
+                match (mods.shift, sources.is_empty()) {
+                    (true, true) => current.with_range_moments(current.range_moments().map_or(span, |r| r.hull(span))),
+                    (true, false) => current.extended_to_moment(span.end(), span.start(), tracks),
+                    (false, true) => eventfull_view::Selection::range_only_moments(span),
+                    (false, false) => eventfull_view::Selection::range_on_moments(span, tracks),
                 }
-                (true, false) => {
-                    current.extended_to(span.end(), span.start(), sources.iter().map(|l| self.shown.tracks.track_of(*l).track))
-                }
-                (false, true) => eventfull_view::Selection::range_only(*span),
-                (false, false) => eventfull_view::Selection::range_on(*span, sources.iter().map(|l| self.shown.tracks.track_of(*l).track)),
-            },
+            }
             _ if mods.shift || mods.command => return,
             _ => eventfull_view::Selection::default(),
         };

@@ -391,6 +391,7 @@ impl Folded {
         };
         let signal = |i: usize| from.signals.open(store, self.sources.get(i)?, onto).ok();
         self.strip.lay_out(&view, self.version, signal);
+        self.strip.routes().for_each(|r| from.signals.show(r));
         !self.strip.is_whole(self.sources.len()) && !self.strip.is_away()
     }
 }

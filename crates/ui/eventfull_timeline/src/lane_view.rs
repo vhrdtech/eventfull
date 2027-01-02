@@ -19,7 +19,7 @@ use eventfull_store::{Store, Tracks};
 use eventfull_time::{Clock, FloatSecs, Moment, Tick, TickSpan};
 use eventfull_view::events::{EventLane, Focus};
 use eventfull_view::jump::{NeighbourMoments, Neighbours};
-use eventfull_view::{Orientation, TimeAxis, ViewState};
+use eventfull_view::{MomentSpan, Orientation, TimeAxis, ViewState};
 
 use crate::signals::{SignalRuns, SignalSource};
 use crate::theme::Theme;
@@ -57,6 +57,8 @@ pub struct ViewAt {
 pub struct ViewHit {
     /// Its time on the view's clock: a click selects it over the view's sources.
     pub span: Option<TickSpan>,
+    /// The exact ends of [Self::span] where they lie between two ticks (TL-396): a click selects these.
+    pub span_moment: Option<MomentSpan>,
     /// The items it shows: a click selects them in place of the span.
     pub items: Vec<ItemRef>,
     /// The card's title; empty: no card.
@@ -94,6 +96,8 @@ pub struct ViewCx<'a> {
     pub own: Option<(&'a Clock, &'a TimeAxis)>,
     /// The cursor, on the view's clock: where the lane writes its values. None while time plays.
     pub cursor: Option<Tick>,
+    /// The cursor's exact place, as [Self::cursor] has it in whole ticks (TL-396).
+    pub cursor_moment: Option<Moment>,
     /// The runs open for signal lanes ([crate::signals]).
     pub signals: &'a SignalRuns,
     /// The rows the lane shows (TL-199): all it asked for, or as many as the layout lets it show; zero for a lane

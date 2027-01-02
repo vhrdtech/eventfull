@@ -1,12 +1,15 @@
 //! A lane of logic levels laid out: [LogicLane].
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use eventfull_time::{Clock, FloatSecs, Rounding, Tick};
+use eventfull_signal::GapCause;
+use eventfull_time::{Clock, FloatSecs, Moment, Rounding, Tick};
 use eventfull_view::{Piece, Text, Texts, TimeAxis};
 
-use crate::tile::{COLUMN_SHIFT_MAX, Mark, Place, Tile};
-use crate::{LogicRow, LogicScratch, Look, MarkKind};
+use crate::route::{Ground, Part};
+use crate::tile::{COLUMN_SHIFT_MAX, Mark, Place, Room, Tile};
+use crate::{LogicRow, LogicScratch, Look, MarkKind, SignalRoute};
 
 /// A row of one wire is at most this thick across, in points.
 pub const WIRE_ROW_MAX_PX: f64 = 14.0;
@@ -140,11 +143,16 @@ impl LogicLane {
         self.at_cursor.get(row).map_or("", |t| self.texts.get(*t))
     }
 
-    /// Takes what each of `rows` is settled at on `tick`, `along` the axis. A row is asked once for a tick.
+    /// Takes what each of `rows` is settled at on `tick` of the axis' clock, `along` the axis. A row is asked once for a tick.
     pub fn tell_cursor(&mut self, tick: Tick, along: f64, rows: &mut [LogicRow]) {
+        self.tell_cursor_moment(Moment::at(tick), along, rows);
+    }
+
+    /// As [Self::tell_cursor], at an exact place: a row on a finer clock has its state between two ticks of the axis'.
+    pub fn tell_cursor_moment(&mut self, m: Moment, along: f64, rows: &mut [LogicRow]) {
         self.at_cursor.clear();
         for row in rows {
-            self.at_cursor.push(self.texts.push(row.state_at(tick)));
+            self.at_cursor.push(self.texts.push(row.state_at_moment(m)));
         }
         self.cursor = Some(LogicCursor { along });
     }
@@ -177,13 +185,20 @@ impl LogicLane {
         self.used += 1;
         (self.is_away, self.is_failed) = (false, false);
         self.place_rows(view.across_px, rows);
+        scratch.ground_of = None;
         let Some(shift) = column_shift(view) else { return };
         for (i, row) in rows.iter_mut().enumerate() {
             let begun = self.pieces.len();
             self.held.clear();
             self.marking.clear();
-            for piece in view.axis.pieces() {
-                self.lay_out_piece((i, row), view, (piece, shift), scratch);
+            if let Some(route) = row.route().cloned() {
+                self.lay_out_routed((i, row), view, &route, scratch);
+            } else {
+                for piece in view.axis.pieces() {
+                    let Some(ticks) = ticks_of(view, piece) else { continue };
+                    let scale = Scale { view, piece, ticks, part: None };
+                    self.lay_out_ticks((i, row), (&scale, shift), false, &mut scratch.room);
+                }
             }
             self.place_values((begun, row), view.char_px);
             self.join_marks();
@@ -207,28 +222,69 @@ impl LogicLane {
         }
     }
 
-    /// Row `i` over a stretch of true time.
-    fn lay_out_piece(
+    /// Row `i`, whose signal counts the clock of `route`: over each part of its map on that part's own line, and as not
+    /// known where the map has no tick for it.
+    fn lay_out_routed(
         &mut self,
         (i, row): (usize, &mut LogicRow),
         view: &LogicView<'_>,
-        (piece, shift): (&Piece, u8),
+        route: &Arc<SignalRoute>,
         scratch: &mut LogicScratch,
     ) {
-        let Some(ticks) = ticks_of(view, piece) else { return };
-        let (mut place, last) = (Place::of(ticks.start, shift), Place::of(ticks.end - 1, shift));
-        let mut is_joined = false;
+        let LogicScratch { room, grounds, ground_of } = scratch;
+        if !ground_of.as_ref().is_some_and(|of| Arc::ptr_eq(of, route)) {
+            grounds.clear();
+            for (at, piece) in view.axis.pieces().iter().enumerate() {
+                route.grounds((view.axis, view.clock), piece, |g| grounds.push((at, g)));
+            }
+            *ground_of = Some(Arc::clone(route));
+        }
+        let mut before = None;
+        for (at, ground) in &*grounds {
+            let Some(piece) = view.axis.pieces().get(*at) else { continue };
+            match ground {
+                Ground::Part(part) => {
+                    let goes_on = part.goes_on && before == Some(*at);
+                    let scale = Scale { view, piece, ticks: part.ticks.clone(), part: Some(part) };
+                    let shift = shift_of(view.axis.s_per_px() / part.per_tick.get());
+                    let is_told = self.lay_out_ticks((i, row), (&scale, shift), goes_on, room);
+                    before = is_told.then_some(*at);
+                }
+                Ground::Hole(hole) => {
+                    before = None;
+                    if row.told().is_some_and(|told| hole.is_within(&told)) {
+                        let along = |s| piece.along(s).clamp(piece.along0, piece.along1);
+                        let (along0, along1) = (along(hole.span.0), along(hole.span.1));
+                        let look = Look::Gap(Some(GapCause::NotMapped));
+                        self.pieces.push(LogicPiece { row: i, along0, along1, look, value: Text::EMPTY });
+                        self.held.push(Held::default());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row `i` over the ticks of `scale`, `is_joined` where they go on from those laid out before; true where its last
+    /// ones were read.
+    fn lay_out_ticks(
+        &mut self,
+        (i, row): (usize, &mut LogicRow),
+        (scale, shift): (&Scale<'_>, u8),
+        mut is_joined: bool,
+        room: &mut Room,
+    ) -> bool {
+        let (mut place, last) = (Place::of(scale.ticks.start, shift), Place::of(scale.ticks.end - 1, shift));
         while place.index <= last.index {
-            match row.tile(place, self.used, scratch) {
+            match row.tile(place, self.used, room) {
                 Some(tile) => {
-                    let scale = Scale { view, piece, ticks: ticks.clone() };
-                    self.lay_out_tile(i, tile, &scale, is_joined);
+                    self.lay_out_tile(i, tile, scale, is_joined);
                     is_joined = true;
                 }
                 None => is_joined = false,
             }
             place.index += 1;
         }
+        is_joined
     }
 
     fn lay_out_tile(&mut self, row: usize, tile: &Tile, scale: &Scale<'_>, is_joined: bool) {
@@ -245,8 +301,9 @@ impl LogicLane {
                 continue;
             }
             let held = Held { place: Some(tile.place), value: stretch.value };
-            // a stretch that goes on from the tile before is one piece with it
-            let goes_on = k == 0 && is_joined && (tile.is_continued || !look.is_level());
+            // a stretch that goes on from the tile before, or from the part of a map before, is one piece with it
+            let is_begun = stretch.from < scale.ticks.start;
+            let goes_on = is_joined && (is_begun || (k == 0 && (tile.is_continued || !look.is_level())));
             if goes_on
                 && let Some(before) = self.pieces.last_mut()
                 && before.row == row
@@ -331,22 +388,32 @@ pub(crate) fn ticks_of(view: &LogicView<'_>, piece: &Piece) -> Option<Range<i64>
 /// rate.
 pub(crate) fn column_shift(view: &LogicView<'_>) -> Option<u8> {
     let (num, den) = view.clock.ticks_per_second()?.parts();
-    let ticks = view.axis.s_per_px() * num as f64 / den as f64;
-    Some(ticks.max(1.0).log2().floor().min(f64::from(COLUMN_SHIFT_MAX)) as u8)
+    Some(shift_of(view.axis.s_per_px() * num as f64 / den as f64))
+}
+
+/// As [column_shift], for a clock of `ticks` in a point.
+pub(crate) fn shift_of(ticks: f64) -> u8 {
+    (ticks.max(1.0).log2().floor().min(f64::from(COLUMN_SHIFT_MAX))) as u8
 }
 
 /// Ticks to points over a stretch of the axis.
-struct Scale<'a> {
-    view: &'a LogicView<'a>,
-    piece: &'a Piece,
-    ticks: Range<i64>,
+pub(crate) struct Scale<'a> {
+    pub view: &'a LogicView<'a>,
+    pub piece: &'a Piece,
+    /// The ticks it shows
+    pub ticks: Range<i64>,
+    /// The line they lie on where they count another clock than the axis'
+    pub part: Option<&'a Part>,
 }
 
 impl Scale<'_> {
     /// Where ticks `from` to `to` lie, held to the stretch.
-    fn along(&self, from: i64, to: i64) -> Option<(f64, f64)> {
+    pub fn along(&self, from: i64, to: i64) -> Option<(f64, f64)> {
         let at = |t: i64| {
-            let offset = self.view.axis.offset_of(self.view.clock, Tick(t))?;
+            let offset = match self.part {
+                Some(part) => part.offset(t),
+                None => self.view.axis.offset_of(self.view.clock, Tick(t))?,
+            };
             Some(self.piece.along(offset).clamp(self.piece.along0, self.piece.along1))
         };
         Some((at(from.max(self.ticks.start))?, at(to.min(self.ticks.end))?))
