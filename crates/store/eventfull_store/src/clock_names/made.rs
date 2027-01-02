@@ -421,6 +421,12 @@ impl Inner {
 
     /// What each of `runs` says of clocks, those a compact removed by what it kept of them; and whether one did not read.
     fn runs_say(&self, runs: &[RunNow]) -> (Vec<Arc<RunSays>>, bool) {
+        let project = self.project.inner();
+        // the pieces of a folder are read for the first run and serve every other
+        let _indexes = project
+            .path()
+            .filter(|_| runs.len() > 1)
+            .map(|path| crate::read::project_index::of_folder(path, &self.files, project.grows()));
         let from_file =
             |r: &&RunNow| !r.absent && r.removed.is_none() && r.elsewhere.is_none() && !r.unsaved && r.definitions == Definitions::AtRest;
         let told = |r: &&RunNow| self.with_run_state(r.run, can_tell_clocks) == Some(true);

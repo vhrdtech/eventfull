@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `StoreError::TrimUnopened`: why a trim removed nothing, as the pieces left would not open (CORE-292).
 - `Refused::PieceHeadAboveMax`: a project file whose first block says it is longer than any head (CORE-139).
 - Play goes slower than real time, down to 1 ns of data per second, at an exact ratio (TL-397).
 - Shift+J (`transport.slower`) goes one step slower; the speed menu lists slow speeds, or why one is off (TL-397).
@@ -312,6 +313,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A folder of many pieces and runs opens faster: each piece's index is read once, not once per run (CORE-295).
+- A trim that would leave a piece with a damaged head first is refused; the folder no longer opened (CORE-292).
+- Pieces left without the project's track are refused as `StateNotHeld`, and no open begins a new project in them (CORE-292).
 - A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
 - `ViewState::set_span` takes a femtosecond width far from the window's anchor (TL-201).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).

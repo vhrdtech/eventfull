@@ -34,7 +34,7 @@ mod tail;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Weak};
 
 use eventfull_core::{ChainRef, RunId, TrackId};
 use shrink_wrap::prelude::*;
@@ -1262,9 +1262,19 @@ struct KeptIndex {
     bytes: usize,
 }
 
+/// The indexes let go past the bounds that somebody may hold still: found again they take no more memory.
+type LetGo = Vec<(PieceId, Weak<ProjectIndex>)>;
+
+/// The indexes the process keeps, and those it let go.
+#[derive(Debug, Default)]
+struct Indexes {
+    kept: Kept,
+    let_go: LetGo,
+}
+
 /// The indexes the process keeps.
 // spirit-level: allow(static-interior-mutability) a project file's index is shared by every store and reader of it in the process, as its verdicts are
-static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(|| Mutex::new(Marks::On.lock("project_indexes"), Kept::default()));
+static KEPT: LazyLock<Mutex<Indexes>> = LazyLock::new(|| Mutex::new(Marks::On.lock("project_indexes"), Indexes::default()));
 
 /// The index of the project file whose open piece file is `id`, opened by `file` when it is to be read: kept when the process
 /// read the same bytes before, whether a writer wrote them then or not, else the file's older index
@@ -1284,8 +1294,8 @@ pub(crate) fn kept(
             return Ok(index);
         }
         // taken out: an index nobody else holds goes on in place
-        let older = kept.iter().position(|(k, _)| grows && k.grew_to(id));
-        older.and_then(|at| kept.remove(at)).map(|(_, k)| k.index)
+        let older = kept.kept.iter().position(|(k, _)| grows && k.grew_to(id));
+        older.and_then(|at| kept.kept.remove(at)).map(|(_, k)| k.index)
     };
     // read with no lock held: another file's readers go on meanwhile
     let index = whole(|| {
@@ -1313,8 +1323,12 @@ pub(crate) fn kept_by(
 }
 
 /// The index kept of the same bytes as `id`'s, now the last used.
-fn same_bytes(kept: &mut VecDeque<(PieceId, KeptIndex)>, id: &PieceId) -> Option<Arc<ProjectIndex>> {
-    let at = kept.iter().position(|(k, _)| k.same_bytes(id))?;
+fn same_bytes(indexes: &mut Indexes, id: &PieceId) -> Option<Arc<ProjectIndex>> {
+    let kept = &mut indexes.kept;
+    let Some(at) = kept.iter().position(|(k, _)| k.same_bytes(id)) else {
+        // not kept again: whoever holds it does
+        return indexes.let_go.iter().find(|(k, _)| k.same_bytes(id)).and_then(|(_, index)| index.upgrade());
+    };
     let hit = kept.remove(at)?;
     let index = Arc::clone(&hit.1.index);
     kept.push_back(hit);
@@ -1327,11 +1341,12 @@ fn keep(id: &PieceId, index: ProjectIndex) -> Arc<ProjectIndex> {
     let bytes = index.bytes();
     let mut kept = KEPT.held("no panic holds the project indexes");
     // an older index of a file serves no later reader, whoever looked at the file: the newest is kept alone
-    let newer = kept.iter().any(|(k, _)| k.same_bytes(id) || (k.same_file(id) && k.newer_than(id)));
+    let newer = kept.kept.iter().any(|(k, _)| k.same_bytes(id) || (k.same_file(id) && k.newer_than(id)));
     if !newer {
-        kept.retain(|(k, _)| !k.same_file(id));
+        kept.kept.retain(|(k, _)| !k.same_file(id));
+        kept.let_go.retain(|(k, _)| !k.same_file(id));
         let index = Arc::clone(&index);
-        kept.push_back((id.clone(), KeptIndex { index, bytes }));
+        kept.kept.push_back((id.clone(), KeptIndex { index, bytes }));
     }
     drop_past_max(&mut kept);
     index
@@ -1341,19 +1356,33 @@ fn keep(id: &PieceId, index: ProjectIndex) -> Arc<ProjectIndex> {
 fn count_again(index: &Arc<ProjectIndex>) {
     let bytes = index.bytes();
     let mut kept = KEPT.held("no panic holds the project indexes");
-    if let Some((_, k)) = kept.iter_mut().find(|(_, k)| Arc::ptr_eq(&k.index, index)) {
+    if let Some((_, k)) = kept.kept.iter_mut().find(|(_, k)| Arc::ptr_eq(&k.index, index)) {
         k.bytes = bytes;
         drop_past_max(&mut kept);
     }
 }
 
 /// Let the least recently used indexes go past [PROJECT_INDEXES_MAX] and [PROJECT_INDEXES_BYTES_MAX].
-fn drop_past_max(kept: &mut Kept) {
+fn drop_past_max(Indexes { kept, let_go }: &mut Indexes) {
     let mut bytes: usize = kept.iter().map(|(_, k)| k.bytes).sum();
     while kept.len() > PROJECT_INDEXES_MAX || (kept.len() > PROJECT_INDEXES_KEPT && bytes > PROJECT_INDEXES_BYTES_MAX) {
-        let Some((_, gone)) = kept.pop_front() else { break };
+        let Some((id, gone)) = kept.pop_front() else { break };
         bytes -= gone.bytes;
+        let_go.push((id, Arc::downgrade(&gone.index)));
     }
+    let_go.retain(|(_, index)| index.strong_count() > 0);
+}
+
+/// The index of every piece of the project folder at `path`, for a question to each of its runs: held until the last is
+/// answered, none is read again for the next, whatever the process keeps. None of a project in one file, whose index is kept.
+pub(crate) fn of_folder(path: &std::path::Path, open: &Arc<OpenFiles>, newest: bool) -> Vec<Option<Arc<ProjectIndex>>> {
+    if !open.through().is_dir(path) {
+        return Vec::new();
+    }
+    // a folder that doesn't list is what each run's own opening says
+    crate::sources::FolderChain::new(path.to_path_buf(), Arc::clone(open), None)
+        .map(|pieces| indexes_of(&crate::sources::ProjectPieces::Folder(pieces), newest))
+        .unwrap_or_default()
 }
 
 /// The index of the project file at `path` as a reader of its runs takes it now, `newest` as of this moment; None where
@@ -1422,12 +1451,59 @@ mod tests {
         project.flush().expect("flush");
         let second = index_now(&path);
         assert!(!second.same_bytes(&first), "the file grew");
-        let kept: Vec<PieceId> = KEPT.held("no panic holds the project indexes").iter().map(|(k, _)| k.clone()).collect();
+        let kept: Vec<PieceId> = KEPT.held("no panic holds the project indexes").kept.iter().map(|(k, _)| k.clone()).collect();
         let of_file: Vec<&PieceId> = kept.iter().filter(|k| k.same_file(&second)).collect();
         assert_eq!(of_file.len(), 1, "one index of the file is kept");
         assert!(of_file.iter().all(|k| k.same_bytes(&second)), "the newest");
         index_now(&path);
         drop(project);
+    }
+
+    /// A folder whose indexes are more than the process keeps is read once for all its runs: those held are found again, and
+    /// none is once nobody holds it.
+    #[test]
+    fn an_index_let_go_is_found_while_somebody_holds_it() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("p");
+        let options = crate::ProjectOptions {
+            layout: crate::ProjectLayout::Pieces,
+            ..crate::ProjectOptions::deterministic()
+        };
+        let project = crate::ProjectFile::create(&path, options).expect("created");
+        for _ in 0..3 {
+            project.cut().expect("cut");
+        }
+        project.close().expect("closed");
+        let open = crate::sources::default_open_files();
+        let held = of_folder(&path, &open, false);
+        assert_eq!(held.iter().flatten().count(), 4);
+        // as other files past the bounds do
+        let let_all_go = || {
+            let indexes = &mut *KEPT.held("no panic holds the project indexes");
+            for (_, k) in &mut indexes.kept {
+                k.bytes = PROJECT_INDEXES_BYTES_MAX;
+            }
+            let first = indexes.kept.front().map(|(id, k)| (id.clone(), Arc::clone(&k.index))).expect("kept");
+            for _ in 0..PROJECT_INDEXES_KEPT {
+                let index = KeptIndex {
+                    index: Arc::new(ProjectIndex::clone(&first.1)),
+                    bytes: PROJECT_INDEXES_BYTES_MAX,
+                };
+                indexes.kept.push_back((first.0.clone(), index));
+            }
+            drop_past_max(indexes);
+            indexes.kept.clear();
+        };
+        let_all_go();
+        let again = of_folder(&path, &open, false);
+        let same = |a: &Option<Arc<ProjectIndex>>, b: &Option<Arc<ProjectIndex>>| {
+            a.as_ref().zip(b.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        };
+        assert!(held.iter().zip(&again).all(|(a, b)| same(a, b)), "none is read again");
+        drop((held, again));
+        let mut indexes = KEPT.held("no panic holds the project indexes");
+        drop_past_max(&mut indexes);
+        assert_eq!(indexes.let_go.len(), 0, "nothing is kept of them");
     }
 
     /// What pass one finds of a piece whose only definitions are `tracks`, each a number and an owner.

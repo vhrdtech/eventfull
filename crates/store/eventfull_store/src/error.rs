@@ -73,6 +73,9 @@ pub enum StoreError {
     /// The project needs of its reader what the host does not know, or the host states a need it does not list
     /// ([needs](crate::needs)).
     Needs(Box<crate::NeedsRefused>),
+    /// The pieces a trim would leave don't open as the project, and why: nothing was removed
+    /// ([ProjectFile::trim](crate::ProjectFile::trim)).
+    TrimUnopened(Box<crate::TrimUnopened>),
 }
 
 impl StoreError {
@@ -220,7 +223,8 @@ impl From<CodecError> for StoreError {
 pub enum Refused {
     /// The run's folder is there already.
     Exists,
-    /// The file is not a project file: its first piece's owner is not a project, or it has no project track. A file
+    /// The file is not a project file: its first piece's owner is not a project, or it has no project track
+    /// though it holds the project's first piece ([Self::StateNotHeld] without it). A file
     /// torn inside its first block, the piece head, names no project: nothing of it can be recovered.
     NotAProject,
     /// The first block of the project file says it is `bytes` long, more than `max`, the longest head a piece has
@@ -468,8 +472,9 @@ pub enum Refused {
     /// A put or a deletion by key refused ([EventsWriter::put_key](crate::EventsWriter::put_key)).
     Keyed(KeyedRefused),
     /// The project's first pieces are gone and those held carry no whole state to open from (CORE-165): the
-    /// newest piece holding entries has no slots before it that read, or the entries after them start in a piece
-    /// gone.
+    /// newest piece holding entries has no slots before it that read, the entries after them start in a piece
+    /// gone, or no piece held defines the project's track. The tracks' own data may be whole: what is missing is which runs
+    /// there are and what the project says of them.
     StateNotHeld,
 }
 
@@ -705,6 +710,7 @@ impl core::fmt::Display for StoreError {
             Self::State(r) => write!(f, "{r}"),
             Self::PathType(r) => write!(f, "{r}"),
             Self::CloseWaits(w) => write!(f, "{w}"),
+            Self::TrimUnopened(r) => write!(f, "{r}"),
             Self::Needs(r) => write!(f, "{r}"),
             Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run is no longer held: a bound or a keep rule let go of it"),
         }
@@ -728,6 +734,7 @@ impl std::error::Error for StoreError {
             Self::PathType(r) => Some(r.as_ref()),
             Self::CloseWaits(w) => Some(w.as_ref()),
             Self::Needs(r) => Some(r.as_ref()),
+            Self::TrimUnopened(r) => Some(r.as_ref()),
             _ => None,
         }
     }
