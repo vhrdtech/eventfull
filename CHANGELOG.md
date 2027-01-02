@@ -15,6 +15,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Refused::PieceHeadAboveMax`: a project file whose first block says it is longer than any head (CORE-139).
+- Play goes slower than real time, down to 1 ns of data per second, at an exact ratio (TL-397).
+- Shift+J (`transport.slower`) goes one step slower; the speed menu lists slow speeds, or why one is off (TL-397).
+- `Transport::set_slow_play` says what a host's player does below real time; until it is called, slow speeds are refused (TL-397).
+- `eventfull_player` shows the picture below real time without sound; `Player::place` is its exact playhead (TL-397).
+- `ViewState::drive_by_moment` takes a host's playhead between two ticks (TL-397).
 - `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w0.0` (SRC-2).
 - `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
 - `eventfull_home`: `LocalSource` answers a window from an open store, `Answerer` gives the pages (SRC-4).
@@ -210,6 +215,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** `Speed::times` is gone: `whole` gives whole speeds, `lossy` a factor, `Display` the text (TL-397).
+- **Breaking:** `Speed::magnitude` is gone: `ratio` gives the exact size without the direction (TL-397).
+- **Breaking:** `Command::PlaySlower`; exhaustive matches add it (TL-397).
 - Closing and showing a run reads only what that run wrote, however many runs the project holds (CORE-289).
 - After an entry only the layers of the tracks it touched are made again, so a timeline comes quickly (CORE-289).
 - **Breaking:** `ProjectState::puts` is `Puts`, a map to read by put; only the model changes it (CORE-289).

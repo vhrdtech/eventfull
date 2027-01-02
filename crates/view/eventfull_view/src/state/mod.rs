@@ -20,11 +20,12 @@ use crate::running::{Course, RunningPlay};
 use crate::selection::Selection;
 use crate::snap::{FineClock, free_moment};
 use crate::spans::Spans;
+use crate::speed::Speed;
 use crate::stretches::LaneEdges;
 use crate::sweep::Sweep;
 use crate::through::{OffMap, Seen, Through};
 use crate::time_text::{Extent, HeldExtent, HeldLength, WIDTH_DIGITS};
-use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Speed, Transport};
+use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
 mod stretches;
@@ -1295,7 +1296,7 @@ impl ViewState {
             let t = self.held_to_loop(t);
             self.transport.started = Some(*self.transport.from.get_or_insert(t));
             let moved = self.cursor != Some(t);
-            self.aim(t.tick());
+            self.aim(t);
             let stop = self.stop_of(speed, stop);
             self.transport.course = Some(Course { from: t, since: now, speed, loops, stop });
             self.place_playhead(t)?;
@@ -1385,16 +1386,35 @@ impl ViewState {
     ///
     /// As [Self::drive].
     pub fn drive_by(&mut self, clock: &Arc<dyn PlayClock>, t: Tick, end: Option<TickSpan>) -> Result<(), WindowError> {
+        self.share_drive(clock, t.into(), end);
+        self.place_playhead(self.stays_at(t))
+    }
+
+    /// As [Self::drive_by], from an exact place: a player below real time stands between two ticks (TL-397). At a whole
+    /// tick it is [Self::drive_by].
+    ///
+    /// # Errors
+    ///
+    /// As [Self::drive].
+    pub fn drive_by_moment(&mut self, clock: &Arc<dyn PlayClock>, m: Moment, end: Option<TickSpan>) -> Result<(), WindowError> {
+        if let Some(t) = m.tick() {
+            return self.drive_by(clock, t, end);
+        }
+        self.share_drive(clock, m.into(), end);
+        self.place_playhead(m.into())
+    }
+
+    /// The play of the host's player from `from` on by `clock`, for the views linked to this one.
+    fn share_drive(&mut self, clock: &Arc<dyn PlayClock>, from: Exact, end: Option<TickSpan>) {
         self.end_lost_loop();
         self.play_clock = Some(Arc::clone(clock));
         self.transport.course = self.transport.playing().map(|speed| Course {
-            from: t.into(),
+            from,
             since: clock.now(),
             speed,
             loops: self.loop_moments(),
             stop: self.stop_of(speed, end),
         });
-        self.place_playhead(self.stays_at(t))
     }
 
     /// Keeps the host's follow time `t` in view (TL-140), such as the newest tick of live data: while follow is on and

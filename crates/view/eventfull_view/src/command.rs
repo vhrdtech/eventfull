@@ -262,6 +262,8 @@ commands! {
     PlayForward => "transport.forward", "Play forward", "Plays forward in real time, or one rung faster (2, 4, 8 times) when already playing forward.", WIDGET;
     /// Plays backward, one rung faster when already playing backward (IX-15).
     PlayReverse => "transport.reverse", "Play backward", "Plays backward in real time, or one rung faster (2, 4, 8 times) when already playing backward.", WIDGET;
+    /// Plays one step slower the same way, below real time too (TL-397).
+    PlaySlower => "transport.slower", "Play slower", "Plays one step slower the same way; below real time at 1/2, 1/5, 1/10 and on, down to 1 ns of data per second.", WIDGET;
     /// Plays the selection's range again and again, or stops a loop play (TL-212).
     LoopSelection => "transport.loop", "Loop the selection", "Plays the selected range from its start to its end again and again, or stops the loop.", WIDGET;
     /// Plays to the end of the recorded stretch under the playhead, or of the next one, or pauses what plays (TL-359): the
@@ -601,6 +603,9 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         }
         Command::PlayForward => view.transport_mut().forward(),
         Command::PlayReverse => view.transport_mut().reverse(),
+        Command::PlaySlower => {
+            view.transport_mut().slower();
+        }
         Command::LoopSelection => {
             view.toggle_loop();
         }

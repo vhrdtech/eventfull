@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use eventfull_picture::VideoRead;
 use eventfull_sound::{SoundRead, SoundShape};
 use eventfull_store::{Missed, ReadWait, StoreFiles};
-use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan, Ticks};
-use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
+use eventfull_time::{ClockKey, FloatSecs, Moment, Ratio64, Tick, TickSpan, Ticks};
+use eventfull_view::{PlayClock, PlaySource, SlowPlay, Speed, ViewState, WindowError};
 use exact_units::Millis;
 use logweaver_marks::Pulled;
 
@@ -140,8 +140,8 @@ enum TimeBase {
         times: u8,
         join: Join,
     },
-    /// The wall clock times `times` since its time `wall` at `from`.
-    Wall { from: Tick, wall: FloatSecs, times: i8 },
+    /// The wall clock times `speed` since its time `wall` at `from`.
+    Wall { from: Moment, wall: FloatSecs, speed: Speed },
 }
 
 /// How the playhead goes over from the wall clock to the sound heard once play starts on the sound.
@@ -226,6 +226,8 @@ pub struct Player {
     size: [u32; 2],
     has_sound: bool,
     speed: Option<Speed>,
+    /// The exact place of the playhead as last read, between two ticks below real time (TL-397).
+    exact: Moment,
     muted: bool,
     base: TimeBase,
     mode: Mode,
@@ -327,6 +329,7 @@ impl Player {
             size: info.map_or([0, 0], |i| [i.width, i.height]),
             has_sound,
             speed: None,
+            exact: Moment::at(extent.span.start()),
             muted: false,
             base: TimeBase::Still(extent.span.start()),
             mode: Mode::Exact,
@@ -489,13 +492,14 @@ impl Player {
         self.shown.as_ref()
     }
 
-    /// Whether sound plays at `speed` now: forward at any speed, never backward.
+    /// Whether sound plays at `speed` now: forward at any whole speed, never backward, nor below real time, where the time
+    /// stretch has no sound to give (TL-397).
     fn sound_plays(&self, speed: Speed) -> bool {
-        self.out.is_some() && !self.muted && self.fault.is_none() && !speed.is_reverse()
+        self.out.is_some() && !self.muted && self.fault.is_none() && speed.whole().is_some_and(|times| times > 0)
     }
 
     /// Plays at `speed` from the playhead: forward on the sound device's clock, the sound at its own pitch at any speed
-    /// (TL-154); backward without sound on the wall clock. Past [PlayerSettings::fast_above] the fast video where it
+    /// (TL-154); backward and below real time without sound on the wall clock (TL-397). Past [PlayerSettings::fast_above] the fast video where it
     /// covers the playhead, else keyframes only.
     pub fn play(&mut self, speed: Speed) {
         let t = self.position();
@@ -515,7 +519,7 @@ impl Player {
 
     /// How the picture readers decode at `speed` with the playhead at `t`.
     fn mode_of(&self, speed: Speed, t: Tick) -> Mode {
-        let times = speed.times().unsigned_abs();
+        let times = times_up(speed);
         let pace = if times <= self.settings.fast_above {
             Pace::Every
         } else if self.fast_covers(t) {
@@ -632,6 +636,7 @@ impl Player {
         let span = self.reach.extent().span;
         let t = t.clamp(span.start(), last_tick(span));
         let preview = preview && self.index.is_some();
+        self.exact = Moment::at(t);
         self.shared.playhead.store(t.0, Ordering::Release);
         let seek = logweaver_marks::async_span!("player.seek", tick: i64 = t.0);
         if self.index.is_some() {
@@ -796,7 +801,7 @@ impl Player {
     /// quiet, where none plays.
     fn start_sound(&self, speed: Speed, t: Tick, gate: Gate) -> Option<(Tick, u64)> {
         if self.sound_plays(speed) {
-            let times = speed.magnitude();
+            let times = times_up(speed);
             let extent = self.reach.extent();
             // the edge for this speed before the reader starts: a loop's end bounds the sound from its first read
             self.tell_edge(extent);
@@ -821,10 +826,10 @@ impl Player {
                 from,
                 generation,
                 heard: 0,
-                times: speed.magnitude(),
+                times: times_up(speed),
                 join: Join::Wall { from: t, wall },
             },
-            None => TimeBase::Wall { from: t, wall, times: speed.times() },
+            None => TimeBase::Wall { from: self.exact_at(t), wall, speed },
         };
     }
 
@@ -863,7 +868,7 @@ impl Player {
     /// Whether play at `speed` that ran dry at `t` still waits for more to be ahead of it.
     fn refills(&self, speed: Speed, t: Tick) -> bool {
         let ahead = self.extent().end().0.saturating_sub(t.0);
-        self.refill().is_some_and(|r| ahead < r.saturating_mul(i64::from(speed.magnitude())))
+        self.refill().is_some_and(|r| ahead < r.saturating_mul(i64::from(times_up(speed))))
     }
 
     /// Stands play where a reader ran short of bytes of another PC, or where it ran dry at a live extent's end, and lets it go
@@ -988,7 +993,46 @@ impl Player {
 
     /// The playhead now, by the clock, within the extent. Play pauses at either end, except at the end of a live
     /// extent: there the playhead stands until the end moves on, still playing.
+    ///
+    /// Below real time it stands between two ticks: the one it is about to pass is its tick, [Self::place] the exact place.
     pub fn position(&mut self) -> Tick {
+        let t = self.look();
+        self.exact = self.exact_at(t);
+        t
+    }
+
+    /// The exact place of [Self::position] (TL-397): between two ticks below real time, where play goes on by less than a tick
+    /// a frame.
+    pub fn place(&mut self) -> Moment {
+        self.position();
+        self.exact
+    }
+
+    /// The exact place where it lies at `t` or beside it, else `t` itself: the playhead went elsewhere.
+    fn exact_at(&self, t: Tick) -> Moment {
+        let m = self.exact;
+        if m.floor() == t || m.ceil() == Some(t) { m } else { Moment::at(t) }
+    }
+
+    /// Stops play at `t`, the end it reached.
+    fn end_at(&mut self, t: Tick) -> Tick {
+        self.exact = Moment::at(t);
+        self.halt(t);
+        t
+    }
+
+    /// Where the wall clock has the playhead, at the speed `speed` from `from` at its time `wall`.
+    fn walled(&mut self, from: Moment, wall: FloatSecs, speed: Speed) -> Tick {
+        let now = self.wall.now();
+        let slow = speed.whole().is_none().then(|| speed.reach(from, now - wall, TICK_RATE)).flatten();
+        self.exact = slow.unwrap_or_else(|| Moment::at(wall_tick(from.floor(), wall, now, speed.lossy())));
+        // playing backward, the tick below is still ahead
+        let tick = if speed.is_reverse() { self.exact.ceil() } else { None };
+        tick.unwrap_or(self.exact.floor())
+    }
+
+    /// Reads the clock: [Self::position], its exact place set where the wall clock tells one.
+    fn look(&mut self) -> Tick {
         let extent = self.reach.extent();
         self.tell_edge(extent);
         let t = match self.base {
@@ -997,7 +1041,7 @@ impl Player {
                 let last = last_tick(extent.span);
                 self.sound_position(SoundBase { from, generation, held: heard, times, join }, last)
             }
-            TimeBase::Wall { from, wall, times } => wall_tick(from, wall, self.wall.now(), f64::from(times)),
+            TimeBase::Wall { from, wall, speed } => self.walled(from, wall, speed),
         };
         let (start, last) = (extent.span.start(), last_tick(extent.span));
         if t < start && !self.speed.is_some_and(|s| s.is_reverse()) {
@@ -1010,14 +1054,10 @@ impl Player {
         let reverse = self.speed.is_some_and(|s| s.is_reverse());
         let stop = self.until.filter(|&stop| self.speed.is_some() && if reverse { t <= stop } else { t >= stop });
         if let Some(stop) = stop {
-            let t = stop.clamp(start, last);
-            self.halt(t);
-            return t;
+            return self.end_at(stop.clamp(start, last));
         }
         if self.speed.is_some() && ((!reverse && t >= last && !extent.live) || (reverse && t <= start)) {
-            let t = t.clamp(start, last);
-            self.halt(t);
-            return t;
+            return self.end_at(t.clamp(start, last));
         }
         t.clamp(start, last)
     }
@@ -1118,12 +1158,12 @@ impl Player {
         let stops = p.ended || (p.at_edge && self.stop_edge());
         let over = p.generation == generation && stops && p.taken >= p.added;
         if fault.is_some() || over {
-            let times = self.speed.map_or(1, |s| s.times());
+            let speed = self.speed.unwrap_or(Speed::FORWARD);
             match fault {
                 Some(f) => self.lose_device(f),
                 None => self.quiet(),
             }
-            self.base = TimeBase::Wall { from: t, wall: now, times };
+            self.base = TimeBase::Wall { from: Moment::at(t), wall: now, speed };
         }
         t
     }
@@ -1271,6 +1311,9 @@ impl Player {
     ///
     /// The view could not follow the playhead: its window lies past the clock's ticks.
     pub fn drive(&mut self, view: &mut ViewState) -> Result<(), WindowError> {
+        // the time stretch makes sound shorter, never longer
+        let slow = if self.has_sound { SlowPlay::Silent } else { SlowPlay::Plays };
+        view.transport_mut().set_slow_play(slow);
         if view.transport().source() != PlaySource::Host {
             view.transport_mut().set_source(PlaySource::Host);
         }
@@ -1279,6 +1322,12 @@ impl Player {
             && self.driven != Some(c)
         {
             self.scrub(c);
+            if let Some(m) = view.cursor_moment().filter(|m| m.floor() == self.exact.floor()) {
+                self.exact = m;
+                if let TimeBase::Wall { from, .. } = &mut self.base {
+                    *from = m;
+                }
+            }
         }
         self.set_loop(view.loop_span());
         self.set_until(view.play_until());
@@ -1290,15 +1339,15 @@ impl Player {
             }
         }
         self.update();
-        let t = self.shared.playhead();
+        let at = self.exact;
         if self.speed.is_none() && view.transport().playing().is_some() {
             view.transport_mut().pause();
         }
         view.transport_mut().set_waiting(self.waiting());
         let extent = self.reach.extent().span;
         let end = TickSpan::new(extent.start(), last_tick(extent));
-        view.drive_by(&self.play_clock(extent), t, end)?;
-        self.driven = Some(t);
+        view.drive_by_moment(&self.play_clock(extent), at, end)?;
+        self.driven = Some(at.floor());
         Ok(())
     }
 }
@@ -1467,6 +1516,15 @@ fn wall_tick(from: Tick, wall: FloatSecs, now: FloatSecs, times: f64) -> Tick {
     let ds = (now - wall).get().max(0.0) * times;
     Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
 }
+
+/// How many times real time `speed` is either way, a part of one counted as a whole.
+fn times_up(speed: Speed) -> u8 {
+    let (num, den) = speed.ratio().parts();
+    u8::try_from(num.div_ceil(den)).unwrap_or(u8::MAX)
+}
+
+/// The ticks of the player's clock a second.
+const TICK_RATE: Ratio64 = Ratio64::int(TICKS_PER_SECOND.unsigned_abs()).expect("not 0");
 
 /// The last tick inside `span`.
 fn last_tick(span: TickSpan) -> Tick {

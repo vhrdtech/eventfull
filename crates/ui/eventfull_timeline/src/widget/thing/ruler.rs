@@ -78,7 +78,8 @@ impl Timeline {
         };
         if let Some(speed) = view.transport().playing() {
             card.title = "Playhead".to_owned();
-            card.key = Some((format!("{}\u{d7}", speed.times()), Tone::Plain));
+            let text = speed.whole().map_or_else(|| speed.to_string(), |times| format!("{times}\u{d7}"));
+            card.key = Some((text, Tone::Plain));
             if let Some(from) = view.played_from_moment() {
                 card.facts.push(Fact::new("started at", on.moment(from).when));
             }
