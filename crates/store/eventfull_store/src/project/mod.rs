@@ -1638,37 +1638,15 @@ impl ProjectInner {
         self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// What [Self::layers_apart] rests on as of now: the entries applied, also those not shown yet, and the
-    /// memory-only tracks.
-    pub(crate) fn layers_stamp(&self) -> crate::kept_timeline::ProjectStamp {
-        crate::kept_timeline::ProjectStamp {
-            version: self.version.load(std::sync::atomic::Ordering::Acquire),
-            memory: self.memory_tracks().runs_by_track(),
-        }
+    /// How many entries this open applied, also those a project open to read does not show yet.
+    pub(crate) fn applied_version(&self) -> u64 {
+        self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The layers of every track some put shows, oldest first, with the layers of each project in `apart` kept apart
     /// ([ProjectModel::layers_apart](eventfull_core::ProjectModel::layers_apart)): one list per part of a track.
-    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>> {
-        // the memory-only tracks are shown wherever their runs are put: no entry names them
-        let memory = self.memory_tracks().runs_by_track();
-        let w = self.lock();
-        let mut layers = BTreeMap::new();
-        for track in w.model.shown_tracks() {
-            for (project, l) in w.model.layers_apart(track, &apart.as_set()) {
-                layers.insert(crate::LaneTrack { track, project, run: None }, l);
-            }
-        }
-        for (track, runs) in memory {
-            let mut shown: BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>> = BTreeMap::new();
-            for l in w.model.run_layers(&runs) {
-                shown.entry(crate::LaneTrack::of_layer(track, &l, apart)).or_default().push(l);
-            }
-            for (lane, l) in shown {
-                layers.entry(lane).or_insert(l);
-            }
-        }
-        layers
+    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> Arc<crate::kept_timeline::LaneLayers> {
+        self.layers_as_of(apart, &self.layers_stamp()).layers
     }
 
     /// The puts on top of `tracks` now: the newest layer of each and those concurrent with it, each once. A put over

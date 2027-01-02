@@ -2162,6 +2162,24 @@ checked against the code on 3 Dec 2026.
     the store, the project or a folder's runs behind a trait object that states both. The deepest takes 79 levels, a `Store` 7.
   - Where: `eventfull_store/src/hidden.rs` (`Hidden`, `HiddenArc`).
   - Tested: `crates/fixtures/eventfull_store_consumer/` (compiled and documented at the default limit, every handle at 96).
+- ✅ **CORE-289 put-cost-flat**
+  - A run begun, closed and put over the others reads from the project file what that run wrote, however many runs the project
+    holds. Before, each put read the file's whole index and made the layers of every track anew.
+  - The project's index is read on: of a file of this PC that grew, only the blocks written since are walked, and their entries
+    and definitions filed. A cut piece, a close of the file, a gap, damage, a number that changes its owner or more than
+    `READ_ON_BYTES_MAX` (64 MiB) of new bytes take one whole read, and so does an opening.
+  - After an entry only the layers of the tracks it touched (`TouchedTracks`, CORE-286) are made again. A put over a track's
+    newest layers is added on top of the order kept for the track; an undo, a withdrawal or a pin orders that track anew.
+    The version, the tracks touched and the puts' revision are read under one lock, and a revision (`PutsRevision`) holds for
+    the model it was read from alone: an entry made meanwhile, or a model put in another's place, loses no put.
+  - A put keeps the clock each run below counts, as a store keeps 256 runs open.
+  - 📋 What still grows with the runs, in memory alone: a close makes the clock names of all runs anew (`ClockNames::of`), and a put
+    looks at each layer below on its tracks.
+  - Where: `eventfull_store/src/read/project_index/read_on.rs`, `kept_timeline.rs`, `store.rs` (`layer_clock_key`),
+    `eventfull_core/src/layers/puts.rs`. Measured by `eventfull_benchmarks`'s `many-runs`.
+  - Tested: `kept_timeline.rs` (puts beside a question, a model replaced), `rounds_tests.rs` (bytes read and layers made at 50
+    and 400 runs), `project_index/read_on_tests.rs` (random histories and damage against a whole read),
+    `eventfull_store_ops/src/layers.rs` (random entries against layers made from nothing), `eventfull_core/tests/it/layers.rs`.
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.

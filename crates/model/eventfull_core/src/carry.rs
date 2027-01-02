@@ -587,7 +587,9 @@ impl ProjectModel {
             (SlotKey::Track(k), SlotOwned::Track(t)) => self.take_track(k, t),
             (SlotKey::Put(f), SlotOwned::Put(p)) => {
                 let shows = self.take_put(f, p);
-                self.state.puts.extend(shows.map(|s| (f, s)));
+                if let Some(shows) = shows {
+                    self.state.puts.show(f, shows);
+                }
             }
             (SlotKey::Withheld(f), SlotOwned::Withheld(w)) => self.take_withheld(f, w)?,
             (SlotKey::Cut(f), SlotOwned::Cut(c)) => {
@@ -612,6 +614,7 @@ impl ProjectModel {
                 self.carried.insert(p.by.at, p.by);
                 self.touched.entry(Subject::Pin(k.track, k.run)).or_default().push(p.by.at);
                 self.state.pins.insert((k.track, k.run), p.range);
+                self.state.puts.change(k.track);
             }
             (SlotKey::File(file), SlotOwned::File(a)) if a.file == file => _ = self.state.files.insert(file, a),
             (SlotKey::Mirrors, SlotOwned::Mirrors(m)) => self.state.mirrors = m.mirrors.into_iter().map(|m| (m.path, m.tracks)).collect(),

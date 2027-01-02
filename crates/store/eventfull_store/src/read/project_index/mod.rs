@@ -14,8 +14,8 @@
 //! ([Described::pass](crate::describe::Described::pass)).
 //!
 //! The process keeps the indexes of the last [PROJECT_INDEXES_MAX] project files read, each by the file's identity,
-//! size and change time ([PieceId]): the same bytes read the same, and a file written on since is read again, its
-//! index of fewer bytes let go.
+//! size and change time ([PieceId]): the same bytes read the same. Of a file of this PC written on since, the blocks written
+//! since are read alone and the index goes on with them ([read_on]); another is read again, its index of fewer bytes let go.
 //!
 //! The chunk and summary lists of the tracks a definition names are left in their pages, unread ([super::chunk_list]),
 //! and each page filed under its track's owner as an entry is: a run's reader pages them as a stream file's reader
@@ -28,6 +28,7 @@
 //! closed there ([ProjectIndex::owned_before]), their events pages read then.
 
 mod index_ahead;
+mod read_on;
 mod resume;
 mod tail;
 
@@ -50,7 +51,7 @@ use super::{
 use crate::describe::{Defined, Described, ItemOf, Logged, Passed, TrackOwner, Wires, item_of, tracks_defined_by};
 use crate::error::StoreError;
 use crate::files::away::whole;
-use crate::livelog::{LIVE_LOG_TRACK, LogEnds, LogStep, LogSteps, LoggedBlocks};
+use crate::livelog::{LIVE_LOG_TRACK, LogEnds, LogStep, LogSteps};
 use crate::marks::Marks;
 use crate::sources::{OpenFiles, PieceFile, PieceFiles, PieceSources};
 use crate::sync::Mutex;
@@ -70,7 +71,7 @@ const LOGGED_BLOCK_BYTES: usize = 32;
 const PROJECT_INDEXES_KEPT: usize = 4;
 
 /// A project file's pieces as [find_pieces] finds them, each piece's entries filed by owner.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ProjectIndex {
     infos: Arc<Vec<KeptPiece>>,
     len: u64,
@@ -95,11 +96,13 @@ pub(crate) struct ProjectIndex {
     untold: BTreeSet<[u8; 32]>,
     /// The index with them, once asked for
     whole: std::sync::OnceLock<Arc<Self>>,
+    /// What reading it on needs, made when the file first grows
+    going: Option<read_on::Going>,
 }
 
 /// Where a follower of a file starts: right after its last piece's newest checkpoint, or its last close. It holds every
 /// definition in force there, those of closed runs too, about 1.2 KB a track.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) enum WalkStart {
     /// Not kept, of a file of this PC: a follow reads it again
     #[default]
@@ -163,11 +166,11 @@ pub(crate) fn scanned_clean<'a>(infos: impl IntoIterator<Item = &'a PieceInfo>, 
 }
 
 /// A piece's index with its entries filed by owner.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Filed {
     found: PieceFound,
     /// Whose each track number its definitions name is; empty once [Self::file_shared] filed by it, as is [Self::ids]
-    tracks: BTreeMap<u32, Whose>,
+    tracks: Owners,
     /// Whose each track id its definitions name is, every reader's where they name several owners
     ids: BTreeMap<u64, Whose>,
     /// The tracks its definitions name that the live log holds records of, whose each is; empty as [Self::tracks]
@@ -186,10 +189,15 @@ struct Filed {
     puts: ByOwner,
     /// Positions of the definitions every reader takes that may say something of clocks
     clocks_for_every: Vec<u32>,
+    /// The slots of its definitions, once some were added past them: their list is in slot order without it, and every list
+    /// of their positions is by slot with it
+    slots: Option<read_on::Slots>,
+    /// About how many bytes it holds ([Self::count_bytes])
+    bytes: usize,
 }
 
 /// Positions in a list of a piece, by the reader that takes what is there.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct ByOwner {
     /// Of each owner's, in order
     of: BTreeMap<[u8; 32], Vec<u32>>,
@@ -226,10 +234,50 @@ fn is_definition(e: &IndexEntry) -> bool {
 
 /// Whose each track and clock number of a file is by all its pieces' definitions: every reader's where they name several
 /// owners.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Numbers {
-    tracks: BTreeMap<u32, Whose>,
-    clocks: BTreeMap<u32, Whose>,
+    tracks: Owners,
+    clocks: Owners,
+}
+
+/// Whose each of some numbers is. An owner takes 33 bytes and owns many numbers that follow on each other, so each number
+/// names the owner's place in a list.
+#[derive(Debug, Clone, Default)]
+struct Owners {
+    of: BTreeMap<u32, u32>,
+    owners: Vec<Whose>,
+}
+
+impl Owners {
+    /// The newest owners looked through for one named before; an older one is listed once more.
+    const NEWEST: usize = 64;
+
+    fn get(&self, number: u32) -> Option<Whose> {
+        self.owners.get(*self.of.get(&number)? as usize).copied()
+    }
+
+    /// `number` is `whose` from now on.
+    fn set(&mut self, number: u32, whose: Whose) {
+        let newest = self.owners.iter().enumerate().rev().take(Self::NEWEST);
+        let at = newest.filter(|(_, o)| **o == whose).map(|(at, _)| at).next().unwrap_or_else(|| {
+            self.owners.push(whose);
+            self.owners.len() - 1
+        });
+        self.of.insert(number, u32::try_from(at).unwrap_or(u32::MAX));
+    }
+
+    /// `number` is `whose` by one more definition, every reader's where another says otherwise; whether none did.
+    fn note(&mut self, number: u32, whose: Whose) -> bool {
+        match self.get(number) {
+            Some(known) if known == whose => return true,
+            Some(_) => self.set(number, Whose::Every),
+            None => {
+                self.set(number, whose);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Who takes an entry of a piece read for one owner's tracks.
@@ -324,6 +372,7 @@ impl ProjectIndex {
             start: None,
             untold: BTreeSet::new(),
             whole: std::sync::OnceLock::new(),
+            going: None,
         })
     }
 
@@ -340,7 +389,7 @@ impl ProjectIndex {
     fn bytes(&self) -> usize {
         let whole = self.whole.get().map_or(0, |w| w.bytes());
         let runs = self.start.as_ref().map_or(0, |s| s.model.state.runs.len());
-        self.pieces.iter().flatten().map(Filed::bytes).sum::<usize>() + whole + runs * RUN_BYTES
+        self.pieces.iter().flatten().map(|f| f.bytes).sum::<usize>() + whole + runs * RUN_BYTES
     }
 
     /// The pages of chunks and summaries read of the file, shared by its readers.
@@ -522,8 +571,10 @@ impl ProjectIndex {
     /// other owners pass, as [index_piece](super::index_piece) passes them. One that doesn't take leaves `d` as it was.
     pub(crate) fn describe(&self, d: &mut Described) {
         for f in self.pieces.iter().flatten() {
-            for (n, (item, hash)) in f.found.definitions.iter().zip(f.found.hashes.iter()).enumerate() {
-                _ = f.found.give((n, item, hash), d);
+            for n in f.by_slot() {
+                if let (Some(item), Some(hash)) = (f.found.definitions.get(n), f.found.hashes.get(n)) {
+                    _ = f.found.give((n, item, hash), d);
+                }
             }
         }
     }
@@ -577,7 +628,7 @@ impl ProjectIndex {
             d.at_piece(piece_owner(info));
             d.take_wires(&f.found.wires);
             let own = f.definitions.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
-            for n in merged(own, &f.clocks_for_every) {
+            for n in f.merged(own, &f.clocks_for_every) {
                 let n = n as usize;
                 let (item, hash) = (f.found.definitions.get(n)?, f.found.hashes.get(n)?);
                 if of(f.found.passed.get(n)?.as_ref()) {
@@ -606,7 +657,11 @@ impl ProjectIndex {
         let mut held = BTreeMap::new();
         for (info, f) in self.infos.iter().zip(&self.pieces).filter_map(|(i, f)| Some((i, f.as_ref()?))) {
             let own = f.definitions.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
-            for passed in merged(own, &f.clocks_for_every).filter_map(|n| f.found.passed.get(n as usize)?.as_ref()) {
+            for passed in f
+                .merged(own, &f.clocks_for_every)
+                .into_iter()
+                .filter_map(|n| f.found.passed.get(n as usize)?.as_ref())
+            {
                 let Passed::Track { owner: of, number, id, entry } = *passed else {
                     continue;
                 };
@@ -659,9 +714,9 @@ impl ProjectIndex {
             p.as_ref().map(|f| PieceFound {
                 entries: f.shared_entries().copied().collect(),
                 pages: f.found.pages.clone(),
-                definitions: Arc::clone(&f.found.definitions),
-                hashes: Arc::clone(&f.found.hashes),
-                passed: Arc::clone(&f.found.passed),
+                definitions: f.in_slot_order(&f.found.definitions),
+                hashes: f.in_slot_order(&f.found.hashes),
+                passed: f.in_slot_order(&f.found.passed),
                 wires: f.found.wires,
                 bundles: Arc::clone(&f.found.bundles),
                 lost: Arc::clone(&f.found.lost),
@@ -686,12 +741,14 @@ impl ProjectIndex {
                     let ids: BTreeSet<u64> = pages.iter().map(|p| p.track_id.get()).collect();
                     let stretches = ids.iter().filter_map(|id| Some((*id, f.found.pages.stretches.get(id)?.clone()))).collect();
                     let puts = f.puts.taken(owner, &f.found.pages.puts);
+                    let own = f.definitions.of.get(&owner.0).map_or(&[][..], Vec::as_slice);
+                    let taken = f.merged(own, &f.definitions.every);
                     PieceFound {
                         entries,
                         pages: super::chunk_list::PagesFound { pages, stretches, puts },
-                        definitions: f.definitions.taken(owner, &f.found.definitions).into(),
-                        hashes: f.definitions.taken(owner, &f.found.hashes).into(),
-                        passed: f.definitions.taken(owner, &f.found.passed).into(),
+                        definitions: listed(&taken, &f.found.definitions),
+                        hashes: listed(&taken, &f.found.hashes),
+                        passed: listed(&taken, &f.found.passed),
                         wires: f.found.wires,
                         bundles: Arc::clone(&f.found.bundles),
                         lost: Arc::clone(&f.found.lost),
@@ -819,7 +876,7 @@ impl Filed {
     }
 
     /// About how many bytes it holds: its definitions and its entries.
-    fn bytes(&self) -> usize {
+    fn count_bytes(&self) -> usize {
         let definitions: usize = self.found.definitions.iter().map(|d| d.len()).sum();
         let pages = self.found.pages.pages.len() + self.found.pages.puts.len();
         let logged: usize = self.found.logged.values().map(|s| LOGGED_BLOCK_BYTES + s.len() * size_of::<LogStep>()).sum();
@@ -829,34 +886,14 @@ impl Filed {
     /// File the definitions and the pages of puts of a piece `piece` owns, by the owners `numbers` gives the file's
     /// track and clock numbers.
     fn file_shared(&mut self, piece: Option<OwnerId>, numbers: &Numbers) {
-        let of_clock = |n: u32| numbers.clocks.get(&n).copied().unwrap_or(Whose::Every);
         for (n, passed) in self.found.passed.iter().enumerate() {
-            let whose = match *passed {
-                None => Whose::Every,
-                Some(Passed::Run { run, .. }) => Whose::Of(run.to_tape().0),
-                Some(Passed::Clock { number, .. }) => of_clock(number),
-                // a map between the clocks of two owners is nobody's: every reader passes it over
-                Some(Passed::Map { from, to }) => {
-                    let whose = of_clock(from);
-                    if whose == of_clock(to) { whose } else { Whose::Every }
-                }
-                Some(Passed::Track { owner, number, entry, .. }) => match numbers.tracks.get(&number) {
-                    Some(Whose::Every) => Whose::Every,
-                    _ => whose_track(owner, (number, entry), piece),
-                },
-            };
-            self.definitions.put(n, whose);
+            self.definitions.put(n, whose_definition(passed.as_ref(), numbers, piece));
         }
-        let of_clocks = |n: &u32| {
-            let n = *n as usize;
-            let (passed, item) = (self.found.passed.get(n), self.found.definitions.get(n));
-            matches!(passed, Some(Some(_))) || item.is_some_and(|item| says_of_clocks(item))
-        };
-        self.clocks_for_every = self.definitions.every.iter().copied().filter(of_clocks).collect();
+        self.clocks_for_every = self.definitions.every.iter().copied().filter(|n| self.is_of_clocks(*n as usize)).collect();
         self.logs = Vec::new();
         // a number this piece doesn't define may be one a reader holds from the piece before
         let (tracks, ids) = (std::mem::take(&mut self.tracks), std::mem::take(&mut self.ids));
-        let of_number = |n: u32| tracks.contains_key(&n).then(|| numbers.tracks.get(&n).copied()).flatten().unwrap_or(Whose::Every);
+        let of_number = |n: u32| tracks.get(n).and_then(|_| numbers.tracks.get(n)).unwrap_or(Whose::Every);
         for (n, page) in self.found.pages.pages.iter().enumerate() {
             let whose = match page.row.number {
                 Some(number) => of_number(number),
@@ -868,6 +905,38 @@ impl Filed {
         for (n, page) in self.found.pages.puts.iter().enumerate() {
             self.puts.put(n, of_number(page.key.state_track));
         }
+        self.bytes = self.count_bytes();
+    }
+
+    /// Whether the definition at `n`, one every reader takes, may say something of clocks.
+    fn is_of_clocks(&self, n: usize) -> bool {
+        let (passed, item) = (self.found.passed.get(n), self.found.definitions.get(n));
+        matches!(passed, Some(Some(_))) || item.is_some_and(|item| says_of_clocks(item))
+    }
+}
+
+/// Those of `list` at the positions `of`.
+fn listed<T: Clone>(of: &[u32], list: &[T]) -> Arc<Vec<T>> {
+    Arc::new(of.iter().filter_map(|n| list.get(*n as usize).cloned()).collect())
+}
+
+/// Whose a definition is that is `passed` to a reader of another owner's tracks, in a piece `piece` owns, by the owners
+/// `numbers` gives the file's track and clock numbers.
+fn whose_definition(passed: Option<&Passed>, numbers: &Numbers, piece: Option<OwnerId>) -> Whose {
+    let of_clock = |n: u32| numbers.clocks.get(n).unwrap_or(Whose::Every);
+    match passed {
+        None => Whose::Every,
+        Some(Passed::Run { run, .. }) => Whose::Of(run.to_tape().0),
+        Some(Passed::Clock { number, .. }) => of_clock(*number),
+        // a map between the clocks of two owners is nobody's: every reader passes it over
+        Some(Passed::Map { from, to }) => {
+            let whose = of_clock(*from);
+            if whose == of_clock(*to) { whose } else { Whose::Every }
+        }
+        Some(Passed::Track { owner, number, entry, .. }) => match numbers.tracks.get(*number) {
+            Some(Whose::Every) => Whose::Every,
+            _ => whose_track(*owner, (*number, *entry), piece),
+        },
     }
 }
 
@@ -922,7 +991,7 @@ fn classify(found: &mut PieceFound) -> Vec<Defined> {
             bundles.insert(*hash, (name, Arc::from(bytes.as_slice())));
         }
     }
-    found.passed = passed.into();
+    found.passed = Arc::new(passed);
     found.wires = wires;
     found.bundles = Arc::new(bundles);
     defined
@@ -955,167 +1024,165 @@ where
 fn file_defined<S: ByteSource + ?Sized>(
     src: &S,
     info: &PieceInfo,
-    (mut found, defined): (PieceFound, &[Defined]),
+    (found, defined): (PieceFound, &[Defined]),
     numbers: &mut Numbers,
 ) -> Result<Filed, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
     let logs = logs_of(defined);
-    let mut logged = LoggedBlocks::new();
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
-    let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
+    let mut tracks = Owners::default();
     let mut logged_tracks = Vec::new();
-    let mut has_unstepped = false;
     // and each track id's, every reader's where two definitions name other owners
     let mut ids: BTreeMap<u64, Whose> = BTreeMap::new();
     for passed in found.passed.iter().flatten() {
         if let Passed::Clock { owner, number } = *passed {
-            let known = numbers.clocks.entry(number).or_insert(Whose::Of(owner));
-            if *known != Whose::Of(owner) {
-                *known = Whose::Every;
-            }
+            numbers.clocks.note(number, Whose::Of(owner));
         }
     }
     for t in defined {
         let whose = whose_track(t.owner, (t.number, t.entry), piece);
-        tracks.insert(t.number, whose);
+        tracks.set(t.number, whose);
+        numbers.tracks.note(t.number, whose);
         logged_tracks.extend(t.logged.map(|logged| (whose, t.number, logged)));
-        for known in [ids.entry(t.id.0).or_insert(whose), numbers.tracks.entry(t.number).or_insert(whose)] {
-            if *known != whose {
-                *known = Whose::Every;
-            }
+        let known = ids.entry(t.id.0).or_insert(whose);
+        if *known != whose {
+            *known = Whose::Every;
         }
     }
-    let of_track = |number: u32| tracks.get(&number).copied().unwrap_or(Whose::Every);
-    let mut by_owner: BTreeMap<[u8; 32], Vec<u32>> = BTreeMap::new();
-    let mut every = Vec::new();
-    let mut shared = Vec::new();
-    let mut put = |n: usize, whose: &[Whose]| {
-        let n = u32::try_from(n).unwrap_or(u32::MAX);
-        if whose.contains(&Whose::Every) {
-            every.push(n);
-            return;
-        }
-        for w in whose {
-            if let Whose::Of(o) = w {
-                let list = by_owner.entry(*o).or_default();
-                if list.last() != Some(&n) {
-                    list.push(n);
-                }
-            }
-        }
-    };
-    let entries = &found.entries;
-    let mut buf = Vec::new();
-    let mut n = 0;
-    while let Some(e) = entries.get(n) {
-        match e.kind {
-            BlockKind::Events | BlockKind::Series | BlockKind::Levels | BlockKind::Summary => {
-                put(n, &[of_track(e.number)]);
-                n += 1;
-            }
-            BlockKind::Records | BlockKind::KeyedPuts => {
-                // a block of state records has an entry per record: the block's entries go together
-                let end = n + entries
-                    .get(n..)
-                    .unwrap_or_default()
-                    .iter()
-                    .take_while(|x| x.offset == e.offset && x.kind == e.kind)
-                    .count();
-                let (whose, is_shared) = match entries.get(n..end) {
-                    Some(listed) if e.track_id == STATE_TRACK_ID && !found.lost.contains(&e.offset) => state_owners(listed, &of_track),
-                    _ => {
-                        let owners = block_owners(src, info, e, &found.lost, (&of_track, &logs), &mut buf)?;
-                        has_unstepped |= owners.steps.is_none() && owners.is_logged;
-                        if let Some(steps) = owners.steps {
-                            logged.insert(e.offset, steps);
-                        }
-                        (owners.whose, owners.shared)
-                    }
-                };
-                for m in n..end {
-                    put(m, &whose);
-                    if is_shared {
-                        shared.push(u32::try_from(m).unwrap_or(u32::MAX));
-                    }
-                }
-                n = end;
-            }
-            // of no writer of this crate: every reader tells it as lost
-            BlockKind::CodedRecords => {
-                put(n, &[Whose::Every]);
-                shared.push(u32::try_from(n).unwrap_or(u32::MAX));
-                n += 1;
-            }
-            // definitions are taken from the lookup, a piece head or close from the piece: no reader reads it here
-            BlockKind::Parity
-            | BlockKind::Index
-            | BlockKind::Close
-            | BlockKind::Tail
-            | BlockKind::PieceHead
-            | BlockKind::AppendHead
-            | BlockKind::CloseSummary
-            | BlockKind::TileSummary
-            | BlockKind::Other(_) => n += 1,
-        }
-    }
-    found.logged = Arc::new(logged);
-    let (definitions, pages, puts) = Default::default();
-    Ok(Filed {
+    let mut filed = Filed {
         found,
-        tracks,
+        tracks: Owners::default(),
         ids,
         logs: logged_tracks,
-        has_unstepped,
-        by_owner,
-        every,
-        shared,
-        definitions,
-        pages,
-        puts,
+        has_unstepped: false,
+        by_owner: BTreeMap::new(),
+        every: Vec::new(),
+        shared: Vec::new(),
+        definitions: ByOwner::default(),
+        pages: ByOwner::default(),
+        puts: ByOwner::default(),
         clocks_for_every: Vec::new(),
-    })
+        slots: None,
+        bytes: 0,
+    };
+    filed.file_entries(0, (&tracks, &logs), |e, buf| {
+        buf.resize(e.len as usize, 0);
+        src.read_at(info.start + e.offset, buf).map_err(source_err)
+    })?;
+    filed.tracks = tracks;
+    Ok(filed)
 }
 
-/// Whose the records of the block of entry `e` of piece `info` are: the owners of their tracks, or every reader
-/// where the block doesn't read, is a lost block of definitions, or holds a record of a track no definition names.
-fn block_owners<S: ByteSource + ?Sized>(
-    src: &S,
-    info: &PieceInfo,
-    e: &IndexEntry,
-    lost: &[u64],
-    (of_track, logs): (&impl Fn(u32) -> Whose, &BTreeMap<u32, Option<Logged>>),
-    buf: &mut Vec<u8>,
-) -> Result<BlockOwners, StoreError>
-where
-    S::Error: core::fmt::Debug + Send + Sync + 'static,
-{
-    let every = BlockOwners {
-        whose: vec![Whose::Every],
-        shared: true,
-        steps: None,
-        is_logged: false,
-    };
-    if lost.contains(&e.offset) {
-        return Ok(every);
+impl Filed {
+    /// File the entries from position `from` on by the owners `tracks` gives the piece's track numbers and what `logs` says
+    /// their live log's records are, `read` giving the bytes of an entry's block.
+    fn file_entries(
+        &mut self,
+        from: usize,
+        (tracks, logs): (&Owners, &BTreeMap<u32, Option<Logged>>),
+        mut read: impl FnMut(&IndexEntry, &mut Vec<u8>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let of_track = |number: u32| tracks.get(number).unwrap_or(Whose::Every);
+        let Self { found, by_owner, every, shared, has_unstepped, .. } = self;
+        let PieceFound { entries, lost, logged, .. } = found;
+        let logged = Arc::make_mut(logged);
+        let mut put = |n: usize, whose: &[Whose]| {
+            let n = u32::try_from(n).unwrap_or(u32::MAX);
+            if whose.contains(&Whose::Every) {
+                every.push(n);
+                return;
+            }
+            for w in whose {
+                if let Whose::Of(o) = w {
+                    let list = by_owner.entry(*o).or_default();
+                    if list.last() != Some(&n) {
+                        list.push(n);
+                    }
+                }
+            }
+        };
+        let mut buf = Vec::new();
+        let mut n = from;
+        while let Some(e) = entries.get(n) {
+            match e.kind {
+                BlockKind::Events | BlockKind::Series | BlockKind::Levels | BlockKind::Summary => {
+                    put(n, &[of_track(e.number)]);
+                    n += 1;
+                }
+                BlockKind::Records | BlockKind::KeyedPuts => {
+                    // a block of state records has an entry per record: the block's entries go together
+                    let end = n + entries
+                        .get(n..)
+                        .unwrap_or_default()
+                        .iter()
+                        .take_while(|x| x.offset == e.offset && x.kind == e.kind)
+                        .count();
+                    let (whose, is_shared) = match entries.get(n..end) {
+                        Some(listed) if e.track_id == STATE_TRACK_ID && !lost.contains(&e.offset) => state_owners(listed, &of_track),
+                        _ => {
+                            let owners = if lost.contains(&e.offset) {
+                                BlockOwners::every()
+                            } else {
+                                read(e, &mut buf)?;
+                                block_owners(&buf, (&of_track, logs))
+                            };
+                            *has_unstepped |= owners.steps.is_none() && owners.is_logged;
+                            if let Some(steps) = owners.steps {
+                                logged.insert(e.offset, steps);
+                            }
+                            (owners.whose, owners.shared)
+                        }
+                    };
+                    for m in n..end {
+                        put(m, &whose);
+                        if is_shared {
+                            shared.push(u32::try_from(m).unwrap_or(u32::MAX));
+                        }
+                    }
+                    n = end;
+                }
+                // of no writer of this crate: every reader tells it as lost
+                BlockKind::CodedRecords => {
+                    put(n, &[Whose::Every]);
+                    shared.push(u32::try_from(n).unwrap_or(u32::MAX));
+                    n += 1;
+                }
+                // definitions are taken from the lookup, a piece head or close from the piece: no reader reads it here
+                BlockKind::Parity
+                | BlockKind::Index
+                | BlockKind::Close
+                | BlockKind::Tail
+                | BlockKind::PieceHead
+                | BlockKind::AppendHead
+                | BlockKind::CloseSummary
+                | BlockKind::TileSummary
+                | BlockKind::Other(_) => n += 1,
+            }
+        }
+        Ok(())
     }
-    buf.resize(e.len as usize, 0);
-    src.read_at(info.start + e.offset, buf).map_err(source_err)?;
-    let Ok(block) = Block::read(buf) else {
-        return Ok(every);
+}
+
+/// Whose the records of the block of records `bytes` are: the owners of their tracks, or every reader where the block
+/// doesn't read or holds a record of a track no definition names.
+fn block_owners(bytes: &[u8], (of_track, logs): (&impl Fn(u32) -> Whose, &BTreeMap<u32, Option<Logged>>)) -> BlockOwners {
+    let every = BlockOwners::every();
+    let Ok(block) = Block::read(bytes) else {
+        return every;
     };
     let mut decoded = Vec::new();
     let Ok(block) = block.decode(&mut decoded) else {
-        return Ok(every);
+        return every;
     };
     let mut whose = Vec::new();
     let mut shared = false;
     let mut steps = Some(LogSteps::default());
     let mut is_logged = false;
     for r in block.records() {
-        let Ok(r) = r else { return Ok(every) };
+        let Ok(r) = r else { return every };
         match r.track {
             RecordTrack::Data(track) => {
                 is_logged |= logs.get(&track.get()).copied().flatten().is_some();
@@ -1135,7 +1202,7 @@ where
         }
     }
     let steps = steps.map(LogSteps::into_steps);
-    Ok(BlockOwners { whose, shared, steps, is_logged })
+    BlockOwners { whose, shared, steps, is_logged }
 }
 
 /// What [block_owners] tells of a block of records.
@@ -1147,6 +1214,18 @@ struct BlockOwners {
     steps: Option<Box<[LogStep]>>,
     /// Whether it holds a record of a live log
     is_logged: bool,
+}
+
+impl BlockOwners {
+    /// What is told of a block that doesn't read: every reader takes it, and says so.
+    fn every() -> Self {
+        Self {
+            whose: vec![Whose::Every],
+            shared: true,
+            steps: None,
+            is_logged: false,
+        }
+    }
 }
 
 /// Whose the records of a block of state records are, by its index entries `listed`, one per record, as
@@ -1187,22 +1266,64 @@ struct KeptIndex {
 // spirit-level: allow(static-interior-mutability) a project file's index is shared by every store and reader of it in the process, as its verdicts are
 static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(|| Mutex::new(Marks::On.lock("project_indexes"), Kept::default()));
 
-/// The index of the project file whose open piece file is `id`: kept when the process read the same bytes before,
-/// whether a writer wrote them then or not, else read by `read` and kept in place of the file's older index, unless a
-/// newer one is kept. A reader holds the index it took as long as it lives.
-pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, StoreError>) -> Result<Arc<ProjectIndex>, StoreError> {
-    {
+/// The index of the project file whose open piece file is `id`, opened by `file` when it is to be read: kept when the process
+/// read the same bytes before, whether a writer wrote them then or not, else the file's older index
+/// [read on](ProjectIndex::read_on), else read anew. It is kept in place of the older, unless a newer one is kept. A reader
+/// holds the index it took as long as it lives.
+///
+/// Read on is only the index of a file that `grows`, one a project open here writes or follows. An opening reads the file
+/// anew: while nobody had it open its bytes may have been written over, which an index read on would not tell.
+pub(crate) fn kept(
+    id: &PieceId,
+    grows: bool,
+    file: impl FnOnce() -> Result<Arc<PieceFile>, StoreError>,
+) -> Result<Arc<ProjectIndex>, StoreError> {
+    let older = {
         let mut kept = KEPT.held("no panic holds the project indexes");
-        if let Some(at) = kept.iter().position(|(k, _)| k.same_bytes(id))
-            && let Some(hit) = kept.remove(at)
-        {
-            let index = Arc::clone(&hit.1.index);
-            kept.push_back(hit);
+        if let Some(index) = same_bytes(&mut kept, id) {
             return Ok(index);
         }
-    }
+        // taken out: an index nobody else holds goes on in place
+        let older = kept.iter().position(|(k, _)| grows && k.grew_to(id));
+        older.and_then(|at| kept.remove(at)).map(|(_, k)| k.index)
+    };
     // read with no lock held: another file's readers go on meanwhile
-    let index = Arc::new(whole(read)?);
+    let index = whole(|| {
+        let file = file()?;
+        if let Some(older) = older.filter(|_| file.is_here())
+            && let Some(index) = Arc::unwrap_or_clone(older).read_on(&*file)?
+        {
+            return Ok(index);
+        }
+        ProjectIndex::read_file(&file)
+    })?;
+    Ok(keep(id, index))
+}
+
+/// [kept], an index of other bytes read anew by `read`.
+pub(crate) fn kept_by(
+    id: &PieceId,
+    file: impl FnOnce() -> Result<Arc<PieceFile>, StoreError>,
+    read: impl FnOnce(&Arc<PieceFile>) -> Result<ProjectIndex, StoreError>,
+) -> Result<Arc<ProjectIndex>, StoreError> {
+    if let Some(index) = same_bytes(&mut KEPT.held("no panic holds the project indexes"), id) {
+        return Ok(index);
+    }
+    Ok(keep(id, whole(|| read(&file()?))?))
+}
+
+/// The index kept of the same bytes as `id`'s, now the last used.
+fn same_bytes(kept: &mut VecDeque<(PieceId, KeptIndex)>, id: &PieceId) -> Option<Arc<ProjectIndex>> {
+    let at = kept.iter().position(|(k, _)| k.same_bytes(id))?;
+    let hit = kept.remove(at)?;
+    let index = Arc::clone(&hit.1.index);
+    kept.push_back(hit);
+    Some(index)
+}
+
+/// Keep `index` of the file `id` in place of an older one of it, unless a newer one is kept.
+fn keep(id: &PieceId, index: ProjectIndex) -> Arc<ProjectIndex> {
+    let index = Arc::new(index);
     let bytes = index.bytes();
     let mut kept = KEPT.held("no panic holds the project indexes");
     // an older index of a file serves no later reader, whoever looked at the file: the newest is kept alone
@@ -1213,7 +1334,7 @@ pub(crate) fn kept(id: &PieceId, read: impl FnOnce() -> Result<ProjectIndex, Sto
         kept.push_back((id.clone(), KeptIndex { index, bytes }));
     }
     drop_past_max(&mut kept);
-    Ok(index)
+    index
 }
 
 /// Count what the kept index `index` holds again: it took more in.
@@ -1242,7 +1363,7 @@ pub(crate) fn index_at(path: &std::path::Path, open: &Arc<OpenFiles>, newest: bo
     open.look(path, newest)?;
     let files = PieceFiles::pinned(path.to_path_buf(), Arc::clone(open)).ok()?;
     let id = files.pinned_id(newest)?;
-    kept(&id, || ProjectIndex::read_file(&files.open(0)?)).ok()
+    kept(&id, newest, || files.open(0)).ok()
 }
 
 /// The index of each source held of `sources` that is a piece file, as the process holds it or reads it
@@ -1250,13 +1371,15 @@ pub(crate) fn index_at(path: &std::path::Path, open: &Arc<OpenFiles>, newest: bo
 pub(crate) fn indexes_of(sources: &impl PieceSources, newest: bool) -> Vec<Option<Arc<ProjectIndex>>> {
     let index = |i: usize| {
         let file = sources.file(i)?;
-        kept(&file.id_now(sources.path(i)?, newest)?, || ProjectIndex::read_file(&file)).ok()
+        kept(&file.id_now(sources.path(i)?, newest)?, newest, || Ok(Arc::clone(&file))).ok()
     };
     sources.held().into_iter().flatten().map(index).collect()
 }
 
 #[cfg(test)]
 mod logged_tests;
+#[cfg(test)]
+mod read_on_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1265,7 +1388,7 @@ mod tests {
     fn index_now(path: &std::path::Path) -> PieceId {
         let files = PieceFiles::pinned(path.to_path_buf(), crate::sources::default_open_files()).expect("pinned");
         let id = files.pinned_id(false).expect("the file's look");
-        kept(&id, || ProjectIndex::read(&*files.open(0).expect("open"))).expect("the index");
+        kept_by(&id, || files.open(0), |file| ProjectIndex::read(&**file)).expect("the index");
         id
     }
 
@@ -1323,14 +1446,14 @@ mod tests {
         PieceFound {
             entries: Vec::new(),
             pages: crate::read::chunk_list::PagesFound::default(),
-            hashes: definitions.iter().map(|d| ww_tape::ItemHash::of(d)).collect(),
-            definitions: definitions.into(),
-            passed: Arc::from([]),
+            hashes: Arc::new(definitions.iter().map(|d| ww_tape::ItemHash::of(d)).collect()),
+            definitions: Arc::new(definitions),
+            passed: Arc::default(),
             wires: Wires::default(),
             bundles: Arc::default(),
             lost: Arc::from([]),
             partial: false,
-            check: Arc::from([]),
+            check: Arc::default(),
             logged: Arc::default(),
         }
     }
@@ -1399,6 +1522,7 @@ mod tests {
             start: None,
             untold: BTreeSet::new(),
             whole: std::sync::OnceLock::new(),
+            going: None,
         };
         for (owner, expected) in [(A, [vec![5, 6], vec![6], vec![5, 6]]), (B, [vec![7], vec![5, 7], vec![7]])] {
             let (_, _, given) = index.of(owner);
@@ -1490,8 +1614,8 @@ mod tests {
             let info = index.infos.last().expect("a piece").clone();
             let mut found = index.pieces.pop().flatten().expect("reads").found;
             let hashes = more.iter().map(|d| ItemHash::of(d));
-            found.hashes = found.hashes.iter().copied().chain(hashes).collect();
-            found.definitions = found.definitions.iter().cloned().chain(more.map(Arc::from)).collect();
+            found.hashes = Arc::new(found.hashes.iter().copied().chain(hashes).collect());
+            found.definitions = Arc::new(found.definitions.iter().cloned().chain(more.map(Arc::from)).collect());
             let mut numbers = Numbers::default();
             let mut filed = file(&bytes[..], &info, found, &mut numbers).expect("filed");
             filed.file_shared(piece_owner(&info), &numbers);

@@ -34,7 +34,7 @@ use crate::entry::{
 };
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
 use crate::keep_state::KeepState;
-use crate::layers::Made;
+use crate::layers::{Made, Puts};
 use crate::lost_steps::{KeptSteps, Way};
 use crate::paths::{EditPathsOwned, KnownPaths, PathFault, PathKey, PathValueOwned};
 use crate::project::{Limit, Missing, PutsRefusal, Refusal, UserRefusal};
@@ -63,7 +63,7 @@ pub struct ProjectState {
     /// Runs by id.
     pub runs: BTreeMap<RunId, RunState>,
     /// Puts showing at least one track, with the tracks they still show.
-    pub puts: BTreeMap<FactRef, PutState>,
+    pub puts: Puts,
     /// Puts recorded that show nothing now, with the tracks they would show ([Put::withheld](crate::Put::withheld)).
     pub withheld: BTreeMap<FactRef, PutState>,
     /// Cuts with the keeps carved out of them, in order.
@@ -746,8 +746,8 @@ impl ProjectModel {
         let mut pins: Vec<(u64, EntryRef, RunId, Option<ClockSpan>)> = self
             .state
             .pins
-            .iter()
-            .filter(|((t, _), _)| *t == track)
+            .range((track, RunId { record: [0; 16], nonce: 0 })..)
+            .take_while(|((t, _), _)| *t == track)
             .filter_map(|((t, run), range)| {
                 let at = self.writer(&Subject::Pin(*t, *run))?;
                 Some((self.mark(at)?.place, at, *run, *range))
@@ -918,12 +918,16 @@ impl ProjectModel {
         }
         let at = back.unwrap_or(at);
         let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over, from: p.from };
-        let puts = if p.withheld {
-            &mut self.state.withheld
+        if p.withheld {
+            self.state.withheld.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
         } else {
-            &mut self.state.puts
-        };
-        puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
+            let put = PutState { tracks: tracks.clone(), ..empty() };
+            if back.is_none() {
+                self.state.puts.add(at, put);
+            } else {
+                self.state.puts.show(at, put);
+            }
+        }
         Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
     }
 
@@ -968,8 +972,12 @@ impl ProjectModel {
     /// withheld put stays withheld.
     fn withdraw(&mut self, w: &WithdrawOwned) -> Applied {
         let withheld = self.state.withheld.contains_key(&w.put);
-        let puts = if withheld { &mut self.state.withheld } else { &mut self.state.puts };
-        let put = puts.get_mut(&w.put).ok_or(Refusal::Missing(Missing::Entry(EntryRef::Fact(w.put))))?;
+        let put = if withheld {
+            self.state.withheld.get(&w.put)
+        } else {
+            self.state.puts.get(&w.put)
+        };
+        let put = put.ok_or(Refusal::Missing(Missing::Entry(EntryRef::Fact(w.put))))?;
         if let Some(&track) = w.tracks.iter().find(|t| !put.tracks.contains(t)) {
             return Err(Refusal::Missing(Missing::Track { run: w.put.run, track }));
         }
@@ -981,11 +989,15 @@ impl ProjectModel {
             from: put.from,
             withheld,
         };
-        for t in &w.tracks {
-            put.tracks.remove(t);
-        }
-        if put.tracks.is_empty() {
-            puts.remove(&w.put);
+        if let Some(put) = self.state.withheld.get_mut(&w.put) {
+            for t in &w.tracks {
+                put.tracks.remove(t);
+            }
+            if put.tracks.is_empty() {
+                self.state.withheld.remove(&w.put);
+            }
+        } else {
+            self.state.puts.take_tracks(w.put, &w.tracks);
         }
         Ok(vec![CallOwned::Put(again)])
     }
@@ -1172,12 +1184,12 @@ impl ProjectModel {
         let runs: BTreeSet<RunId> = runs.iter().copied().collect();
         for run in &runs {
             self.state.runs.remove(run);
-            remove_facts(&mut self.state.puts, *run);
             remove_facts(&mut self.state.cuts, *run);
             remove_facts(&mut self.state.withheld, *run);
             remove_facts(&mut self.made, *run);
             self.next.remove(&EntryTrack::Facts(*run));
         }
+        self.state.puts.prune(&runs);
         self.state.pins.retain(|(_, r), _| !runs.contains(r));
         self.prepared.retain(|put| !runs.contains(&put.run));
         Ok(Vec::new())
@@ -1267,14 +1279,20 @@ impl ProjectModel {
                 })]),
                 None => Ok(Vec::new()),
             },
-            CallOwned::Pin(p) => Ok(vec![match s.pins.insert((p.track, p.run), p.range) {
-                Some(range) => CallOwned::Pin(Pin { range, ..*p }),
-                None => CallOwned::Unpin(Unpin { track: p.track, run: p.run }),
-            }]),
-            CallOwned::Unpin(u) => Ok(match s.pins.remove(&(u.track, u.run)) {
-                Some(range) => vec![CallOwned::Pin(Pin { track: u.track, run: u.run, range })],
-                None => Vec::new(),
-            }),
+            CallOwned::Pin(p) => {
+                s.puts.change(p.track);
+                Ok(vec![match s.pins.insert((p.track, p.run), p.range) {
+                    Some(range) => CallOwned::Pin(Pin { range, ..*p }),
+                    None => CallOwned::Unpin(Unpin { track: p.track, run: p.run }),
+                }])
+            }
+            CallOwned::Unpin(u) => {
+                s.puts.change(u.track);
+                Ok(match s.pins.remove(&(u.track, u.run)) {
+                    Some(range) => vec![CallOwned::Pin(Pin { track: u.track, run: u.run, range })],
+                    None => Vec::new(),
+                })
+            }
             _ => return None,
         })
     }
