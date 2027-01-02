@@ -1,17 +1,20 @@
 //! The source of a window in the program that has the project open.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eventfull_marks_api::limits::VIEWS_MAX;
-use eventfull_marks_api::{AskId, AskOwned, At, CallId, May, MovedOwned, NewsOwned, QuestionId, Refusal, RunMovedOwned, SessionId, ViewId};
+use eventfull_marks_api::{AskId, AskOwned, At, CallId, May, NewsOwned, QuestionId, Refusal, SessionId, ViewId};
 use eventfull_query::Source;
-use eventfull_source::{Answer, CallGot, Collect, Got, Held, Here, LinkState, NewsLog, NotTaken, Question, QuestionGot, Seen, ViewSource};
+use eventfull_source::{
+    Answer, CallGot, Collect, Got, Held, Here, LinkState, NewsLog, NotTaken, Question, QuestionGot, Seen, ViewSource, asks_of, concerns,
+};
 use eventfull_store::Store;
 use exact_units::{Bytes, Nanos};
 
 use crate::answerer::Answerer;
-use crate::calls::{CallCame, Calls};
+use crate::calls::{CallCame, Calls, NotEnded};
+use crate::grant::Grant;
 use crate::questions::{QuestionWork, Questions};
 
 /// A [ViewSource] over a store of this program.
@@ -22,6 +25,7 @@ pub struct LocalSource {
     answerer: Answerer,
     asked: Arc<Source>,
     may: May,
+    grant: Grant,
     state: Mutex<State>,
     wake: Arc<Wakes>,
 }
@@ -82,7 +86,14 @@ impl LocalSource {
         let wake = Arc::new(Wakes::default());
         let to = Arc::clone(&wake);
         answerer.on_change(Arc::new(move || to.wake()));
-        Self { answerer, asked, may, state: Mutex::default(), wake }
+        Self {
+            answerer,
+            asked,
+            may,
+            grant: Grant::everything(),
+            state: Mutex::default(),
+            wake,
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -105,11 +116,15 @@ impl LocalSource {
         self.lock().calls.came()
     }
 
-    /// Ends call `id`. False when it is not open.
-    pub fn end_call(&self, id: CallId, end: CallGot) -> bool {
-        let is_open = self.lock().calls.end(id, end);
+    /// Ends call `id`.
+    ///
+    /// # Errors
+    ///
+    /// The call is not open any more, or its answer is too large, and it stays open.
+    pub fn end_call(&self, id: CallId, end: CallGot) -> Result<(), NotEnded> {
+        self.lock().calls.end(id, end)?;
         self.wake.wake();
-        is_open
+        Ok(())
     }
 
     /// Takes in what moved.
@@ -133,7 +148,7 @@ impl LocalSource {
     fn read(&self, id: AskId, ask: &Arc<AskOwned>, before: Option<&Arc<Answer>>) -> Option<(At, Arc<Answer>)> {
         let now = Nanos::new(0);
         let stamps = before.map(|b| b.stamps()).unwrap_or_default();
-        let mut giving = self.answerer.begin(id, ask, &stamps, now);
+        let mut giving = self.answerer.begin(id, ask, &stamps, now, &self.grant);
         let mut collect = Collect::new(Arc::clone(ask), before.cloned());
         while let Some(page) = self.answerer.next(&mut giving, now) {
             match collect.take(page, Bytes::new(0)) {
@@ -149,24 +164,6 @@ impl LocalSource {
     }
 }
 
-/// Whether the answer to `ask` may be another one after `news`.
-pub(crate) fn concerns(news: &NewsOwned, ask: &AskOwned) -> bool {
-    let has_runs = !matches!(&news.runs, RunMovedOwned::Of(runs) if runs.is_empty());
-    match ask {
-        AskOwned::Clocks(_) | AskOwned::Tracks(_) | AskOwned::Types(_) => news.lanes,
-        AskOwned::Project | AskOwned::Runs(_) => news.project || news.lanes || has_runs,
-        AskOwned::User(_) => news.project || news.lanes,
-        AskOwned::Items(ask) => match &news.tracks {
-            MovedOwned::Of(tracks) => {
-                let moved: BTreeSet<_> = tracks.iter().collect();
-                news.lanes || ask.lanes.iter().any(|l| moved.contains(&l.track))
-            }
-            _ => true,
-        },
-        AskOwned::Unknown(_) => false,
-    }
-}
-
 impl ViewSource for LocalSource {
     fn want(&self, view: ViewId, asks: &[Arc<AskOwned>]) {
         let mut state = self.lock();
@@ -175,7 +172,7 @@ impl ViewSource for LocalSource {
         if asks.is_empty() {
             views.remove(&view);
         } else if views.contains_key(&view) || views.len() < VIEWS_MAX {
-            views.insert(view, asks.to_vec());
+            views.insert(view, asks_of(asks));
         }
         let wanted: Vec<&Arc<AskOwned>> = views.values().flatten().collect();
         answers.retain(|k| wanted.contains(&&k.ask));

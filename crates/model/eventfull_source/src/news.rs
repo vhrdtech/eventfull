@@ -1,10 +1,10 @@
 //! What changed, kept for several readers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_marks_api::limits::MOVED_MAX;
-use eventfull_marks_api::{At, MovedOwned, NewsOwned, RunMovedOwned};
+use eventfull_marks_api::{AskOwned, At, MovedOwned, NewsOwned, RunMovedOwned};
 
 /// How far one reader of the news has read. A new one has read nothing, and is told that anything may have moved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -110,6 +110,24 @@ impl NewsLog {
             lanes: self.lanes > from,
             project: self.project > from,
         })
+    }
+}
+
+/// Whether the answer to `ask` may be another one after `news`.
+pub fn concerns(news: &NewsOwned, ask: &AskOwned) -> bool {
+    let has_runs = !matches!(&news.runs, RunMovedOwned::Of(runs) if runs.is_empty());
+    match ask {
+        AskOwned::Clocks(_) | AskOwned::Tracks(_) | AskOwned::Types(_) => news.lanes,
+        AskOwned::Project | AskOwned::Runs(_) => news.project || news.lanes || has_runs,
+        AskOwned::User(_) => news.project || news.lanes,
+        AskOwned::Items(ask) => match &news.tracks {
+            MovedOwned::Of(tracks) => {
+                let moved: BTreeSet<_> = tracks.iter().collect();
+                news.lanes || ask.lanes.iter().any(|l| moved.contains(&l.track))
+            }
+            _ => true,
+        },
+        AskOwned::Unknown(_) => false,
     }
 }
 

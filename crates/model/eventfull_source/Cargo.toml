@@ -15,11 +15,11 @@ eventfull_core = { workspace = true, features = ["std"] }
 eventfull_marks_api = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
 # the hash of a type's definition
 ww_self = { workspace = true }
 
 [dev-dependencies]
-shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 
 [lints]

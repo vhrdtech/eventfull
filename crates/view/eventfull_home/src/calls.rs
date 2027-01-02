@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use eventfull_marks_api::CallId;
-use eventfull_marks_api::limits::{CALL_MAX, CALLS_MAX};
+use eventfull_marks_api::limits::{CALL_MAX, CALLED_MAX, CALLS_MAX};
 use eventfull_source::{CallGot, NotTaken};
 
 /// A call that came.
@@ -14,6 +14,26 @@ pub struct CallCame {
     /// What is asked.
     pub bytes: Vec<u8>,
 }
+
+/// Why a call does not end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotEnded {
+    /// It is not open: it ended, or its window is gone.
+    NotOpen,
+    /// The answer is larger than [CALLED_MAX].
+    TooLarge,
+}
+
+impl std::fmt::Display for NotEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotOpen => "the call is not open",
+            Self::TooLarge => "the answer to the call is too large",
+        })
+    }
+}
+
+impl std::error::Error for NotEnded {}
 
 /// The open calls of one window.
 #[derive(Debug, Default)]
@@ -45,10 +65,31 @@ impl Calls {
         self.came.pop_front()
     }
 
-    /// Call `id` ended. False when it is not open, or ended before.
-    pub fn end(&mut self, id: CallId, end: CallGot) -> bool {
-        let waits = self.open.get_mut(&id).filter(|e| e.is_none());
-        waits.map(|e| *e = Some(end)).is_some()
+    /// Call `id` ended.
+    ///
+    /// # Errors
+    ///
+    /// It is not open, or ended before, or its answer is too large, and it stays open.
+    pub fn end(&mut self, id: CallId, end: CallGot) -> Result<(), NotEnded> {
+        let waits = self.open.get_mut(&id).filter(|e| e.is_none()).ok_or(NotEnded::NotOpen)?;
+        match &end {
+            CallGot::Done { bytes, .. } | CallGot::Refused(bytes) if bytes.len() > CALLED_MAX => Err(NotEnded::TooLarge),
+            _ => {
+                *waits = Some(end);
+                Ok(())
+            }
+        }
+    }
+
+    /// The next one that ended, which is then open no more.
+    pub(crate) fn next_end(&mut self) -> Option<(CallId, CallGot)> {
+        let id = *self.open.iter().find(|(_, end)| end.is_some())?.0;
+        Some((id, self.take(id)))
+    }
+
+    /// Call `id` is open no more.
+    pub(crate) fn forget(&mut self, id: CallId) {
+        self.open.remove(&id);
     }
 
     /// How call `id` ended, which is then open no more.

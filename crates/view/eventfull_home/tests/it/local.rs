@@ -48,7 +48,7 @@ impl Rig for LocalRig {
     }
 
     fn end_call(&self, id: CallId, end: CallGot) {
-        assert!(self.0.end_call(id, end), "it is open");
+        self.0.end_call(id, end).expect("it is open");
     }
 }
 

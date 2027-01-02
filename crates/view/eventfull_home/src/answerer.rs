@@ -7,6 +7,7 @@ use eventfull_marks_api::{AskId, AskOwned, At, PageOwned, Refusal, SessionId, St
 use eventfull_store::{LaneItems, Store, Tracks};
 use exact_units::Nanos;
 
+use crate::grant::{Grant, LanesGranted, RunsGranted, UserGranted};
 use crate::items::{ItemPages, Other, limits, store_refusal};
 use crate::known::{Facts, Known, Moves, at};
 use crate::pages::{List, refused};
@@ -29,6 +30,19 @@ impl std::fmt::Debug for Answerer {
             .field("session", &self.session)
             .field("items", &self.items)
             .finish_non_exhaustive()
+    }
+}
+
+/// Whether a window with `grant` may ask `ask` at all.
+fn is_allowed(grant: &Grant, ask: &AskOwned) -> bool {
+    let lanes = grant.lanes != LanesGranted::None;
+    match ask {
+        AskOwned::Project => !grant.is_nothing(),
+        AskOwned::Clocks(_) | AskOwned::Tracks(_) | AskOwned::Items(_) | AskOwned::Types(_) => lanes,
+        AskOwned::Runs(_) => lanes && grant.runs != RunsGranted::None,
+        AskOwned::User(_) => grant.user != UserGranted::None,
+        // refused as what it is
+        AskOwned::Unknown(_) => true,
     }
 }
 
@@ -85,22 +99,30 @@ impl Answerer {
         self.known.lock().expect("no panic while it is held")
     }
 
-    /// What moved since the last call, and the version that has all of it.
+    /// What moved since the last call, and a version that has all of it and nothing more.
     pub fn moves(&self) -> (At, Moves) {
-        let at = self.at();
         let mut known = self.known();
-        known.catch_up(&self.store);
+        let mut at = self.at();
+        for _ in 0..TRIES_MAX {
+            known.catch_up(&self.store);
+            let now = self.at();
+            if now == at {
+                break;
+            }
+            at = now;
+        }
         (at, known.take_moves())
     }
 
-    /// Begins the answer to `ask`, which is checked already, asked with the stamps `held`.
-    pub fn begin(&self, id: AskId, ask: &AskOwned, held: &[Option<Stamp>], now: Nanos<u64>) -> Giving {
+    /// Begins the answer to `ask`, which is checked already, asked with the stamps `held` by a window that may see
+    /// what `grant` says.
+    pub fn begin(&self, id: AskId, ask: &AskOwned, held: &[Option<Stamp>], now: Nanos<u64>, grant: &Grant) -> Giving {
         let refusal = |why| Giving {
             id,
             from: From::Made(VecDeque::from([refused(id, self.at(), why)])),
         };
         for _ in 0..TRIES_MAX {
-            match self.try_begin(id, ask, held, now) {
+            match self.try_begin(id, ask, (held, grant), now) {
                 Ok(Some(from)) => return Giving { id, from },
                 Ok(None) => {}
                 Err(NoList::Refused(why)) => return refusal(why),
@@ -111,26 +133,42 @@ impl Answerer {
     }
 
     /// None when the project moved meanwhile.
-    fn try_begin(&self, id: AskId, ask: &AskOwned, held: &[Option<Stamp>], now: Nanos<u64>) -> Result<Option<From>, NoList> {
+    fn try_begin(
+        &self,
+        id: AskId,
+        ask: &AskOwned,
+        (held, grant): (&[Option<Stamp>], &Grant),
+        now: Nanos<u64>,
+    ) -> Result<Option<From>, NoList> {
         let apart = match ask {
             AskOwned::Tracks(a) => &a.apart[..],
             AskOwned::Runs(a) => &a.apart[..],
             AskOwned::Items(a) => &a.apart[..],
             _ => &[],
         };
+        if !is_allowed(grant, ask) || (grant.is_narrow() && !apart.is_empty()) {
+            return Err(NoList::Refused(Refusal::NotAllowed));
+        }
         let Some((tracks, facts)) = self.as_of_now(apart)? else {
             return Ok(None);
         };
         let at = at(self.session, facts.version);
         if let AskOwned::Items(asked) = ask {
-            let mut pages = ItemPages::new(id, self.session, asked, held, (&tracks, facts.version));
+            let pinned = Lists {
+                store: &self.store,
+                tracks: Arc::clone(&tracks),
+                facts: Arc::clone(&facts),
+                grant,
+            };
+            let has = |key| pinned.has_lane(key);
+            let mut pages = ItemPages::new(id, self.session, (asked, held), facts.version, (&has, grant.is_narrow()));
             return match pages.next(&self.items, now) {
                 Ok(first) => Ok(Some(From::Items(Box::new((first, pages))))),
                 Err(Other::Version) => Ok(None),
                 Err(Other::Refused(why)) => Err(NoList::Refused(why)),
             };
         }
-        let lists = Lists { store: &self.store, tracks, facts };
+        let lists = Lists { store: &self.store, tracks, facts, grant };
         let mut list = List::new();
         match ask {
             AskOwned::Project => lists.project(&mut list),

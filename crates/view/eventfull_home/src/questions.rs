@@ -56,6 +56,7 @@ impl Questions {
             // one stopped before its work began is open no more
             if let Some(open) = self.open.get(&id) {
                 return Some(QuestionWork {
+                    id,
                     source: Arc::clone(source),
                     question,
                     open: Arc::clone(open),
@@ -84,6 +85,8 @@ impl Questions {
 
     /// Stops `id`: its work ends soon, and its answer goes nowhere.
     pub fn stop(&mut self, id: QuestionId) {
+        // it waits no more: one who asks and stops again and again keeps nothing here
+        self.waiting.retain(|(waiting, _)| *waiting != id);
         if let Some(open) = self.open.remove(&id) {
             open.stop.store(true, Ordering::Relaxed);
         }
@@ -98,6 +101,7 @@ impl Drop for Questions {
 
 /// The work on one question, to be run on any thread but one that draws.
 pub struct QuestionWork {
+    id: QuestionId,
     source: Arc<Source>,
     question: Question,
     open: Arc<Open>,
@@ -111,6 +115,11 @@ impl std::fmt::Debug for QuestionWork {
 }
 
 impl QuestionWork {
+    /// Its number, which only its window knows it by.
+    pub(crate) fn id(&self) -> QuestionId {
+        self.id
+    }
+
     /// Stops it, from another thread, when it is set.
     pub fn stopper(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.open.stop)

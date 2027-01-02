@@ -11,11 +11,13 @@
 )]
 
 mod asks;
+mod made_link;
 mod maker;
 pub mod promises;
 mod world;
 
 pub use asks::{all_lists, answer, clocks, items, rows_of, runs, settled, tracks, user, user_rows};
+pub use made_link::{LinkWays, MadeLink};
 pub use maker::{Maker, Rig};
 pub use world::{DEVICE, HOST, World, Writing, lane, marker, reply, track};
 

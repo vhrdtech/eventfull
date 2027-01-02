@@ -5,19 +5,19 @@ use std::collections::BTreeMap;
 use eventfull_core::RunId;
 use eventfull_marks_api::limits::{ANSWER_MAX, MESSAGE_MAX, PAGE_ROWS_MAX, ROW_BYTES_MAX};
 use eventfull_marks_api::{
-    AskId, At, DropKind, Dropped, HoleKind, HoleRow, ItemRowOwned, ItemsAskOwned, LaneEnd, LanePartOwned, Missing, PageEnd, PageOwned,
-    PartOwned, RangesOwned, Refusal, SessionId, Stamp,
+    AskId, At, DropKind, Dropped, HoleKind, HoleRow, ItemRowOwned, ItemsAskOwned, LaneEnd, LaneKey, LanePartOwned, Missing, PageEnd,
+    PageOwned, PartOwned, RangesOwned, Refusal, SessionId, Stamp,
 };
 use eventfull_store::{
     ClockRanges, Hole, HoleWhy, ItemName, ItemsAsk, ItemsPage, ItemsRefused, KeepHoleWhy, LaneAsk, LaneItems, LaneItemsLimits, LaneRanges,
-    LaneStamp, PageToken, TimelineItem, Tracks,
+    LaneStamp, PageToken, TimelineItem,
 };
 use eventfull_time::Tick;
 use exact_units::{Bytes, Count, Nanos};
 use shrink_wrap::prelude::UNib32;
 
 use crate::pages::refused;
-use crate::rows::{has_lane, lane_of};
+use crate::rows::lane_of;
 
 /// The bytes of items that a page of the store has. Half a message, as each item has more around it than its bytes.
 const READ_BYTES: u64 = MESSAGE_MAX.get() as u64 / 2;
@@ -50,6 +50,7 @@ pub(crate) struct ItemPages {
     left: u32,
     bytes: usize,
     next: Next,
+    narrow: bool,
 }
 
 #[derive(Debug)]
@@ -61,7 +62,15 @@ enum Next {
 
 impl ItemPages {
     /// For `ask` of the tracks as of `version`, asked with a stamp for each lane or none.
-    pub fn new(id: AskId, session: SessionId, asked: &ItemsAskOwned, held: &[Option<Stamp>], (tracks, version): (&Tracks, u64)) -> Self {
+    ///
+    /// The window has the lanes that `has` says; one that is `narrow` is not told of what lies beside them.
+    pub fn new(
+        id: AskId,
+        session: SessionId,
+        (asked, held): (&ItemsAskOwned, &[Option<Stamp>]),
+        version: u64,
+        (has, narrow): (&dyn Fn(LaneKey) -> bool, bool),
+    ) -> Self {
         let ranges = match &asked.ranges {
             RangesOwned::All | RangesOwned::Unknown(_) => LaneRanges::All,
             RangesOwned::Of(clocks) => {
@@ -70,7 +79,7 @@ impl ItemPages {
         };
         let (mut lanes, mut places, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
         for (n, key) in (0..).zip(&asked.lanes) {
-            if has_lane(tracks, *key) {
+            if has(*key) {
                 let stamp = usize::try_from(n).ok().and_then(|n| held.get(n).copied().flatten());
                 lanes.push(LaneAsk { lane: lane_of(*key), stamp: stamp.map(|s| LaneStamp(s.0)) });
                 places.push(n);
@@ -88,6 +97,7 @@ impl ItemPages {
             left: asked.items.get(),
             bytes: 0,
             next: Next::First(version),
+            narrow,
         }
     }
 
@@ -141,7 +151,7 @@ impl ItemPages {
                 self.bytes += len;
                 out.item(item, self.head);
             }
-            part.holes.iter().filter(|h| h.span.start() < until).for_each(|h| out.hole(h));
+            part.holes.iter().filter(|h| h.span.start() < until).for_each(|h| out.hole(h, self.narrow));
             self.bytes += AROUND_LANE + out.holes.len() * AROUND_ITEM;
             let end = if is_cut { LaneEnd::Cut } else { end };
             last = Some(part.lane);
@@ -248,11 +258,11 @@ impl Rows {
         self.items.push(row);
     }
 
-    fn hole(&mut self, hole: &Hole) {
+    fn hole(&mut self, hole: &Hole, narrow: bool) {
         let (layer, run) = (self.run(hole.layer), self.run(hole.run));
         let why = match hole.why {
-            HoleWhy::Missing(m) => HoleKind::Missing(missing(m)),
-            HoleWhy::Backfill(m) => HoleKind::Backfill(missing(m)),
+            HoleWhy::Missing(m) => HoleKind::Missing(missing(m, narrow)),
+            HoleWhy::Backfill(m) => HoleKind::Backfill(missing(m, narrow)),
             HoleWhy::Damaged(_) => HoleKind::Damaged,
             HoleWhy::Pruned => HoleKind::Pruned,
             HoleWhy::Gap => HoleKind::Gap,
@@ -269,7 +279,7 @@ impl Rows {
                     first: k.items.0,
                     end: k.items.1,
                     bytes: k.bytes,
-                    rule: Some(k.rule),
+                    rule: (!narrow).then_some(k.rule),
                     why,
                 })
             }
@@ -278,14 +288,14 @@ impl Rows {
     }
 }
 
-fn missing(why: eventfull_store::Missing) -> Missing {
+fn missing(why: eventfull_store::Missing, narrow: bool) -> Missing {
     use eventfull_store::Missing as Of;
     match why {
         Of::Gone => Missing::Gone,
         Of::NoTrack => Missing::NoTrack,
         Of::Unreadable => Missing::Unreadable,
-        Of::OtherClock { clock } => Missing::OtherClock(clock),
-        Of::UnknownClock => Missing::UnknownClock,
+        Of::OtherClock { clock } if !narrow => Missing::OtherClock(clock),
+        Of::OtherClock { .. } | Of::UnknownClock => Missing::UnknownClock,
         Of::OtherShape => Missing::OtherShape,
         Of::Pruned => Missing::Pruned,
         Of::Away(_) => Missing::Away,

@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eventfull_core::{Layer, ProjectId, RunId, RunState, Shows, TrackId};
+use eventfull_core::{EntryRef, Layer, OnOwned, PlaceHint, ProjectId, RunId, RunRecordOwned, RunState, Shows, TrackId, UserItemOwned};
 use eventfull_marks_api::limits::SHOWS_MAX;
 use eventfull_marks_api::{
     BundleHeldOwned, BundleRowOwned, ClocksAskOwned, ClocksOfOwned, LaneKey, LanesOwned, MapFromOwned, MapRowOwned, OriginRowOwned,
@@ -15,7 +15,9 @@ use eventfull_source::{is_asked, reach};
 use eventfull_store::{BankFacts, CurrentMap, LaneTrack, MapSource, Store, StoreError, StoreSnapshot, TrackFacts, Tracks};
 use eventfull_time::{ClockDefOwned, ClockKey, ClockMapDefOwned, ClockSpan};
 use exact_units::{Bytes, Count};
+use ww_tape::{ClockNum, ItemsOwned, TrackNum};
 
+use crate::grant::{Grant, LanesGranted, RunsGranted, UserGranted};
 use crate::known::Facts;
 use crate::pages::{List, Row, bundle, too_large};
 
@@ -37,6 +39,7 @@ pub(crate) struct Lists<'a> {
     pub store: &'a Store,
     pub tracks: Arc<Tracks>,
     pub facts: Arc<Facts>,
+    pub grant: &'a Grant,
 }
 
 pub(crate) fn lane_of(key: LaneKey) -> LaneTrack {
@@ -57,11 +60,6 @@ enum Lane<'a> {
     Bank(&'a BankFacts),
 }
 
-/// Whether `tracks` has lane `key`, a bank of digital signals too.
-pub(crate) fn has_lane(tracks: &Tracks, key: LaneKey) -> bool {
-    tracks.get(lane_of(key)).is_some() || banks_of(tracks, key).next().is_some()
-}
-
 /// The banks that `key` names: that of its run, or those of every run.
 fn banks_of(tracks: &Tracks, key: LaneKey) -> impl Iterator<Item = &BankFacts> {
     let of = move |b: &&BankFacts| b.id == key.track && key.project.is_none() && key.run.is_none_or(|r| r == b.run);
@@ -69,14 +67,49 @@ fn banks_of(tracks: &Tracks, key: LaneKey) -> impl Iterator<Item = &BankFacts> {
 }
 
 impl Lists<'_> {
+    /// Whether there is lane `key` for the window, a bank of digital signals too.
+    pub fn has_lane(&self, key: LaneKey) -> bool {
+        let is_there = self.tracks.get(lane_of(key)).is_some() || banks_of(&self.tracks, key).next().is_some();
+        is_there && self.grant.has(key.track) && (!self.grant.is_narrow() || self.shows_in(key))
+    }
+
+    /// Whether a layer shows what `key` names: a window that sees some lanes sees them as they show.
+    fn shows_in(&self, key: LaneKey) -> bool {
+        let is_shown = |run| self.facts.layers.get(&key.track).is_some_and(|l| l.iter().any(|l| l.run == run));
+        key.project.is_none() && key.run.is_none_or(is_shown)
+    }
+
+    /// The lanes of the window.
+    fn facts_seen(&self) -> impl Iterator<Item = &TrackFacts> {
+        self.tracks.facts().filter(|t| self.grant.has(t.id))
+    }
+
+    fn banks_seen(&self) -> impl Iterator<Item = &BankFacts> {
+        self.tracks.banks().iter().filter(|b| self.grant.has(b.id))
+    }
+
     pub fn project(&self, list: &mut List) {
         let state = &self.facts.state;
+        let lanes = self.facts_seen().count() + self.banks_seen().count();
+        let runs = match (self.grant.runs, &self.grant.lanes) {
+            (RunsGranted::None, _) | (_, LanesGranted::None) => None,
+            (_, LanesGranted::All) => Some(state.runs.len()),
+            (_, LanesGranted::Only(tracks)) => {
+                let layers = tracks.iter().filter_map(|t| self.facts.layers.get(t));
+                Some(layers.flatten().map(|l| l.run).collect::<BTreeSet<_>>().len())
+            }
+        };
+        let user_items = match self.grant.user {
+            UserGranted::None => None,
+            UserGranted::OfLanes => Some(self.user_seen().len()),
+            UserGranted::All => Some(state.items.len()),
+        };
         list.push(Row::Project(ProjectFacts {
             id: self.store.project().id(),
             read_only: self.store.is_read_only(),
-            lanes: Count::new((self.tracks.facts().len() + self.tracks.banks().len()) as u64),
-            runs: Some(Count::new(state.runs.len() as u64)),
-            user_items: Some(Count::new(state.items.len() as u64)),
+            lanes: Count::new(lanes as u64),
+            runs: runs.map(|n| Count::new(n as u64)),
+            user_items: user_items.map(|n| Count::new(n as u64)),
         }));
     }
 
@@ -89,12 +122,17 @@ impl Lists<'_> {
         };
         let wanted = |clock: ClockKey| asked.as_ref().is_none_or(|a| a.contains(&clock));
         // who defines each clock: the run of a track on it, else a run that a map is saved with
-        let mut by: BTreeMap<ClockKey, RunId> = graph.clocks().filter_map(|c| Some((c, graph.names().saved(c).run?))).collect();
-        by.extend(self.tracks.banks().iter().map(|b| (b.clock, b.run)));
-        by.extend(self.tracks.facts().map(|t| (t.clock, t.run)));
+        let mut by: BTreeMap<ClockKey, RunId> = BTreeMap::new();
+        let narrow = self.grant.is_narrow();
+        if !narrow {
+            by.extend(graph.clocks().filter_map(|c| Some((c, graph.names().saved(c).run?))));
+        }
+        by.extend(self.banks_seen().map(|b| (b.clock, b.run)));
+        by.extend(self.facts_seen().map(|t| (t.clock, t.run)));
         by.extend(
             asked
                 .iter()
+                .filter(|_| !narrow)
                 .flatten()
                 .filter(|c| !by.contains_key(c))
                 .filter_map(|c| Some((*c, graph.names().saved(*c).run?)))
@@ -108,6 +146,7 @@ impl Lists<'_> {
             left = left.saturating_sub(1);
             list.push(row)
         };
+        let seen: Vec<ClockKey> = by.keys().copied().filter(|c| wanted(*c)).collect();
         for (clock, run) in by.into_iter().filter(|(c, _)| wanted(*c)) {
             let Ok(described) = self.store.described(run) else { continue };
             let def = graph.names().clock_of(run, &described, clock);
@@ -118,6 +157,14 @@ impl Lists<'_> {
             if !push(list, Row::Clock(def)) {
                 return Ok(());
             }
+        }
+        if narrow {
+            for map in self.maps_seen(&seen) {
+                if !push(list, Row::Map(map)) {
+                    break;
+                }
+            }
+            return Ok(());
         }
         let routes: Vec<&CurrentMap> = match &asked {
             None => graph.maps().collect(),
@@ -151,16 +198,41 @@ impl Lists<'_> {
         Ok(())
     }
 
+    /// The maps between `clocks` alone, each made of all on its way: no clock beside them is named.
+    fn maps_seen(&self, clocks: &[ClockKey]) -> Vec<MapRowOwned> {
+        let graph = self.tracks.clock_graph();
+        let mut left: Vec<ClockKey> = clocks.to_vec();
+        let mut maps = Vec::new();
+        // each group that maps join, from its first clock
+        while let Some(from) = left.first().copied() {
+            left.retain(|to| {
+                if *to == from {
+                    return false;
+                }
+                let Ok(route) = graph.route(from, *to).or_else(|_| graph.route(*to, from)) else {
+                    return true;
+                };
+                maps.push(MapRowOwned {
+                    map: ClockMapDefOwned::from(&route.map),
+                    from: MapFromOwned::Hidden,
+                    by_hand: false,
+                });
+                false
+            });
+        }
+        maps
+    }
+
     pub fn tracks(&self, ask: &TracksAskOwned, list: &mut List) -> Result<(), NoList> {
         let mut rows: BTreeMap<LaneKey, Lane<'_>> = BTreeMap::new();
         let tracks = &*self.tracks;
         match &ask.lanes {
             LanesOwned::All => {
-                rows.extend(tracks.facts().map(|t| (key_of(t.lane()), Lane::Track(t))));
-                rows.extend(tracks.banks().iter().map(|b| (bank_lane(b), Lane::Bank(b))));
+                rows.extend(self.facts_seen().map(|t| (key_of(t.lane()), Lane::Track(t))));
+                rows.extend(self.banks_seen().map(|b| (bank_lane(b), Lane::Bank(b))));
             }
             LanesOwned::Of(lanes) => {
-                for key in lanes {
+                for key in lanes.iter().filter(|key| self.has_lane(**key)) {
                     rows.extend(tracks.get(lane_of(*key)).map(|t| (*key, Lane::Track(t))));
                     rows.extend(banks_of(tracks, *key).map(|b| (bank_lane(b), Lane::Bank(b))));
                 }
@@ -209,14 +281,35 @@ impl Lists<'_> {
                 def,
             }
         };
-        Ok(Some(match of {
+        let out = match of {
             Lane::Track(t) => row(&t.display, t.live, t.clock, t.counts_time, t.hints, &t.origin),
             Lane::Bank(b) => {
                 let hints = described.hints.get(&b.id).copied().unwrap_or_default();
                 let origin = described.track_origins.get(&b.id).map_or(&[][..], |o| o);
                 row(&b.label, b.live, b.clock, true, hints, origin)
             }
-        }))
+        };
+        Ok(Some(if self.grant.is_narrow() { self.narrowed(out) } else { out }))
+    }
+
+    /// `row` without what it says of other tracks, of its file and of the device.
+    fn narrowed(&self, mut row: TrackRowOwned) -> TrackRowOwned {
+        let label = &row.def.label;
+        let is_alike = |t: &TrackFacts| t.id != row.lane.track && t.label == *label;
+        // told apart only from those that the window has too
+        if !self.facts_seen().any(is_alike) {
+            row.name.clone_from(label);
+        }
+        row.origin.clear();
+        row.hints.place = match row.hints.place {
+            PlaceHint::Beside(t) | PlaceHint::Over(t) if !self.grant.has(t) => PlaceHint::Auto,
+            place => place,
+        };
+        row.def.number = TrackNum::MIN;
+        row.def.clock = ClockNum::MIN;
+        row.def.owner = [0; 32];
+        row.def.relations.retain(|r| r.target.as_ref().is_some_and(|t| self.grant.has(TrackId(t.track.0))));
+        row
     }
 
     pub fn runs(&self, ask: &RunsAskOwned, list: &mut List) -> Result<(), NoList> {
@@ -225,8 +318,12 @@ impl Lists<'_> {
         let state = &self.facts.state;
         let mut runs: Vec<RunId> = match &ask.runs {
             RunsOfOwned::Shown => shows.keys().copied().collect(),
+            RunsOfOwned::All if self.grant.is_narrow() => shows.keys().copied().collect(),
             RunsOfOwned::All => state.runs.keys().chain(shows.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect(),
-            RunsOfOwned::Of(runs) => runs.iter().filter(|r| state.runs.contains_key(r) || shows.contains_key(r)).copied().collect(),
+            RunsOfOwned::Of(runs) => {
+                let is_there = |r: &&RunId| shows.contains_key(r) || (!self.grant.is_narrow() && state.runs.contains_key(r));
+                runs.iter().filter(is_there).copied().collect()
+            }
             RunsOfOwned::Unknown(_) => return Err(NoList::Refused(Refusal::NotKnown)),
         };
         // a run of a referenced project has no begin here: those come last
@@ -264,6 +361,7 @@ impl Lists<'_> {
                 let range = layer.range.map(|r| names.span(layer.run, r));
                 if here(range) {
                     let put = if let Shows::Put(put) = layer.by { Some(put) } else { None };
+                    let put = put.filter(|_| !self.grant.is_narrow());
                     let depth = u32::try_from(depth).unwrap_or(u32::MAX);
                     out.entry(layer.run)
                         .or_default()
@@ -282,10 +380,10 @@ impl Lists<'_> {
         let of = |track: TrackId, project: Option<ProjectId>| LaneTrack { track, project, run: None };
         let lanes: Vec<LaneKey> = match &ask.lanes {
             LanesOwned::All => {
-                let banks: BTreeSet<LaneKey> = self.tracks.banks().iter().map(|b| key_of(of(b.id, None))).collect();
-                self.tracks.facts().map(|t| key_of(t.lane())).chain(banks).collect()
+                let banks: BTreeSet<LaneKey> = self.banks_seen().map(|b| key_of(of(b.id, None))).collect();
+                self.facts_seen().map(|t| key_of(t.lane())).chain(banks).collect()
             }
-            LanesOwned::Of(lanes) => lanes.iter().filter(|l| has_lane(&self.tracks, **l)).copied().collect(),
+            LanesOwned::Of(lanes) => lanes.iter().filter(|l| self.has_lane(**l)).copied().collect(),
             LanesOwned::Unknown(_) => return Err(NoList::Refused(Refusal::NotKnown)),
         };
         for lane in lanes {
@@ -320,8 +418,9 @@ impl Lists<'_> {
             more_shows: Count::new(u32::try_from(more.len()).unwrap_or(u32::MAX)),
             record: RecordHeldOwned::None,
         };
-        if with_record {
-            row.record = self.store.run_record(id).map_or(RecordHeldOwned::Unreadable, RecordHeldOwned::Here);
+        if with_record && self.grant.runs == RunsGranted::WithRecords {
+            let record = self.store.run_record(id).map(|r| if self.grant.is_narrow() { bare(r) } else { r });
+            row.record = record.map_or(RecordHeldOwned::Unreadable, RecordHeldOwned::Here);
             row = smaller(row, Row::Run, |r, len| r.record = RecordHeldOwned::TooLarge(len));
         }
         row
@@ -333,10 +432,13 @@ impl Lists<'_> {
         }
         let project = self.store.project();
         let items = &self.facts.items;
+        let seen = (self.grant.user == UserGranted::OfLanes).then(|| self.user_seen());
         let mut actors = BTreeSet::new();
         let mut rows = 0;
         for (id, (item, changed)) in items.iter().filter(|(id, _)| ask.after.is_none_or(|after| **id > after)) {
-            if !is_asked(ask, item, &reach(item, |id| items.get(&id).map(|(item, _)| item))) {
+            if seen.as_ref().is_some_and(|s| !s.contains(id))
+                || !is_asked(ask, item, &reach(item, |id| items.get(&id).map(|(item, _)| item)))
+            {
                 continue;
             }
             if rows >= ask.rows.get() {
@@ -362,8 +464,91 @@ impl Lists<'_> {
         Ok(())
     }
 
+    /// The user items that are about granted lanes alone.
+    fn user_seen(&self) -> BTreeSet<EntryRef> {
+        let items = &self.facts.items;
+        let mut known: BTreeMap<EntryRef, bool> = BTreeMap::new();
+        items.keys().filter(|id| self.is_user_seen(**id, &mut known)).copied().collect()
+    }
+
+    /// Whether every place that item `id` names is granted, and every item that it is about is seen too.
+    fn is_user_seen(&self, id: EntryRef, known: &mut BTreeMap<EntryRef, bool>) -> bool {
+        let mut way = vec![id];
+        let mut seen = BTreeSet::new();
+        // an item is seen when all on its way are: none of them is asked twice
+        let is_seen = loop {
+            let Some(next) = way.pop() else { break true };
+            if let Some(known) = known.get(&next) {
+                if *known {
+                    continue;
+                }
+                break false;
+            }
+            if !seen.insert(next) {
+                continue;
+            }
+            let Some((item, _)) = self.facts.items.get(&next) else {
+                break false;
+            };
+            let Some(others) = self.about(item) else { break false };
+            way.extend(others);
+        };
+        if is_seen {
+            known.extend(seen.into_iter().map(|id| (id, true)));
+        } else {
+            known.insert(id, false);
+        }
+        is_seen
+    }
+
+    /// The items that `item` is about; None when it names something that is not granted, or nothing at all.
+    fn about(&self, item: &UserItemOwned) -> Option<Vec<EntryRef>> {
+        let mut others: Vec<EntryRef> = item.parent.into_iter().collect();
+        for anchor in &item.anchors {
+            match &anchor.on {
+                OnOwned::User(id) => others.push(*id),
+                on => _ = on.track().filter(|t| self.grant.has(*t))?,
+            }
+        }
+        let is_about_something = !item.anchors.is_empty() || item.parent.is_some();
+        let clip = item.clip().transpose().ok()?;
+        let plays = clip.iter().flat_map(|c| &c.sources).all(|s| self.grant.has(s.track));
+        let is_based = item.based_on.is_none_or(|from| self.grant.has(from.track));
+        (is_about_something && plays && is_based).then_some(others)
+    }
+
+    /// The definitions that the window's lanes name.
+    fn bundles_seen(&self) -> BTreeSet<Vec<u8>> {
+        let runs = self.facts_seen().map(|t| (t.id, t.run)).chain(self.banks_seen().map(|b| (b.id, b.run)));
+        let layers = self.facts.layers.iter().filter(|(t, _)| self.grant.has(**t));
+        let older = layers.flat_map(|(t, layers)| layers.iter().map(|l| (*t, l.run)));
+        let mut out = BTreeSet::new();
+        for (track, run) in runs.chain(older) {
+            let Ok(described) = self.store.described(run) else { continue };
+            match described.track_by_id(track).map(|d| &d.items) {
+                Some(ItemsOwned::WireWeaver { bundle, item, .. }) => {
+                    out.insert(bundle.clone());
+                    out.extend(item.as_ref().map(|i| i.bundle.clone()));
+                }
+                Some(ItemsOwned::ShrinkWrap(ty)) => _ = out.insert(ty.bundle.clone()),
+                _ => {}
+            }
+        }
+        out
+    }
+
     pub fn types(&self, ask: &TypesAskOwned, list: &mut List) {
         let mut left: BTreeMap<&[u8], u32> = ask.bundles.iter().zip(0..).map(|(b, n)| (&b.hash[..], n)).collect();
+        if self.grant.is_narrow() {
+            let seen = self.bundles_seen();
+            left.retain(|hash, n| {
+                let is_seen = seen.contains(*hash);
+                if !is_seen {
+                    list.push(Row::Bundle(BundleRowOwned { bundle: *n, held: BundleHeldOwned::NotKnown }));
+                }
+                is_seen
+            });
+        }
         let newest = self.tracks.facts().map(|t| t.run).chain(self.tracks.banks().iter().map(|b| b.run));
         let mut seen = BTreeSet::new();
         // an older layer may have items of another definition
@@ -388,6 +573,20 @@ impl Lists<'_> {
         for n in left.into_values() {
             list.push(Row::Bundle(BundleRowOwned { bundle: n, held: BundleHeldOwned::NotKnown }));
         }
+    }
+}
+
+/// What a window that sees some lanes may know of `record`: made of that alone, so that what a later version adds to a
+/// record is left out.
+fn bare(record: RunRecordOwned) -> RunRecordOwned {
+    RunRecordOwned {
+        producer: record.producer,
+        settings: None,
+        inputs: vec![],
+        covers: record.covers,
+        application: None,
+        aliases: vec![],
+        covers_parts: record.covers_parts,
     }
 }
 

@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use eventfull_marks_api::limits::ASKS_MAX;
 use eventfull_marks_api::{AskOwned, At, Bye, CallId, May, NewsOwned, QuestionEnd, QuestionId, ViewId};
 use exact_units::Count;
 use exact_units::units::Item;
@@ -16,7 +17,8 @@ use crate::news::Seen;
 /// frames. Calls are short: one over a link only looks at what came. One over a store of this program may read files.
 pub trait ViewSource: Send + Sync {
     /// What view `view` shows now, the most important first. It takes the place of what the view wanted before; an
-    /// empty list ends the view.
+    /// empty list ends the view. A view past [VIEWS_MAX](eventfull_marks_api::limits::VIEWS_MAX), and an ask past
+    /// [ASKS_MAX], is not taken.
     fn want(&self, view: ViewId, asks: &[Arc<AskOwned>]);
 
     /// The newest answer to `ask`, which some view wants.
@@ -103,6 +105,17 @@ impl<S: ViewSource + ?Sized> ViewSource for Arc<S> {
     fn called(&self, id: CallId) -> CallGot {
         (**self).called(id)
     }
+}
+
+/// The asks of a view that a source takes: each once, and no more than one view may have.
+pub fn asks_of(asks: &[Arc<AskOwned>]) -> Vec<Arc<AskOwned>> {
+    let mut out: Vec<Arc<AskOwned>> = Vec::new();
+    for ask in asks {
+        if out.len() < ASKS_MAX && !out.contains(ask) {
+            out.push(Arc::clone(ask));
+        }
+    }
+    out
 }
 
 /// An answer, and how fresh it is.

@@ -128,7 +128,10 @@ impl Collect {
         if page.end == PageEnd::More {
             return Ok(None);
         }
-        done(Arc::new(self.end(stamp, cut)?))
+        let answer = self.end(stamp, cut)?;
+        // an answer of lanes that are all the same is the one before
+        let same = self.before.as_ref().filter(|b| is_same(b, &answer));
+        done(same.cloned().unwrap_or_else(|| Arc::new(answer)))
     }
 
     fn part(&mut self, part: PartOwned) -> Result<(), Wrong> {
@@ -346,4 +349,12 @@ fn rows(ask: &AskOwned, held: Option<Held>, part: PartOwned) -> Result<Held, Wro
         }
         _ => Err(Wrong::OtherKind),
     }
+}
+
+/// Whether `now` has the very lanes of `before`.
+fn is_same(before: &Answer, now: &Answer) -> bool {
+    let (Held::Items(old), Held::Items(new)) = (&before.held, &now.held) else {
+        return false;
+    };
+    (before.cut, before.stamp) == (now.cut, now.stamp) && old.len() == new.len() && old.iter().zip(new).all(|(a, b)| Arc::ptr_eq(a, b))
 }

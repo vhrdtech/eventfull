@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use eventfull_home::{Answerer, Giving};
+use eventfull_home::{Answerer, Giving, Grant};
 use eventfull_marks_api::limits::{MESSAGE_MAX, PAGE_ROWS_MAX};
 use eventfull_marks_api::{AskId, AskOwned, LaneEnd, PageEnd, PageOwned, PartOwned, Refusal, SessionId, Stamp};
 use eventfull_source_testkit::{World, all_lists, items, lane, marker};
@@ -21,7 +21,7 @@ fn rest(answerer: &Answerer, giving: &mut Giving, now: Nanos<u64>) -> Vec<PageOw
 }
 
 fn pages(answerer: &Answerer, ask: &AskOwned, held: &[Option<Stamp>]) -> Vec<PageOwned> {
-    rest(answerer, &mut answerer.begin(AskId(1), ask, held, NOW), NOW)
+    rest(answerer, &mut answerer.begin(AskId(1), ask, held, NOW, &Grant::everything()), NOW)
 }
 
 fn starts(pages: &[PageOwned]) -> Vec<i64> {
@@ -41,7 +41,7 @@ fn long() -> (World, AskOwned, i64) {
 fn pages_of_one_answer_are_of_one_version() {
     let (world, ask, count) = long();
     let answerer = over(&world);
-    let mut giving = answerer.begin(AskId(1), &ask, &[], NOW);
+    let mut giving = answerer.begin(AskId(1), &ask, &[], NOW, &Grant::everything());
     let first = answerer.next(&mut giving, NOW).expect("a page");
     assert_eq!(first.end, PageEnd::More);
     // the lane has other items now
@@ -64,7 +64,7 @@ fn a_page_of_a_version_let_go_is_refused_by_name() {
         assert_eq!(rest[0].part, PartOwned::Refused(Refusal::VersionGone));
     };
     let begun = |answerer: &Answerer| {
-        let mut giving = answerer.begin(AskId(1), &ask, &[], NOW);
+        let mut giving = answerer.begin(AskId(1), &ask, &[], NOW, &Grant::everything());
         assert_eq!(answerer.next(&mut giving, NOW).map(|p| p.end), Some(PageEnd::More));
         giving
     };
