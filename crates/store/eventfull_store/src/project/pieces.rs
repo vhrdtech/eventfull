@@ -69,6 +69,9 @@ pub struct TrimLeft {
 }
 
 /// Why [ProjectFile::trim] removed nothing: the pieces it would leave don't open as the project.
+///
+/// The project writes on, its runs too. A host that trims by itself says so, as the folder grows meanwhile, and tries again
+/// with a later piece: a trim past the damage is taken.
 #[derive(Debug)]
 pub struct TrimUnopened {
     /// The first piece it would have left.

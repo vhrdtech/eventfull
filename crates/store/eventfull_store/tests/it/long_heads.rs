@@ -181,6 +181,9 @@ fn a_trim_that_leaves_a_damaged_head_first_is_refused() {
     run_of(&p, 2, 6);
     p.cut_labelled(None).expect("cut again");
     let kept = run_of(&p, 2, 7);
+    let mut recording = W::begin_in(&p, &common::run_record(8), RunOptions::deterministic()).expect("begin");
+    common::add_clocks(&mut recording);
+    recording.add_events_track(&common::track(1, 1, "t1", "a", EventsDef::INSTANTS)).expect("track");
     hurt_head(&p.pieces().expect("the pieces")[1].path);
     match p.trim(1) {
         Err(StoreError::TrimUnopened(e)) => {
@@ -190,9 +193,15 @@ fn a_trim_that_leaves_a_damaged_head_first_is_refused() {
         other => panic!("refused: {other:?}"),
     }
     assert_eq!(p.pieces().expect("the pieces").len(), 3, "nothing removed");
+    // a host that records while its retention is refused goes on, and the next trim past the damage is taken
+    recording.push(1, Tick(1_000), Tick(1_000), 0, b"item").expect("an item after the refusal");
+    let recorded = recording.id();
+    recording.close(CloseAs::Closed).expect("the run goes on to its close");
+    run_of(&p, 2, 9);
     assert_eq!(p.trim(2).expect("past the damage").removed, 2);
     p.close().expect("close");
     assert_opens(&path, kept);
+    assert_opens(&path, recorded);
 }
 
 /// The only piece left ends right after its head, its definitions and slots gone: the project is named and not begun again.

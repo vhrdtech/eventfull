@@ -2208,6 +2208,8 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-292 trim-leaves-a-project**
   - A trim first reads the pieces it would leave as an open does: the project their first head names, then the state and the
     entries. Where that fails nothing is removed, and `StoreError::TrimUnopened` says from which piece and why.
+  - The project writes on after a refused trim, its open runs too; the folder grows until a trim is taken. The host tells its
+    user from the error.
   - A damaged head in the middle of a folder costs nothing until it is the first: a trim past it goes on.
   - Pieces left without the definition of the project's track are refused as `Refused::StateNotHeld`. The state is not made
     again from the tracks: they don't say which runs are closed, nor their paths, puts and actors.
