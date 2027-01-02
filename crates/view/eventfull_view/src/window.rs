@@ -2,10 +2,10 @@
 
 use core::fmt;
 
-use eventfull_time::{AxisAnchor, Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{ANCHOR_DISTANCE_SPANS_MAX, AxisAnchor, Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 
 /// The shortest visible span of the default settings.
-pub const SPAN_MIN_DEFAULT: FloatSecs = FloatSecs::of(1e-12);
+pub const SPAN_MIN_DEFAULT: FloatSecs = FloatSecs::of(1e-15);
 /// How much one zoom step of the default settings scales the span.
 pub const ZOOM_STEP_DEFAULT: f64 = 2.0;
 /// The room a fit of the default settings leaves on each side, as a fraction of the range.
@@ -325,14 +325,29 @@ impl Window {
         }
     }
 
-    /// The same window with the anchor moved to its start when it sits too far away for f64 offsets.
+    /// The same window with the anchor moved to its start when it sits too far away for f64 offsets: by ticks as
+    /// [AxisAnchor::rebased] has it, and for a window shorter than a tick by its own span.
     pub fn rebased(&self, clock: &Clock) -> Result<Self, WindowError> {
-        let anchor = self.anchor.rebased(self.visible(clock)?);
+        let visible = self.visible(clock)?;
+        let mut anchor = self.anchor.rebased(visible);
+        let (num, den) = clock.ticks_per_second().ok_or(WindowError::Overflow)?.parts();
+        let tick_s = den as f64 / num as f64;
+        if self.span.get() < tick_s && self.start.get().abs() > self.span.get() * ANCHOR_DISTANCE_SPANS_MAX as f64 {
+            anchor = AxisAnchor::new(self.anchor.clock, visible.start());
+        }
         if anchor == self.anchor {
             return Ok(*self);
         }
-        let moved = self.anchor.offset_of(clock, anchor.tick).ok_or(WindowError::Overflow)?;
-        Self::new(anchor, self.start - moved, self.span)
+        Self::new(anchor, self.moved_start(anchor.tick, (num, den))?, self.span)
+    }
+
+    /// The start counted from tick `to` of the reference clock of `num / den` ticks per second. The whole seconds
+    /// between the anchors go off first, so that what is left keeps its digits.
+    fn moved_start(&self, to: Tick, (num, den): (u64, u64)) -> Result<FloatSecs, WindowError> {
+        let ticks = i128::from(to.0) - i128::from(self.anchor.tick.0);
+        let units = ticks.checked_mul(i128::from(den)).ok_or(WindowError::Overflow)?;
+        let (whole, rest) = (units / i128::from(num), units % i128::from(num));
+        Ok(FloatSecs::of(self.start.get() - whole as f64 - rest as f64 / num as f64))
     }
 
     /// The window moved by `d`.

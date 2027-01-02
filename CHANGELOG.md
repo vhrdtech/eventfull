@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `KeepNow` has `unsynced`, `behind` and `waits`, what the writer waited for (`WriterWaits`); literals add them (CORE-277).
 - **Breaking:** `OpLog` tells the thread of each operation and holds syncs back; `FileOp` and `Loses` have new variants (CORE-277).
+- `Refused::PieceHeadAboveMax`: a project file whose first block says it is longer than any head (CORE-139).
 - `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w0.0` (SRC-2).
 - `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
 - `eventfull_home`: `LocalSource` answers a window from an open store, `Answerer` gives the pages (SRC-4).
@@ -34,6 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane's menu says a mounting off right angles as roll, pitch and yaw in degrees (TL-389).
 - `Turn::roll_pitch_yaw`, `Turn::words` and `AxisDirection::along` give a turn's angles, their words and a direction's axis (TL-389).
 - `Moment`, an exact point between two ticks, and `ExactTicks`, the exact difference of two (CORE-62, CORE-27).
+- Zoom reaches 1 fs; `clock_time` and `duration_exact` write exact points and differences (TL-201).
 - `MapSegment::map_moment`, `unmap_moment`, `ClockMap::convert_moment` and `convert_moment_back` convert one and tell where they rounded (CORE-62).
 - `MomentDef`, the wire form of a `Moment`; `eventfull_time` is on wire `w1.2` (CORE-62).
 - The settings of seven producers are on wire `w1.1`, unchanged, as they name `eventfull_time`'s types (CORE-62).
@@ -297,6 +299,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drop under a keep rule no longer takes longer the longer the run is (CORE-277).
 - A missing piece file reads as lost after a reopen to write, no longer as let go of (CORE-277).
 - Pieces behind one that a power failure tore are read, and the run goes on behind them (CORE-277).
+- A project whose oldest piece has a head above 64 KiB, after some 700 tracks, opens instead of `NotAProject` (CORE-139).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).

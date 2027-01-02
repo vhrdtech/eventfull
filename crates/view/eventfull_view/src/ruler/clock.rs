@@ -90,6 +90,26 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
     }
 }
 
+/// Points from the anchor past which a segment's start is too far for `f64`: an error of about a thousandth of a point.
+const FAR_PX: f64 = 1e12;
+
+/// The device instant, rounded down to a unit of `gd`, at the anchor's tick on the line of `seg`, exactly; `None` past
+/// `i128` or for a host clock without a grid.
+fn at_anchor(axis: &TimeAxis, host: &Clock, seg: &MapSegment, gd: &Grid) -> Option<Instant> {
+    if axis.anchor().clock != host.key() {
+        return None;
+    }
+    let (sn, sd) = seg.slope().parts();
+    let (dn, dd) = gd.rate();
+    let ticks = i128::from(axis.anchor().tick.0) - i128::from(seg.b0().0);
+    let ticks = ticks.checked_mul(i128::from(sd))?;
+    let (whole, rest) = (ticks.div_euclid(i128::from(sn)), ticks.rem_euclid(i128::from(sn)));
+    let per_tick = dd.checked_mul(gd.per_s() / dn)?;
+    let part = rest.checked_mul(per_tick)? / i128::from(sn);
+    let units = whole.checked_mul(per_tick)?.checked_add(part)?;
+    Some(gd.add(gd.tick(seg.a0()), gd.from_units(units)))
+}
+
 /// The segments of `segs` that reach into `axis`, found by bisection: the map may hold any number.
 fn in_view<'a>(axis: &TimeAxis, host: &Clock, segs: &'a [MapSegment]) -> &'a [MapSegment] {
     let x = |s: &MapSegment| axis.anchor().affine(host, s).map_or(f64::NAN, |a| a.x0);
@@ -110,7 +130,9 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
         pan_anchor: axis.pan_anchor(),
         ..ClockComb::default()
     };
-    let Some(gd) = Grid::of(device) else { return out };
+    let Some(gd) = Grid::of(device).map(|g| g.for_zoom(axis.s_per_px())) else {
+        return out;
+    };
     if map.to() != host.key() || map.from() != device.key() {
         return out;
     }
@@ -133,9 +155,12 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
             continue;
         }
         let i0 = gd.tick(seg.a0());
-        let x0 = FloatSecs::of(aff.x0);
-        let s_at = |t: Instant| x0 + gd.between(t, i0) * k;
-        let i_at = |s: FloatSecs, up: bool| gd.offset(i0, (s - x0) / k, up);
+        // a segment that starts far off has no femtoseconds left in `x0`: count from the anchor's place on the device
+        let far = aff.x0.abs() > axis.s_per_px() * FAR_PX;
+        let near = far.then(|| at_anchor(axis, host, seg, &gd)).flatten();
+        let (from, x0) = near.map_or((i0, FloatSecs::of(aff.x0)), |n| (n, FloatSecs::of(0.0)));
+        let s_at = |t: Instant| x0 + gd.between(t, from) * k;
+        let i_at = |s: FloatSecs, up: bool| gd.offset(from, (s - x0) / k, up);
         let seg_last = match seg.a1() {
             Some(a1) => match gd.units(gd.tick(a1)) {
                 Some(u) => Some(gd.from_units(u - 1)),
@@ -143,7 +168,7 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
             },
             None => None,
         };
-        let along0 = axis.along_clamped(x0);
+        let along0 = axis.along_clamped(FloatSecs::of(aff.x0));
         out.rates.push(MapRate {
             along0,
             along1: seg.a1().map_or(axis.len_px(), |a1| axis.along_clamped(s_at(gd.tick(a1)))),
@@ -214,7 +239,7 @@ pub fn own_comb(axis: &TimeAxis, clock: &Clock, fit: &LabelFit) -> ClockComb {
         pan_anchor: axis.pan_anchor(),
         ..ClockComb::default()
     };
-    if Grid::of(clock).as_ref() != Some(axis.grid()) {
+    if Grid::of(clock).map(|g| g.rate()) != Some(axis.grid().rate()) {
         return out;
     }
     let len = axis.len_px().min(RULER_LEN_PX_MAX);

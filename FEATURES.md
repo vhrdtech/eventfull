@@ -811,9 +811,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/model.rs`.
   - Tested: `tests/it/reopen.rs` (`a_reopened_run_closed_cleanly_takes_a_put`), eventfull_core `tests/it/model.rs`.
 - ✅ **CORE-139 head-project-id**
-  - `ProjectFile::read_id` reads a project file's id from its head alone, at most `HEAD_BYTES_MAX`, no lock.
-  - Where: `eventfull_store/src/project/mod.rs` (`head_project`).
-  - Tested: `tests/it/read_id.rs`.
+  - `ProjectFile::read_id` reads a project file's id from its start alone, no lock: the first piece's head by its own
+    length, and at most `HEAD_BYTES_MAX` after it. Every open asks it first.
+  - A head has a row of 96 bytes for each track of the pieces before it, so that a project trimmed after some 700 tracks
+    starts with more than 64 KiB. One said to be above `PIECE_HEAD_BYTES_MAX` is `Refused::PieceHeadAboveMax`.
+  - Where: `eventfull_store/src/project/mod.rs` (`head_project`, `head_bytes`).
+  - Tested: `tests/it/read_id.rs`, `tests/it/long_heads.rs`.
 - ✅ **CORE-140 follow-open-cost**
   - A store open to read follows from the newest checkpoint and takes what lies before from a shared project file index.
   - Where: `eventfull_store/src/read/project_index/`; benches `store-open-file`, `store-open-runs`, `store-open`;
@@ -4145,6 +4148,8 @@ checked against the code on 3 Dec 2026.
   - A live one (Δ, rate, view width, a held sample's age) keeps its digits and unit in place: up from 1 200 (72 s), back
     under 0.8. The readout bar's Δ has every decimal of its clock's tick, the ruler's three; `ViewState::held_extent`
     keeps them. A packet row's Δ has three digits at most, for its narrow column.
+  - `clock_time` takes a `Moment`, `duration_exact` an `ExactTicks` (CORE-62). The view zooms to 1 fs; on clocks of
+    1 ns or finer the ruler steps below the tick.
   - A decoder's value in seconds reads as a duration from one minute up.
   - Where: `eventfull_view/src/time_text/mod.rs` (`clock_time`), `time_text/length.rs` (`TimeText`, `HeldLength`,
     `HeldExtent`), `series/scale.rs`, `decode/fields.rs`, `eventfull_timeline/src/card/mod.rs`.

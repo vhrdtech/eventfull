@@ -696,16 +696,17 @@ impl ProjectFile {
         Arc::clone(&self.inner.lost.held("no panic holds what the read passed over"))
     }
 
-    /// The id of the project whose file is at `path`, read from the file's start alone: at most [HEAD_BYTES_MAX] bytes,
-    /// no lock taken, nothing written. The first piece's head names the project; the wire its project track's
-    /// definition states is checked first, so a file this build doesn't read is refused as an open refuses it. A file
+    /// The id of the project whose file is at `path`, read from the file's start alone: its first piece's head
+    /// and at most [HEAD_BYTES_MAX] bytes after it, no lock taken, nothing written. The first piece's head names the
+    /// project; the wire its project track's definition states is checked first, so a file this build doesn't read is refused as an open refuses it. A file
     /// whose writer has put its head and not yet its definitions reads as that project. The cheap lookup a catalogue makes, where
     /// [Store::open_read](crate::Store::open_read) reads every entry and run of the file.
     ///
     /// # Errors
     ///
     /// [Refused::OtherFormat] for a file whose first block is of another ww_tape format, [Refused::NotAProject] for a
-    /// file whose first block names no project, [Refused::WireLine] for a file holding
+    /// file whose first block names no project, [Refused::PieceHeadAboveMax] for one whose first block says it is longer
+    /// than any, [Refused::WireLine] for a file holding
     /// `eventfull_core`'s types on a wire this build doesn't read, or stating none, and the I/O error of a file that doesn't open.
     pub fn read_id(path: &Path) -> Result<ProjectId, StoreError> {
         file_project(path)
@@ -2789,9 +2790,32 @@ pub(crate) fn entry_digests(files: &Arc<dyn StoreFiles>, path: &Path) -> Result<
     Ok(out)
 }
 
-/// Bytes of a project file's start read at most for its id: the first piece's head block, then the few definition
-/// blocks before its first record, a few hundred bytes in a file of this build.
+/// Bytes of a project file's start read for its id, and at most so many after the first piece's head block when that is
+/// longer: the head, then the definition blocks before the first record. A head has a row of 96 bytes for each track of the
+/// pieces before it, so that one cut late in a long project is hundreds of KiB, at most [PIECE_HEAD_BYTES_MAX].
 pub const HEAD_BYTES_MAX: u64 = 64 << 10;
+
+/// Bytes of a first piece's head read at most: as long as ww_tape writes one, some 700,000 tracks.
+pub const PIECE_HEAD_BYTES_MAX: u64 = ww_tape::MAX_BLOCK_LEN as u64;
+
+/// Bytes of a project file's start that say its id, by its first bytes `start`: [HEAD_BYTES_MAX], and the whole head block
+/// before them when that is as long or longer.
+fn head_bytes(start: &[u8]) -> Result<u64, StoreError> {
+    let head = match ww_tape::block_len(start) {
+        Ok(len) => len as u64,
+        Err(ww_tape::BlockError::BadLength(len)) if u64::from(len) > PIECE_HEAD_BYTES_MAX => {
+            let (bytes, max) = (u64::from(len), PIECE_HEAD_BYTES_MAX);
+            return Err(StoreError::Refused(Refused::PieceHeadAboveMax { bytes, max }));
+        }
+        // no head: what the bytes are is said by [head_project]
+        Err(_) => 0,
+    };
+    Ok(if head < HEAD_BYTES_MAX {
+        HEAD_BYTES_MAX
+    } else {
+        head.saturating_add(HEAD_BYTES_MAX)
+    })
+}
 
 /// Where the project at `path` of `files` keeps its pieces: a folder of piece files when `path` is a folder, else its file.
 pub(crate) fn home_at(files: &Arc<dyn StoreFiles>, path: &Path, marks: Marks) -> Home {
@@ -2943,8 +2967,8 @@ fn newest_piece_file(files: &dyn StoreFiles, path: &Path) -> Result<PathBuf, Sto
     files.into_iter().next_back().map(|f| f.path).ok_or(StoreError::Refused(Refused::NotAProject))
 }
 
-/// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]); for
-/// a folder of piece files, from its first piece file's.
+/// The project whose file is at `path`, from its start alone ([ProjectFile::read_id]); for a folder of piece files, from
+/// its first piece file's.
 fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
     file_project_in(&FileSystem, path)
 }
@@ -2953,11 +2977,16 @@ fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
 fn file_project_in(files: &dyn StoreFiles, path: &Path) -> Result<ProjectId, StoreError> {
     use std::io::Read;
     let path = &first_piece_file(files, path)?;
-    let file = files.reader(path).map_err(crate::error::io("open the project file", path))?;
+    let mut file = files.reader(path).map_err(crate::error::io("open the project file", path))?;
     let mut buf = Vec::new();
-    file.take(HEAD_BYTES_MAX)
-        .read_to_end(&mut buf)
-        .map_err(crate::error::io("read the project file's head", path))?;
+    let mut read_to = |len: u64, buf: &mut Vec<u8>| {
+        let more = len.saturating_sub(buf.len() as u64);
+        let read = (&mut file).take(more).read_to_end(buf);
+        read.map_err(crate::error::io("read the project file's head", path))
+    };
+    read_to(HEAD_BYTES_MAX, &mut buf)?;
+    let len = head_bytes(&buf)?;
+    read_to(len, &mut buf)?;
     head_project(&buf)
 }
 
