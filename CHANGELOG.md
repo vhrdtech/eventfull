@@ -243,6 +243,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A judge's mark never counts past an output run left without a close: its input stays for a successor (CORE-277).
 - A word over a hole no longer lies under the label of items beside it (TL-230).
 - A new stream file is synced before its run names it: a power failure no longer stops a reopen (CORE-277).
+- A lane over another PC no longer stays on "loading" when its bytes came while it asked for them (CORE-247).
 - An application that holds a `Store` or its handles compiles and documents at the default `recursion_limit` again (CORE-287).
 - `gather` and `gather_at` gather once more a project an older build gathered, so its opening reads less (CORE-248).
 - An open to write that is refused changes no byte of the project's files (CORE-273).

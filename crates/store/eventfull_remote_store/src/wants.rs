@@ -119,6 +119,11 @@ impl FolderView {
         self.looked.load(Ordering::SeqCst)
     }
 
+    /// [SourceView::answered], with no look noted.
+    pub(crate) fn answers(&self) -> u64 {
+        self.answered.load(Ordering::Acquire)
+    }
+
     fn answer(&self) {
         self.answered.fetch_add(1, Ordering::Release);
     }

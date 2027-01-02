@@ -74,7 +74,20 @@ impl RemoteStoreFile {
 
     /// The bytes of `ranges` that are not here and that `view` did not ask for before, noted as asked for by it now.
     /// `told` is [Views::told](crate::wants::Views::told) from before the look at what is here.
+    ///
+    /// Where some came meanwhile the listeners are told once more: one that looked after the news of them, and before this
+    /// call moved [FolderView::answers], would wait for news that came already.
     fn wanted(&self, view: &FolderView, ranges: &[Range<u64>], told: u64) -> Vec<Range<u64>> {
+        let before = view.answers();
+        let new = self.want(view, ranges, told);
+        if view.answers() != before {
+            self.files.teller.tell_soon();
+        }
+        new
+    }
+
+    /// [Self::wanted], with nobody told.
+    fn want(&self, view: &FolderView, ranges: &[Range<u64>], told: u64) -> Vec<Range<u64>> {
         let new = view.want(self.no, &self.file, ranges, || self.files.views.told() != told);
         if new.is_empty() {
             return new;

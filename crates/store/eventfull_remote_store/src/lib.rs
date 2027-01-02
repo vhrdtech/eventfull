@@ -29,6 +29,7 @@ mod error;
 #[cfg(feature = "fakes")]
 mod fake;
 mod file;
+mod teller;
 mod wants;
 
 use std::any::Any;
@@ -54,6 +55,7 @@ use crate::error::io_error;
 #[cfg(feature = "fakes")]
 pub use crate::fake::{Bell, FakeHome, LONG};
 use crate::file::{InOrder, RemoteStoreFile};
+use crate::teller::Teller;
 use crate::wants::{FolderView, Noted, Views};
 
 /// The files of a [RemoteFolder] as the files of a store that is read; see the [crate docs](crate).
@@ -72,6 +74,8 @@ struct Shown {
     news: Arc<Told>,
     /// Who asked the folder for what
     views: Arc<Views>,
+    /// Tells of what a reader found to have come
+    teller: Teller,
     /// What no other files of the process are numbered by ([Volume::Other])
     number: u64,
 }
@@ -133,7 +137,10 @@ impl RemoteStoreFiles {
             }
         });
         let options = RemoteOptions { on_news: Some(on_news), ..options };
+        let telling = Arc::clone(&news);
+        let teller = Teller::new(move || telling.tell()).map_err(RemoteError::Threads)?;
         Ok(Arc::new(Self(Arc::new(Shown {
+            teller,
             folder: RemoteFolder::open(Noted { transport, views: Arc::clone(&views) }, cache, options)?,
             root: normal(root),
             wait,

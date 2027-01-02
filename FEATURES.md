@@ -1645,6 +1645,7 @@ checked against the code on 3 Dec 2026.
   - `StoreFile::is_here` says whether bytes are here and asks for nothing.
   - A view asks for a byte once for as long as it wants it; the mark `store.remote.ask` counts only what is newly asked.
     `ReadView::answered` moves when something the view lacked came, or the link or the list of files changed.
+    Bytes that came while a view asked for them are told to the listeners once more, on a thread of its own (`teller.rs`).
     Where: `eventfull_remote_store/src/wants.rs`. Tested: `eventfull_remote_store/tests/it/asks.rs`.
   - Open: the checkpoints of a run still written each name the one before alone, so an opening walks them one by one:
     about 100 round trips for 1 GiB. Fewer need a checkpoint that names several older ones, an addition to the format.
