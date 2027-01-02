@@ -266,14 +266,15 @@ impl TimeAxis {
         mode: IdleMode,
         o: &FoldOptions,
     ) -> Result<Self, WindowError> {
-        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
+        let s_per_px = window.span().get() / vp.len_px();
+        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?.for_zoom(s_per_px);
         let anchor = window.anchor();
         let mut axis = Self {
             anchor,
             grid,
             anchor_at: grid.tick(anchor.tick),
             len_px: vp.len_px(),
-            s_per_px: window.span().get() / vp.len_px(),
+            s_per_px,
             mode,
             pieces: Vec::new(),
             folds: Vec::new(),
@@ -289,13 +290,14 @@ impl TimeAxis {
     ///
     /// As [Self::new]; this axis is left as it was.
     pub fn renew(&mut self, clock: &Clock, window: Window, vp: Viewport, idle: &Spans, mode: IdleMode) -> Result<(), WindowError> {
-        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?;
+        let s_per_px = window.span().get() / vp.len_px();
+        let grid = Grid::of(clock).ok_or(WindowError::Overflow)?.for_zoom(s_per_px);
         let anchor = window.anchor();
         self.anchor = anchor;
         self.grid = grid;
         self.anchor_at = grid.tick(anchor.tick);
         self.len_px = vp.len_px();
-        self.s_per_px = window.span().get() / vp.len_px();
+        self.s_per_px = s_per_px;
         self.mode = mode;
         self.fill(clock, &window, idle, &FoldOptions::default());
         Ok(())

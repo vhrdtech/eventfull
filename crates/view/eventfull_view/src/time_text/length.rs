@@ -3,7 +3,7 @@
 
 use std::fmt::{self, Write as _};
 
-use eventfull_time::{Clock, FloatSecs};
+use eventfull_time::{Clock, ExactTicks, FloatSecs};
 use exact_units::format::{Decimals, FIGURE_SPACE, Field, Held, SignPlace, Value};
 use exact_units::prefix::One;
 use exact_units::units::{Hertz, Second};
@@ -11,7 +11,7 @@ use exact_units::{Fixed, Fraction, Prefix, Unit as _};
 
 use super::{DAY_S, HOUR_S, MIN_S};
 use crate::digits::StackText;
-use crate::exact::pow10;
+use crate::exact::{DIGITS_MAX, gcd, group3, pow10};
 use crate::ruler::{APPROX, EXACT_DIGITS_MAX, MINUS, THIN_SPACE, exact_digits, scaled_round};
 
 /// A count of whole seconds.
@@ -118,6 +118,61 @@ pub fn duration_on(clock: &Clock, ticks: i128) -> TimeText {
     }
 }
 
+/// The duration of `d` of `clock`, an exact difference of two points, in the unit that fits it: "1.2 ms" where it is
+/// exactly that, "1.000\u{2009}000\u{2009}000\u{2009}001 ms" a femtosecond more.
+///
+/// `point` is the time one point of the screen covers: it is written to the groups of three decimals of a second that
+/// tell two points apart, without it with every decimal. "~" stands before one that was rounded, as does one whose
+/// decimals do not end, "~333.333 ps". On a clock that counts places, how many.
+pub fn duration_exact(clock: &Clock, d: ExactTicks, point: Option<FloatSecs>) -> TimeText {
+    let (num, den) = d.fraction();
+    let Some(rate) = clock.ticks_per_second() else {
+        let whole = TimeText { counts_places: true, ..duration_of(i128::from(d.floor().0), 1) };
+        return TimeText { rounded: num != 0, ..whole };
+    };
+    let (rate_num, rate_den) = rate.parts();
+    let (secs, rounded) = exact_secs((i128::from(d.floor().0), num, den), (rate_num, rate_den));
+    let text = TimeText { rounded, ..TimeText::new(secs) }.in_full();
+    let Some(point) = point.map(FloatSecs::get).filter(|p| p.is_finite() && *p > 0.0) else {
+        return text;
+    };
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=18 first")]
+    let places = group3((-point.log10()).ceil().clamp(0.0, f64::from(DIGITS_MAX)) as u32);
+    match text.secs.steps(pow10(places), SECOND) {
+        Some((n, exact)) => {
+            let units = if text.secs.is_negative() { -n } else { n };
+            let secs = Secs::Units { units, per_s: pow10(places) };
+            TimeText { secs, rounded: rounded || !exact, ..text }
+        }
+        None => text,
+    }
+}
+
+/// `(whole + num / den)` ticks of a clock of `rate.0 / rate.1` ticks per second, as seconds, and whether they had to be
+/// rounded: a fraction past what `i128` holds loses its last bits, far below an attosecond.
+fn exact_secs((whole, num, den): (i128, u128, u128), (rate_num, rate_den): (u64, u64)) -> (Secs, bool) {
+    let mut shift = 0;
+    loop {
+        let (num, den_cut) = (num >> shift, (den >> shift).max(1));
+        let units = i128::try_from(den_cut).ok().and_then(|d| {
+            let ticks = whole.checked_mul(d)?.checked_add(i128::try_from(num).ok()?)?;
+            let units = ticks.checked_mul(i128::from(rate_den))?;
+            let per_s = d.checked_mul(i128::from(rate_num))?;
+            // the digits that split a second must still fit
+            per_s.checked_mul(pow10(DIGITS_MAX))?;
+            Some((units, per_s))
+        });
+        if let Some((units, per_s)) = units {
+            let common = gcd(units, per_s).max(1);
+            return (Secs::Units { units: units / common, per_s: per_s / common }, shift > 0);
+        }
+        if shift >= u128::BITS - 1 {
+            return (Secs::Float(whole as f64 * rate_den as f64 / rate_num as f64), true);
+        }
+        shift += 1;
+    }
+}
+
 /// A length of time that stands still, written by its `Display`: see [duration].
 #[derive(Debug, Clone, Copy)]
 pub struct TimeText {
@@ -126,6 +181,8 @@ pub struct TimeText {
     form: Form,
     /// Its seconds are places of a clock that counts no time
     counts_places: bool,
+    /// Its seconds are not the value itself: "~" stands before it
+    rounded: bool,
 }
 
 /// How finely a [TimeText] is written.
@@ -150,6 +207,7 @@ impl TimeText {
             sign: SignPlace::WhenNegative,
             form: Form::Card,
             counts_places: false,
+            rounded: false,
         }
     }
 
@@ -192,7 +250,7 @@ impl TimeText {
 
     /// The sign of a length written by hand, after a "~" where it was rounded.
     fn write_sign(self, f: &mut impl fmt::Write, exact: bool) -> fmt::Result {
-        if !exact {
+        if !exact || self.rounded {
             f.write_char(APPROX)?;
         }
         match (self.secs.is_negative(), self.sign) {
@@ -257,6 +315,9 @@ impl TimeText {
                 "{}",
                 field.sign(self.sign_place()).show(&mut Held::new(), Some(self.secs.value()), &Second::EXPR)
             )?;
+            if self.rounded && !t.as_str().starts_with(APPROX) {
+                f.write_char(APPROX)?;
+            }
             return write_by_threes(f, t.as_str());
         }
         let decimals = decimals.unwrap_or(3);
