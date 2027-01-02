@@ -231,7 +231,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Under a keep rule the thread that writes samples syncs and deletes nothing; others do, within bounds (CORE-277).
-- After a power failure, up to 32 pieces or 512 MiB of a track may be lost, named by item numbers (CORE-277).
+- A power failure may take up to 32 pieces or 512 MiB of a track, named by item numbers (CORE-277).
 - **Breaking:** `Speed::times` is gone: `whole` gives whole speeds, `lossy` a factor, `Display` the text (TL-397).
 - **Breaking:** `Speed::magnitude` is gone: `ratio` gives the exact size without the direction (TL-397).
 - **Breaking:** `Command::PlaySlower`; exhaustive matches add it (TL-397).
