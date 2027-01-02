@@ -526,7 +526,6 @@ impl OwnChains {
         self.chains.get_mut(&key).map_or(Ok(None), OwnChain::take_to_write)
     }
 
-    /// Whether pieces of the track `key` are to go now ([Keeping::batch]); false for a chain no longer written.
     /// Whether the track `key` needs a look at what is to go: a batch is due, or a mark of a judge waits for what it made.
     pub(super) fn needs_drop(&mut self, key: OwnKey, now: Tick) -> bool {
         self.change_judges(key, |j| !j.waiting().is_empty()).unwrap_or(false) || self.has_batch(key, now)
@@ -538,6 +537,7 @@ impl OwnChains {
         self.chains.get(&key).map_or((0, None), |c| (c.reached.written, window(c)))
     }
 
+    /// Whether pieces of the track `key` are to go now ([Keeping::batch]); false for a chain no longer written.
     pub(super) fn has_batch(&mut self, key: OwnKey, now: Tick) -> bool {
         let Some(reached) = self.reached(key) else { return false };
         let judges = self.judges_of(key);
