@@ -9,8 +9,11 @@
 //!
 //! The judge reads nothing: it says what to keep and moves its mark behind the writer. A slow one moves at half the rate.
 //!
-//! A push is put in a class by what the store's state says after it, outside its time: `drop` (a `Dropped` entry was
-//! made), `say` (the project file was synced to say how far the memory goes), `cut` (a new piece), `other`.
+//! A push is put in a class, outside its time: `say` (the project file was synced to say how far the memory goes), `drop`
+//! (a `Dropped` entry was made), `say+drop`, `cut` (a new piece and neither), `chunk` (a chunk written and nothing else),
+//! `copy` (the samples went into the open chunk). `say` and `drop` are told by the store's state. A chunk is written every
+//! eighth push. With the window on the disk a cut makes the next piece file; in memory it is every fourth chunk, as the piece
+//! files of a trial showed (4 MiB pieces).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,9 +34,12 @@ type Failed = Box<dyn std::error::Error>;
 const BATCH: usize = 1 << 16;
 /// The length of a kept stretch.
 const STRETCH: Duration = Duration::from_millis(200);
-/// A chunk's sample bytes, the run writer's default; a push that adds more than this and some to what is in memory made a
-/// piece.
+/// A chunk's sample bytes, the run writer's default.
 const CHUNK_BYTES: u64 = 1 << 20;
+/// Pushes that fill one chunk.
+const PUSHES_PER_CHUNK: u64 = CHUNK_BYTES / (BATCH as u64 * 2);
+/// A piece's bytes in memory at most: the store cuts at a 32nd of the window, up to this.
+const MEMORY_PIECE_BYTES_MAX: u64 = 4 << 20;
 
 /// What a run is asked to do.
 #[derive(Debug, Clone)]
@@ -239,47 +245,47 @@ impl Hist {
     }
 }
 
-const CLASSES: [&str; 4] = ["drop", "say", "cut", "other"];
+const CLASSES: [&str; 6] = ["say", "drop", "say+drop", "cut", "chunk", "copy"];
 
 /// What a push did, from what the store says after it.
 struct Seen {
     gone: u64,
     said: u64,
-    in_memory: u64,
+    /// Chunks per piece in memory; None with the window on the disk
+    piece_chunks: Option<u64>,
     /// The next piece file, in a window on the disk
     next: Option<u64>,
     folder: PathBuf,
 }
 
 impl Seen {
-    fn new(folder: PathBuf) -> Self {
-        Self { gone: 0, said: 0, in_memory: 0, next: None, folder }
+    fn new(p: &Params, folder: PathBuf) -> Self {
+        let piece_chunks = (!p.window_on_disk).then(|| (p.window / 32).min(MEMORY_PIECE_BYTES_MAX).div_ceil(CHUNK_BYTES).max(1));
+        Self { gone: 0, said: 0, piece_chunks, next: None, folder }
     }
 
-    /// The class of the push just made: an index into [CLASSES].
-    fn class(&mut self, store: &Store, at: (RunId, TrackId), on_disk: bool) -> usize {
+    /// The class of push number `k`, just made: an index into [CLASSES].
+    fn class(&mut self, store: &Store, at: (RunId, TrackId), k: u64) -> usize {
         let state = store.project().state();
         let (mut gone, mut said) = (0, 0);
         if let Some(keep) = state.runs.get(&at.0).map(|r| &r.keep) {
             gone = keep.holes.get(&at.1).map_or(0, |h| h.iter().map(|h| h.gone.bytes.get()).sum());
             said = keep.in_memory.get(&at.1).map_or(0, |m| m.before);
         }
-        let memory = store.keep_now(at).map_or(0, |n| n.in_memory.get());
-        let cut = if on_disk {
-            self.new_piece()
-        } else {
-            memory > self.in_memory + CHUNK_BYTES + (64 << 10)
+        let chunk = (k + 1).is_multiple_of(PUSHES_PER_CHUNK).then_some(k / PUSHES_PER_CHUNK);
+        let cut = match self.piece_chunks {
+            Some(per) => chunk.is_some_and(|c| c.is_multiple_of(per)),
+            None => self.new_piece(),
         };
-        let class = if gone != self.gone {
-            0
-        } else if said != self.said {
-            1
-        } else if cut {
-            2
-        } else {
-            3
+        let class = match (said != self.said, gone != self.gone) {
+            (true, false) => 0,
+            (false, true) => 1,
+            (true, true) => 2,
+            _ if cut => 3,
+            _ if chunk.is_some() => 4,
+            _ => 5,
         };
-        (self.gone, self.said, self.in_memory) = (gone, said, memory);
+        (self.gone, self.said) = (gone, said);
         class
     }
 
@@ -400,10 +406,10 @@ pub(crate) fn record(p: &Params) -> Result<(), Failed> {
     println!("min  MB/s  behind_ms  rss_MiB  disk_GB  written_GB  prj_MiB  holes  kept  {}", CLASSES.join("  "));
     let (all, named) = std::thread::scope(|scope| {
         let worker = scope.spawn(|| judge(&store, at, p, (&pushed, &is_done)).map_err(|e| e.to_string()));
-        let run = (|| -> Result<[Hist; 4], Failed> {
-            let mut all: [Hist; 4] = Default::default();
-            let mut row: [Hist; 4] = Default::default();
-            let mut seen = Seen::new(folder.clone());
+        let run = (|| -> Result<[Hist; 6], Failed> {
+            let mut all: [Hist; 6] = Default::default();
+            let mut row: [Hist; 6] = Default::default();
+            let mut seen = Seen::new(p, folder.clone());
             let row_batches = (p.samples_in(p.row) / BATCH as u64).max(1);
             let start = Instant::now();
             let (mut row_start, mut behind, mut checked) = (Instant::now(), Duration::ZERO, Instant::now());
@@ -421,7 +427,7 @@ pub(crate) fn record(p: &Params) -> Result<(), Failed> {
                 series.push_samples(&batch)?;
                 let wait = from.elapsed();
                 pushed.store((k + 1) * BATCH as u64, Ordering::Release);
-                row[seen.class(&store, at, p.window_on_disk)].add(wait);
+                row[seen.class(&store, at, k)].add(wait);
                 if checked.elapsed() >= Duration::from_secs(1) {
                     checked = Instant::now();
                     if free(&p.dir)? < p.free {
