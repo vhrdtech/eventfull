@@ -96,6 +96,7 @@ fn write_between(f: &mut fmt::Formatter<'_>, (t, g): (Moment, &Grid), wanted: Op
 /// A time rounded half up to the digits shown, so 59.9996 s reads 0:01:00.000.
 struct Rounded {
     negative: bool,
+    // spirit-level: allow(C0033) exact time past i64 nanoseconds: exact_units stores no i128
     secs: i128,
     frac: i128,
     exact: bool,
