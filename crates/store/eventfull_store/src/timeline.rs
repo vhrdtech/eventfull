@@ -575,7 +575,8 @@ impl TimelineTrack {
         for &(gap, run) in self.gap_holes.iter() {
             let span = match range {
                 Some(q) => match gap.intersect(q) {
-                    Some(s) if !q.is_instant() || gap.contains(q.start()) => s,
+                    Some(s) if q.is_instant() && gap.contains(q.start()) => s,
+                    Some(s) if !s.is_instant() => s,
                     _ => continue,
                 },
                 None => gap,

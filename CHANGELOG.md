@@ -236,6 +236,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A read over a range that only touches a gap no longer tells an empty hole at its edge (CORE-288).
 - Each piece file that could not be deleted stays told in `Undeleted`, whatever other deletes do (CORE-277).
 - A labelled copy of a piece file is never deleted in the piece's place (CORE-277).
 - A run reopened right after its close no longer fails as its old piece files are deleted (CORE-277).
