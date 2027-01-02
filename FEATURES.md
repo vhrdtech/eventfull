@@ -2162,6 +2162,21 @@ checked against the code on 3 Dec 2026.
     the store, the project or a folder's runs behind a trait object that states both. The deepest takes 79 levels, a `Store` 7.
   - Where: `eventfull_store/src/hidden.rs` (`Hidden`, `HiddenArc`).
   - Tested: `crates/fixtures/eventfull_store_consumer/` (compiled and documented at the default limit, every handle at 96).
+- ✅ **CORE-288 lane-items-with-stamps**
+  - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
+    project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.
+  - Each lane has a stamp. Equal stamps of one `LaneItems` mean equal items. An ask names the stamps it holds: a lane whose stamp
+    stands is answered `LaneEnd::Same` and no chunk of it is read, so after a change only lanes it touched are read again.
+  - An answer comes in pages of one version, held for a limited time and number of asks. A page of a version no longer held is
+    refused (`ItemsRefused::VersionGone`). While an ask is held, a compact that removes its runs is refused.
+  - An ask has ranges on up to 1,024 clocks, and a lane is answered by those of its own clock, the one its ticks count in the
+    timeline. Layers on other clocks are mapped to it, or told as a hole where no map leads there. A lane whose clock the ask does
+    not name is answered `LaneEnd::OtherClock` with that clock; a series, grid or bank is `OtherKind`.
+  - Ranges on other clocks do not move a lane's stamp. A lane without a known clock has no items, and its holes are told whole.
+  - Asks, pages and tokens are plain, bounded data, for a contract to carry to another PC.
+  - 📋 Ranges of one clock asked of lanes on others, mapped by the store.
+  - Where: `eventfull_store/src/lane_items/`. Tested: `eventfull_store_ops/src/lanes.rs` (random histories against the timeline),
+    `eventfull_store/tests/it/lane_items.rs`, `layer_clocks.rs`.
 - 🚧 **CORE-277 keep-rules**
   - A track can have a rule by which its old data goes while the run is written, and stretches kept all the same. Setting the rule
     is the permission to remove; no track has one by default. It works in memory and in a project file.

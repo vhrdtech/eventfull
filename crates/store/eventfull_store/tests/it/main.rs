@@ -61,6 +61,7 @@ mod keep_window;
 mod keeps;
 mod kept;
 mod keyed;
+mod lane_items;
 mod last_tick;
 mod late_items;
 mod layer_clocks;

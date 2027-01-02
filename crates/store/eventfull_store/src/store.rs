@@ -209,8 +209,8 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// The next place in the order.
-    fn place() -> u64 {
+    /// The next place in the order: a number given once in a process.
+    pub(crate) fn place() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::AcqRel)
     }
@@ -1390,8 +1390,7 @@ impl Store {
     /// The timeline of the store as of now with the layers of each project in `apart` kept apart
     /// ([LaneTrack](crate::LaneTrack)): each part of a track read as a track of its own ([Timeline::lane]).
     pub fn timeline_apart(&self, apart: &crate::Apart) -> Result<Timeline, StoreError> {
-        let (layers, tracks) = self.inner.kept_layers(apart);
-        Ok(Timeline::new(Arc::clone(&self.inner), layers).keeping(&tracks))
+        Ok(Timeline::now(&self.inner, apart))
     }
 
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in

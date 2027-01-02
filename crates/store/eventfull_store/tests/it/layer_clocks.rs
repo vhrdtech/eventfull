@@ -3,7 +3,8 @@
 
 use eventfull_core::{CallOwned, ClockSpan, DropMapSegment, Ends, EventsDef, PutMapSegment, RunId, RunRecordOwned};
 use eventfull_store::{
-    Aborted, CloseAs, Covered, Missing, Owner, RunOptions, RunRefused, Stale, Store, StoreError, StoreOptions, TrackState,
+    Aborted, Apart, ClockRanges, CloseAs, Covered, HoleWhy, ItemsAsk, LaneAsk, LaneEnd, LaneItemsLimits, LaneRanges, LaneTrack, Missing,
+    Owner, RunOptions, RunRefused, Stale, Store, StoreError, StoreOptions, TrackState,
 };
 use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
@@ -290,5 +291,65 @@ fn a_result_stays_current_when_a_later_take_brings_its_own_clock(b) {
         .call(CallOwned::DropMapSegment(DropMapSegment { from: DEV, to: HOST, a0: Tick(0), from_run: None, to_run: None }))
         .expect("drop the segment");
     assert_eq!(crate::timeline::whys(&store, "result"), [Stale::OtherClock { clock: HOST }], "not comparable without a route");
+}
+}
+
+on_both! {
+/// One ask with ranges on two clocks: each lane is read over those of its own clock, a lane whose layers are on both over those
+/// of the track's, its other layers mapped (CORE-288).
+fn lanes_on_two_clocks_are_answered_by_one_ask(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
+    place_dev(&store, SHIFT);
+    let on_dev = write(&store, 1, DEV, &[(0, 1), (10, 11), (20, 21)]);
+    let on_host = write(&store, 2, HOST, &[(10, 11), (500, 501)]);
+    put(&store, on_dev, None);
+    put(&store, on_host, Some(ClockSpan { clock: HOST, span: span(10, 600) }));
+    let lanes = store.lane_items(LaneItemsLimits::default());
+    let merged = LaneTrack::of(track_id());
+    let pinned = LaneTrack { run: Some(on_dev), ..merged };
+    let unknown = LaneTrack::of(eventfull_core::TrackId(77));
+    let now = exact_units::Nanos::new(0);
+    let ask = |stamps: [Option<_>; 3], of: &[(ClockKey, TickSpan)]| {
+        let asked = [merged, pinned, unknown].into_iter().zip(stamps).map(|(lane, stamp)| LaneAsk { lane, stamp }).collect();
+        let ranges = of.iter().map(|(clock, span)| ClockRanges { clock: *clock, ranges: vec![*span] }).collect();
+        let page = lanes.ask(&ItemsAsk { lanes: asked, apart: Apart::new(), ranges: LaneRanges::Of(ranges) }, now).expect("answered");
+        assert_eq!(page.next, None);
+        <[_; 3]>::try_from(page.parts).expect("three lanes")
+    };
+    let starts = |p: &eventfull_store::LanePart| p.items.iter().map(|i| (i.start, i.run())).collect::<Vec<_>>();
+    let whole = |p: &eventfull_store::LanePart| match p.end {
+        Some(LaneEnd::Whole(stamp)) => Some(stamp),
+        ref end => panic!("not whole: {end:?}"),
+    };
+
+    let (host, dev) = ((HOST, span(400, SHIFT + 15)), (DEV, span(5, 15)));
+    let first = ask([None; 3], &[host, dev]);
+    assert_eq!(starts(&first[0]), [(500, on_host), (SHIFT, on_dev), (SHIFT + 10, on_dev)]);
+    let (items, _) = read(&store, Some(host.1));
+    assert_eq!(first[0].items.iter().map(|i| (i.start, i.end, i.run())).collect::<Vec<_>>(), items, "as the timeline reads");
+    assert_eq!(starts(&first[1]), [(10, on_dev)], "the device's ticks");
+    assert_eq!([&first[0], &first[1], &first[2]].map(|p| p.clock), [Some(HOST), Some(DEV), None]);
+
+    // ranges on a clock that is not the lane's do not move its stamp, and those on its own do
+    let stamps = [0, 1, 2].map(|n| whole(&first[n]));
+    let same = |n: usize| Some(LaneEnd::Same(stamps[n].expect("whole")));
+    let other = ask(stamps, &[host, (DEV, span(15, 25)), (ClockKey(9), span(0, 9))]);
+    assert_eq!((&other[0].end, &other[2].end), (&same(0), &same(2)));
+    assert_ne!(whole(&other[1]), stamps[1]);
+    assert_eq!(starts(&other[1]), [(20, on_dev)]);
+
+    // a clock left out is named by the lanes on it; one named twice has both its ranges
+    let alone = ask(stamps, &[dev]);
+    assert_eq!((&alone[0].end, &alone[1].end), (&Some(LaneEnd::OtherClock { clock: HOST }), &same(1)));
+    let twice = ask([None; 3], &[(DEV, span(15, 25)), (DEV, span(0, 2))]);
+    assert_eq!(starts(&twice[1]), [(0, on_dev), (20, on_dev)]);
+
+    // without the map the layer on the other clock is a hole that names its clock
+    store.call(CallOwned::DropMapSegment(DropMapSegment { from: DEV, to: HOST, a0: Tick(0), from_run: None, to_run: None })).expect("dropped");
+    let apart = ask(stamps, &[host, dev]);
+    whole(&apart[0]);
+    let why = HoleWhy::Missing(Missing::OtherClock { clock: DEV });
+    assert!(apart[0].holes.iter().any(|h| h.layer == on_dev && h.why == why), "{:?}", apart[0]);
 }
 }

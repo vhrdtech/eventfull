@@ -1033,7 +1033,12 @@ impl TrackVerdicts {
 
     /// Whether some chunk of the track may be bad: false only when none is.
     pub(crate) fn any_bad(&self) -> bool {
-        self.bad.load(Ordering::Acquire) > 0
+        self.bad_chunks() > 0
+    }
+
+    /// Chunks of the track found bad so far: it only grows.
+    pub(crate) fn bad_chunks(&self) -> u32 {
+        self.bad.load(Ordering::Acquire)
     }
 
     /// The verdict of the chunk starting at `first_item`, unverified when it has no cell: no cell is given.

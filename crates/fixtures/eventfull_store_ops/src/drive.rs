@@ -75,6 +75,8 @@ pub enum Mismatch {
         track: usize,
         why: String,
     },
+    /// The items of lanes are not the timeline's, or a stamp stood for others.
+    Lanes { backing: Backing, why: String },
     /// A compact of named runs did other than the model, or freed less than was told.
     Compact { backing: Backing, why: String },
     /// A read gave items out of order of start, or a hole.
@@ -104,6 +106,7 @@ pub(crate) struct Driver {
     dir: tempfile::TempDir,
     /// Spills made
     spills: u32,
+    asker: crate::lanes::LaneAsker,
 }
 
 /// The run options of every driven run: deterministic, small chunks, a reorder window of one item.
@@ -170,9 +173,9 @@ pub(crate) fn track_def(run: usize, track: usize, (number, clock): (u32, u32), s
 impl Driver {
     /// Close the store and hold its file's state against its entries; nothing of a memory store never spilled.
     pub(crate) fn check_state(self) -> Result<(), Mismatch> {
-        let Self { backing, store, runs, dir, .. } = self;
+        let Self { backing, store, runs, dir, asker, .. } = self;
         let failed = |error| Mismatch::Open { backing, error: Box::new(error) };
-        drop(runs);
+        drop((runs, asker));
         let path = match backing {
             Backing::File => dir.path().join("p.wwt"),
             Backing::Memory => match store.spilled_to() {
@@ -202,7 +205,8 @@ impl Driver {
                 Store::memory(options, bound).map_err(open)?
             }
         };
-        Ok(Self { backing, store, runs: Vec::new(), dir, spills: 0 })
+        let asker = crate::lanes::LaneAsker::new(&store, 4);
+        Ok(Self { backing, store, runs: Vec::new(), dir, spills: 0, asker })
     }
 
     /// Apply `op`, as the model applied it, and check what it reads against `model`.
@@ -218,7 +222,10 @@ impl Driver {
             Applied::Reopen { run } => self.reopen(*run).map_err(refused),
             Applied::Cut => self.store.cut().map_err(refused),
             Applied::Snapshot => self.snapshot(model),
-            Applied::Read => self.read(model),
+            Applied::Read => {
+                self.read(model)?;
+                self.asker.check(&self.store, &[]).map_err(|why| Mismatch::Lanes { backing, why })
+            }
             Applied::Spill => self.spill().map_err(refused),
             Applied::CompactRuns { run, also, both } => self.compact_runs(*run, *also, *both),
             Applied::CompactRunsRefused { run } => self.compact_refused(*run),

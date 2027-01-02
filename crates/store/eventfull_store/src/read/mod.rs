@@ -1796,6 +1796,13 @@ impl<P: PieceSources> ChainReader<P> {
         Ok((read.timeline.clone(), read.damage.clone()))
     }
 
+    /// Parts of events track `track` that reads found bad so far, chunks and blocks of puts: it only grows while the reader
+    /// lives.
+    pub(crate) fn faults_found(&self, track: TrackId) -> u64 {
+        let chunks = self.verdicts.track_in(self.run, self.generation, track).bad_chunks();
+        u64::from(chunks) + self.lost_found() as u64
+    }
+
     /// Reads of series track `track` by its chunks' verdicts: summaries, checks and verify ([SeriesReads]).
     pub fn series_reads(&self, track: TrackId) -> Result<SeriesReads<'_, P>, StoreError> {
         self.series_def(track)?;

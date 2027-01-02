@@ -27,6 +27,7 @@ use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes as ByteCount;
 
 use crate::drive::{Backing, host, record, track_def};
+use crate::lanes::LaneAsker;
 
 /// Most items one [WindowOp::Push] pushes.
 pub const WINDOW_PUSH_MAX: u8 = 128;
@@ -222,6 +223,7 @@ struct Check {
     backing: Backing,
     /// None while the store is opened again
     open: Option<Store>,
+    asker: LaneAsker,
     run: RunId,
     track: TrackId,
     writer: Option<(StoreWriter, EventsWriter)>,
@@ -311,6 +313,7 @@ impl Check {
         Ok(Self {
             dir,
             backing,
+            asker: LaneAsker::new(&store, 20_000),
             open: Some(store),
             run: w.id(),
             track: eventfull_store::describe::track_def_id(&def),
@@ -353,7 +356,9 @@ impl Check {
         self.close_run()?;
         self.judges.iter_mut().for_each(|j| j.handle = None);
         self.open.take().expect("open").close()?;
-        self.open = Some(Store::open(&self.path(), StoreOptions::deterministic())?);
+        let store = Store::open(&self.path(), StoreOptions::deterministic())?;
+        self.asker = LaneAsker::new(&store, 20_000);
+        self.open = Some(store);
         self.reopen_run()
     }
 
@@ -644,7 +649,8 @@ impl Check {
             items.missing = missing;
         }
         self.held_before = held;
-        Ok(())
+        let store = self.open.as_ref().expect("open between the operations");
+        self.asker.check(store, &[])
     }
 
     /// Read `store`: every item that did not go once, as pushed, and no other; all of them, or those that are sealed.

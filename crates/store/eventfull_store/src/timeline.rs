@@ -73,7 +73,7 @@ use crate::write::backfill_run;
 pub(crate) const NESTED_BACKFILL_DEPTH_MAX: u8 = 4;
 
 /// Whether a layer's run gives the track's items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrackState {
     Present,
     /// The run gives its items, but backfill run `backfill` of it doesn't: late items may be missing.
@@ -101,7 +101,7 @@ impl TrackState {
 }
 
 /// Why a run gives nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Missing {
     /// Its folder is gone: collected, removed, or never in this run root.
     Gone,
@@ -612,6 +612,40 @@ impl TimelineTrack {
         })
     }
 
+    /// Tells `h` which items and holes its reads give, `stamp_of` the state of a run's files: two tracks of one identity that
+    /// tell the same give the same, but for what reads find bad ([Self::faults]).
+    pub(crate) fn mark(&self, stamp_of: impl Fn(RunId) -> Stamp, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        (self.clock, &self.owned, &self.gap_holes, self.runs.len()).hash(h);
+        for r in &self.runs {
+            (r.run, r.state, &r.evicted, &r.dropped, r.sources.len()).hash(h);
+            let route = r.route().map(|m| (m.from(), m.to(), m.segments(), m.is_one_way()));
+            route.hash(h);
+            for s in &r.sources {
+                s.mark(stamp_of(s.run()), h);
+            }
+        }
+    }
+
+    /// Parts of its runs that reads found bad so far: it only grows while the track is held.
+    pub(crate) fn faults(&self) -> u64 {
+        self.runs.iter().flat_map(|r| &r.sources).map(Source::faults).sum()
+    }
+
+    /// Whether its items are samples, cells or levels, which no [cursor](Self::cursor) gives: a series, a grid or a bank in
+    /// one of its runs.
+    pub(crate) fn has_other_than_items(&self) -> bool {
+        self.runs.iter().any(|r| r.state.reads() && (r.series.is_some() || r.apart.is_some()))
+    }
+
+    /// Whether one read over ticks `from..to` with what lies around them reads no more chunks than two reads around them.
+    pub(crate) fn reads_over(&self, from: Tick, to: Tick) -> bool {
+        let gives = self.runs.iter().filter(|r| r.state.gives());
+        !gives
+            .into_iter()
+            .any(|r| r.route().is_some() || r.sources.iter().any(|s| s.starts_part_in(from.0, to.0)))
+    }
+
     /// Every item and hole of `range` collected: a [Self::cursor] read to its end. For a bounded range; a read of a
     /// large track takes [Cursor::next_batch] steps.
     pub fn items(self: &Arc<Self>, range: Option<TickSpan>) -> Result<TimelineItems, StoreError> {
@@ -806,6 +840,12 @@ impl core::fmt::Debug for Timeline {
 }
 
 impl Timeline {
+    /// The timeline of `inner` as of now, the layers of each project in `apart` kept apart.
+    pub(crate) fn now(inner: &Arc<Inner>, apart: &crate::Apart) -> Self {
+        let (layers, tracks) = inner.kept_layers(apart);
+        Self::new(Arc::clone(inner), layers).keeping(&tracks)
+    }
+
     pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
         let marks = inner.marks();
         Self {
@@ -1092,6 +1132,17 @@ impl Timeline {
             runs,
             read_alloc_bytes_max: self.inner.options.read_alloc_bytes_max,
         }))
+    }
+
+    /// Run `run` alone as a track of its own ([Self::run_track]), the stretches it recorded nothing over told as holes.
+    pub(crate) fn pinned_track(&self, run: RunId, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
+        let mut t = self.run_track(run, track)?;
+        let gaps: Vec<TickSpan> = t.runs.iter().flat_map(|r| r.gaps_in(t.clock, every_tick(), false)).collect();
+        if !gaps.is_empty() {
+            let t = Arc::get_mut(&mut t).expect("a track just made is held once");
+            t.gap_holes = gaps.into_iter().map(|g| (g, run)).collect();
+        }
+        Ok(t)
     }
 
     /// The holes of run `run` alone on `track` its entries say, ticks of the run's clock, in order: where it recorded

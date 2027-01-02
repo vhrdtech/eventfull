@@ -522,6 +522,51 @@ impl Source {
         }
     }
 
+    /// Tells `h` which items it holds, `stamp` the state of its run's files: two sources of a run's track that tell the same
+    /// hold the same items, but for what reads find bad ([Self::faults]).
+    pub(crate) fn mark(&self, stamp: Stamp, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        let Stamp(closes, pruned, compacts, dropped, _, renewals) = stamp;
+        (self.run(), closes, pruned, compacts, renewals).hash(h);
+        match self {
+            // its own version counts what was dropped of it, `dropped` what was of any track of the run
+            Self::Snap { track, .. } => {
+                0u8.hash(h);
+                track.mark(h);
+            }
+            Self::Chain { order, unsealed, suspect, state, .. } => {
+                1u8.hash(h);
+                let last = order.chunks.last().map(ChunkTicks::ticks);
+                (dropped, order.chunks.len(), order.end, last).hash(h);
+                unsealed.as_ref().map(|(first, open)| (*first, open.len())).hash(h);
+                suspect.hash(h);
+                state.as_deref().map(|p| (p.len(), p.extent())).hash(h);
+            }
+        }
+    }
+
+    /// Parts of it that reads found bad so far: it only grows while the source lives.
+    pub(crate) fn faults(&self) -> u64 {
+        match self {
+            Self::Snap { track, .. } => u64::from(track.sealed.bad_chunks()),
+            Self::Chain { index, track, .. } => index.reader.chain_of(*track).faults_found(*track),
+        }
+    }
+
+    /// Whether a sealed chunk or a put of it starts from tick `from` to before tick `to` of its own clock: what a read over
+    /// both sides reads in vain.
+    pub(crate) fn starts_part_in(&self, from: i64, to: i64) -> bool {
+        fn starts_in<C: ChunkTicks>(order: &ChunkOrder<C>, from: i64, to: i64) -> bool {
+            let at = order.chunks.partition_point(|c| c.ticks().0 < from);
+            order.chunks.get(at).is_some_and(|c| c.ticks().0 < to)
+        }
+        let chunk = match self {
+            Self::Snap { track, .. } => starts_in(&track.sealed.by_start(), from, to),
+            Self::Chain { order, .. } => starts_in(order, from, to),
+        };
+        chunk || self.state_from(from).is_some_and(|put| put < to)
+    }
+
     /// The most sealed chunks of this source whose starts share one tick ([ChunkOrder::depth]).
     pub(crate) fn overlap_depth(&self) -> usize {
         match self {

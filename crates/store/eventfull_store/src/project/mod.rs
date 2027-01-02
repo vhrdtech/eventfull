@@ -1303,7 +1303,9 @@ impl ProjectInner {
     /// Offer the model of `project`, which this project rests on or references, again as it is now: its file was
     /// read on.
     pub(crate) fn offer_again(&self, project: ProjectId, model: Arc<ProjectModel>) {
-        self.lock().model.offer(project, Some(model));
+        // the version moves before anyone sees the model so
+        let mut w = self.lock();
+        w.model.offer(project, Some(model));
         self.note_touched(Touched::all());
     }
 

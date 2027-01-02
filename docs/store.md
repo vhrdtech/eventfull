@@ -42,6 +42,29 @@ flowchart TB
 `Store::timeline` merges the layers on read, and `Timeline::coverage` says which run owns each sub-range. A layer
 whose data is missing still owns its range. A hole therefore shows as a hole and does not fall back to older data.
 
+## Items of several lanes
+
+`Store::lane_items` gives a `LaneItems`, which answers one question for the items of many lanes over a list of ranges. The
+answer is of one version of the project and holds what the timeline of that moment gives, holes included. Ranges name their
+clock, and one question may have ranges on several: each lane is read over those of its own clock.
+
+Each lane's answer ends with a stamp. An application keeps the items with their stamps, and names the stamps when it asks
+again. A lane whose stamp still stands is answered `LaneEnd::Same`, and no chunk of it is read. Stamps compare only between
+answers of the same `LaneItems`.
+
+```rust,ignore
+let lanes = store.lane_items(LaneItemsLimits::default());
+let mut page = lanes.ask(&ask, now)?;
+loop {
+    take(&page.parts);
+    let Some(next) = page.next else { break };
+    page = lanes.page(&next, now)?;
+}
+```
+
+All pages of an answer are of its version, also when runs are written or put between them. The version is held for a limited
+time. A page asked for later is refused as `ItemsRefused::VersionGone`, and the question is asked anew.
+
 ## Entries
 
 Each call on the project is an entry on the project's track, or on a run's facts track. It records:
