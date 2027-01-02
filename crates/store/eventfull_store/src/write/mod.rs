@@ -275,6 +275,7 @@ impl RunOptions {
                 bytes: exact_units::Bytes::new(PIECE_BYTES_DEFAULT),
                 chunks: exact_units::Count::new(0),
                 interval: None,
+                carry_multiple: 0,
             },
             chunk_items: CHUNK_ITEMS_MAX,
             chunk_bytes: CHUNK_BYTES_DEFAULT,

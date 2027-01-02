@@ -379,6 +379,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         bytes: exact_units::Bytes::new(16 << 20),
         chunks: exact_units::Count::new(0),
         interval: None,
+        carry_multiple: 0,
     };
     events_one(scratch, "events, one handle, live, pieces of 16 MiB", RunOptions { cut: cuts, ..live() }, n)?;
     events_many(scratch, 4, n)?;

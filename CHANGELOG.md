@@ -230,6 +230,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- **Breaking:** ww_tape 0.38.0: `CutPolicy` has a new field `carry_multiple`; literals add it (CORE-296).
+- A project file's piece grows past its cut size until it holds as much new data as it carries (CORE-296).
 - Under a keep rule the thread that writes samples syncs and deletes nothing; others do, within bounds (CORE-277).
 - A power failure may take up to 32 pieces or 512 MiB of a track, named by item numbers (CORE-277).
 - **Breaking:** `Speed::times` is gone: `whole` gives whole speeds, `lossy` a factor, `Display` the text (TL-397).
@@ -322,6 +324,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A project file with a cut size below what each piece carries no longer cuts at nearly each call (CORE-296).
 - A selected lane on a mapped clock with data before the view's zero no longer hangs the app (TL-396).
 - A drop under a keep rule no longer takes longer the longer the run is (CORE-277).
 - A missing piece file reads as lost after a reopen to write, no longer as let go of (CORE-277).

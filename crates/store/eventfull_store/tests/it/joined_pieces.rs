@@ -210,8 +210,8 @@ fn a_cut_that_stays_carries_what_the_old_piece_held() {
     let held = |piece: Vec<u8>| definitions_in(piece).len();
     let most = common::pieces_of(&path).into_iter().map(held).max().expect("pieces");
     let mut project = never();
-    // each old piece is full
-    project.cut.bytes = Bytes::new(1);
+    // each old piece is full: by its chunks, as a cut by bytes waits for as much new data as the piece carries
+    project.cut.chunks = exact_units::Count::new(1);
     let store = Store::open(&path, StoreOptions { project, ..StoreOptions::deterministic() }).expect("a store");
     store.delete_run(runs[3]).expect("hidden");
     let (told, freed) = told_and_freed(&store, runs[3]);

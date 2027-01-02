@@ -2254,10 +2254,22 @@ checked against the code on 3 Dec 2026.
     again from the tracks: they don't say which runs are closed, nor their paths, puts and actors.
   - Where: `eventfull_store/src/project/pieces.rs` (`trim_leaves_a_project`), `project/mod.rs` (`read_chain`).
   - Tested: `eventfull_store/tests/it/long_heads.rs`, `state_kills.rs`.
-- 📋 **CORE-296 small-cut-growth**
-  - A project file whose cut size is below what a piece carries over gets a new piece at nearly each call: 200 passes of 24 tracks
-    with a cut of 1 MB made 3,383,507,854 bytes, about 21 MB in one piece.
-  - To do: what a piece carries over must not bring the next cut. At which size the default of 64 MiB is reached is not measured.
+- ✅ **CORE-296 small-cut-growth**
+  - A project file whose cut size was below what a piece carries over got a new piece at nearly each call: 200 passes of 24 tracks
+    with a cut of 1 MB made 3.4 GB, 21 MB in one piece. Now 35 MB in 8 pieces, and 44 MB in 13 with a cut of 256 KiB.
+  - The cause was ww_tape's count: the second copies of what a piece carries counted as data and filled the cut size. They
+    count up to half of it now (ww_tape WRITE-1).
+  - A project file is cut by bytes only once its piece holds as much new data as it carries (`CutPolicy::carry_multiple`, at least
+    1 there), so cuts about double the file at most, however small the size. A compact keeps old cuts by the same rule.
+  - The price: such a piece grows past the cut size, and an open after a stopped writer reads that much. Pieces in memory, stream
+    files and the pieces under a keep rule keep to their size.
+  - Measured: the carry takes about 2 KB per run and 0.65 KB per track of a run. It reaches the 64 MiB of
+    `PROJECT_CUT_BYTES_DEFAULT` at about 3,300 passes of 24 tracks (6,600 runs), 950 of 100 tracks or 270 of 400 tracks. These
+    are extrapolated from 25 to 400 passes, where it grows in proportion.
+  - Left: a file opened again counts no carry (ww_tape WRITE-25), so with a carry above the cut size each opening brings one cut.
+    100 passes of 24 tracks opened every 2 passes, cut at 64 KiB, take 42 MB, 7.9 MB in one piece.
+  - Where: `eventfull_store/src/project/mod.rs` (`ProjectOptions::file_cut`), `old_cuts.rs`.
+  - Tested: `eventfull_store/tests/it/small_cut.rs` (at most twice the bytes of one piece, written and compacted).
 - 🚧 **CORE-295 folder-open-time**
   - ✅ The clock names ask every run of a folder; the pieces' indexes are held until the last run is answered. Above
     `PROJECT_INDEXES_BYTES_MAX` the process let each index go before the next run asked for it, and read all again per run.

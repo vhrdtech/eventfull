@@ -248,6 +248,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
                 bytes: exact_units::Bytes::new(cut),
                 chunks: exact_units::Count::new(0),
                 interval: None,
+                carry_multiple: 0,
             },
             ..RunOptions::deterministic()
         };
