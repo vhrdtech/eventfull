@@ -2039,7 +2039,7 @@ checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 [[package]]
 name = "ve_chart"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "exact_units",
  "libm",
@@ -2049,7 +2049,7 @@ dependencies = [
 [[package]]
 name = "ve_ruler"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#6dd7509248fe410c44f224640658b94dff7daa98"
+source = "git+https://github.com/vhrdtech/vhrd_egui#0287b8bc4b1d1dccd428794c4f26e6e179ac2e35"
 dependencies = [
  "exact_units",
  "libm",
