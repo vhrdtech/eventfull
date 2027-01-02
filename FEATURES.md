@@ -2270,7 +2270,7 @@ checked against the code on 3 Dec 2026.
     `eventfull_core/src/keep_overview.rs`, `eventfull_store/src/project/overview_make.rs`, `overview.rs`.
   - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_kills.rs`: a stop after each operation on the files, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
-    the overview: `eventfull_store/tests/it/overview.rs`;
+    the overview: `eventfull_store/tests/it/overview.rs`, `eventfull_gpu/tests/it/overview.rs`;
     `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
     `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`, `keep_around.rs`; `WindowOp` (judges too)
     and `BankOp` under a rule.
@@ -4317,6 +4317,9 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-395 keep-rules-in-lanes**
   - What a keep rule (CORE-277) does to a track, in its lane. A track without a rule looks as before.
   - A hole says why the data went, each reason with its own pattern, word and card: past the window, not judged, no room to keep, and kept but let go for a newer stretch. A crossed hatch has its lines twice as far apart, so it covers no more than the others. The card gives the rule's limit and names the judges that were behind.
+  - Under the hatch of a hole lies what is left of its data, pale: of a series the band its samples lay in with the line of their mean, of items bars as high as a histogram's. The hole's word adds "overview only". The card says that the data is gone and only its overview is left, with how many of all items or samples were there and what the samples lay between.
+  - The lane's range leaves room for what went, also a range lanes share. It follows the window or the track as before; a range set by hand stays. Angles that wrap draw no mean. Where the hole says it, the lane leaves out the older count of items dropped.
+  - Open: lanes of states, icons, packets and of a number of each item draw no overview.
   - While the track is recorded a fine line stands where its window ends. Its card says that older data goes next.
   - A thin bar lies over each kept stretch, at the lane's near edge. Its card says who asked, for which item and why. A click goes to the item, or to the stretch where it is for none. A right click opens a menu: go to the item, let the stretch go.
   - The lane's head has a sign while a rule is in force, in the warning colour where something needs a look: a judge past half of its wait, data gone unseen, the recording stopped, kept data at its limit, stretches refused. Its card has the settings and the numbers of `Store::keep_now`, its menu keeps what just happened.
@@ -4324,8 +4327,8 @@ checked against the code on 3 Dec 2026.
   - Of several runs, or more than 256 tracks of one, each has an entry of its own, so as many undos.
   - Bars that lie closer than a point are drawn as one: the shapes are bounded by the lane's length, not by the stretches. A lane's rule and stretches are read four times a second at most.
   - Limits: a lane with other tracks laid over it shows what its own track keeps; a lane that shows another run for a while shows none. The sign has no room on a narrow head, whose card says it instead.
-  - Where: `eventfull_view/src/holes.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.
-  - Tested: `eventfull_view/tests/it/holes.rs`, the unit tests of `keep/`; `eventfull_gpu/tests/it/holes.rs`; `eventfull_timeline/tests/ui/keep.rs`; `eventfull_store/tests/it/kept.rs`.
+  - Where: `eventfull_view/src/holes.rs`, `gone.rs`, `no_data/`, `keep/`; `eventfull_timeline/src/holes.rs`, `widget/keep.rs`, `widget/thing/keep.rs`, `head/mod.rs`; `eventfull_store/src/kept.rs`.
+  - Tested: `eventfull_view/tests/it/holes.rs`, the unit tests of `keep/`; `eventfull_gpu/tests/it/holes.rs`, `overview.rs`; `eventfull_timeline/tests/ui/keep.rs`; `eventfull_store/tests/it/kept.rs`.
 - ✅ **TL-203 event-icons**
   - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.

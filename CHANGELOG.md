@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
 - `Dropped::overview` and `KeepRefusal::BadOverview`, core wire `w4.30`; literals and exhaustive matches add them (CORE-277).
+- A lane draws the overview of dropped data pale under its hole; word and card say so (TL-395).
+- `HoleMark::has_overview`, `EventLane::gone` and `SeriesLane::gone`; code that builds a `HoleMark` states it (TL-395).
 - **Breaking:** `Change::Project` has `tracks`, those its calls touched; code that builds or compares one states them (CORE-286).
 - **Breaking:** `Change` is no longer `Copy`: match on a reference or clone it (CORE-286).
 - `TouchedTracks` names up to `TOUCHED_TRACKS_MAX` tracks, else all; `ProjectModel::touched` gives those of an entry (CORE-286).

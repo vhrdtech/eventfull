@@ -220,7 +220,7 @@ fn a_card_without_data_says_its_state_the_stretch_and_why() {
     let run = RunId { record: [1; 16], nonce: 0 };
     let span = TickSpan::new(Tick(3_100 * MS), Tick(3_700 * MS)).expect("ordered");
     let hole = Hole { layer: run, run, span, why: HoleWhy::Pruned };
-    let mark = HoleMark { along: (0.0, 1.0), span, hole, joined: 2 };
+    let mark = HoleMark { along: (0.0, 1.0), span, hole, joined: 2, has_overview: false };
     for mode in MODES {
         let (h, frame) = drawn(mode, move |ui, theme, on| {
             card::no_data(ui, theme, &NoDataCard::hole(&mark, false), (on, theme.colors.ink));

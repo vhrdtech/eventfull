@@ -272,6 +272,7 @@ fn hole(why: HoleWhy, span: TickSpan, joined: u32) -> HoleMark {
         span,
         hole: Hole { layer: run, run, span, why },
         joined,
+        has_overview: false,
     }
 }
 

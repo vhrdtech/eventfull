@@ -7,7 +7,9 @@
 //! be kept. The surface provider draws the look; `paint_words` names it
 //! with the word of [Absence].
 
-use egui::{Color32, Painter, Pos2, Rect, Vec2};
+use std::sync::Arc;
+
+use egui::{Color32, Galley, Painter, Pos2, Rect, Vec2};
 use eventfull_view::absence::Absence;
 use eventfull_view::holes::{HoleKind, HoleMark};
 use eventfull_view::{DroppedMark, Orientation};
@@ -65,6 +67,9 @@ pub fn reach(mark: &HoleMark) -> (f64, f64) {
     (mark.along.0, mark.along.1.max(mark.along.0 + HOLE_MIN_PX))
 }
 
+/// What follows the word of a hole whose lane draws what is left of its data: nothing there is a sample or an item.
+const OVERVIEW_ONLY: &str = " \u{b7} overview only";
+
 /// Room kept on each side of a hole's word, in points.
 const WORD_INSET_PX: f32 = 4.0;
 
@@ -84,15 +89,22 @@ pub(crate) fn paint_words(
         }
         let l = look(&theme.colors, m.kind());
         let r = f.rect(m.along.0, m.along.1, 0.0, f.thick());
-        let galley = painter.layout_no_wrap(l.word.to_owned(), theme.tick_font(), theme.colors.ink3);
+        let galley = |word: String| painter.layout_no_wrap(word, theme.tick_font(), theme.colors.ink3);
+        let long = m.has_overview.then(|| galley(format!("{}{OVERVIEW_ONLY}", l.word)));
         let room = match f.o {
             Orientation::Horizontal => r.width(),
             Orientation::Vertical => r.height(),
         };
-        if galley.size().x + 2.0 * WORD_INSET_PX > room || galley.size().y > r.height().min(r.width()) {
-            continue;
-        }
-        let Some(centre) = clear_of(labels.clone(), (r, f.o), galley.size()) else {
+        // the longer words lie across a lane whose time runs down: its width is their room
+        let across = r.width();
+        let placed = |galley: Arc<Galley>, room: f32| {
+            let size = galley.size();
+            if size.x + 2.0 * WORD_INSET_PX > room || size.y > r.height().min(r.width()) {
+                return None;
+            }
+            clear_of(labels.clone(), (r, f.o), size).map(|centre| (galley, centre))
+        };
+        let Some((galley, centre)) = long.and_then(|g| placed(g, across)).or_else(|| placed(galley(l.word.to_owned()), room)) else {
             continue;
         };
         let at = centre - galley.size() / 2.0;

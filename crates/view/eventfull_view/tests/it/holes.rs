@@ -76,7 +76,13 @@ fn every_kind() -> Vec<Hole> {
 /// The card of a hole that a keep rule left for `why`, `joined` more joined to it.
 fn card_of(why: KeepHoleWhy, joined: u32) -> (HoleMark, NoDataCard<'static>) {
     let hole = dropped(S, 2 * S, why);
-    let mark = HoleMark { along: (0.0, 1.0), span: hole.span, hole, joined };
+    let mark = HoleMark {
+        along: (0.0, 1.0),
+        span: hole.span,
+        hole,
+        joined,
+        has_overview: false,
+    };
     (mark, NoDataCard::hole(&mark, false))
 }
 

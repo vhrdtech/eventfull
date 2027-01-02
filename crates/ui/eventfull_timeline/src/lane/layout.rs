@@ -920,6 +920,7 @@ fn lay_out_events(
     lane_bins.rows = rows;
     walked?;
     laid?;
+    readers.event_gone((store, facts), (axis, clock, map), ask.scale, lane);
     Ok(())
 }
 

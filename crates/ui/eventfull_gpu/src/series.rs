@@ -38,13 +38,15 @@ const DOT_STROKE_PX: f32 = 1.2;
 /// stripe past the read bound. A layer over others (`layer`'s index past 0) draws in the colours past theirs and
 /// leaves the zero lines and the cursor's line to the host.
 pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (drawn, layer): (&SeriesLane, Layer), ppp: f32) {
-    events::holes(b, f, theme, &drawn.holes, ppp);
+    let colour = |channel: usize| layer_colour(theme, layer, channel, &drawn.axes);
+    let mut bands = |b: &mut Batch| gone(b, (f, clip, ppp), drawn, &colour);
+    let left: Option<&mut dyn FnMut(&mut Batch)> = if drawn.gone.is_empty() { None } else { Some(&mut bands) };
+    events::holes(b, f, theme, &drawn.holes, left, ppp);
     if let Some(d) = &drawn.dropped {
         events::dropped(b, f, theme, d, ppp);
     }
     let hair = theme.sizes.hairline_px;
     let host = layer.index == 0;
-    let colour = |channel: usize| layer_colour(theme, layer, channel, &drawn.axes);
     // the samples' picture moves by whole pixels as the view pans: the same picture, moved (TL-184)
     let moved = f.on_pixels(ppp, drawn.pan_anchor);
     // the zero lines' dashes keep their place in time, as the samples do: a sweep's parts move them (TL-197)
@@ -97,6 +99,59 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     if let Some(at) = drawn.truncated_at {
         fill(b, f.rect(at, f.len(), 0.0, thick), 0.0, theme.colors.stripe);
     }
+}
+
+/// Opacity of the band, and of its mean line, of samples that went: paler than any band of samples that are there.
+const GONE_BAND_ALPHA: f32 = 0.22;
+const GONE_MEAN_ALPHA: f32 = 0.4;
+/// Two marks this near are one band, in points.
+const GONE_JOIN_PX: f64 = 0.5;
+
+/// What the samples that went lay between: a pale band a channel with its mean line, level over each mark, no edges.
+fn gone(b: &mut Batch, (f, clip, ppp): (&Frame, Rect, f32), drawn: &SeriesLane, colour: &dyn Fn(usize) -> Color32) {
+    let (along0, across0) = origin(f);
+    for channel in 0..drawn.gone.numbers() {
+        let k = if drawn.lanes.len() > 1 { channel } else { 0 };
+        let (Some(map), Some(l)) = (drawn.value_map(k), drawn.lanes.get(k)) else {
+            continue;
+        };
+        b.set_clip(f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32).intersect(clip));
+        let style = ColumnStyle {
+            axis: draw::axis(f.o),
+            clip: Rect::EVERYTHING,
+            value_lo: 0.0,
+            value_hi: 1.0,
+            across_lo: 0.0,
+            across_hi: 1.0,
+            band: colour(channel).gamma_multiply(GONE_BAND_ALPHA),
+            edge: Stroke::NONE,
+            mean: if drawn.gone.without_means {
+                Stroke::NONE
+            } else {
+                Stroke::new(MEAN_PX, colour(channel).gamma_multiply(GONE_MEAN_ALPHA))
+            },
+        };
+        let across = |v: f64| across0 + map.across(v) as f32;
+        let mut run: Vec<Column> = Vec::new();
+        let mut end = f64::NEG_INFINITY;
+        for m in &drawn.gone.marks {
+            let range = drawn.gone.range(m, channel);
+            if range.is_none() || m.along.0 > end + GONE_JOIN_PX {
+                b.columns(&style, ppp, run.drain(..));
+            }
+            end = m.along.1;
+            let Some(r) = range else { continue };
+            let at = |along: f64| Column {
+                along: along0 + along as f32,
+                min: across(r.min),
+                max: across(r.max),
+                mean: across(r.mean),
+            };
+            run.extend([at(m.along.0), at(m.along.1)]);
+        }
+        b.columns(&style, ppp, run.drain(..));
+    }
+    b.set_clip(clip);
 }
 
 /// Opacity of a run of bits whose samples are set and clear both, zoomed out.

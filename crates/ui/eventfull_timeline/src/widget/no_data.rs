@@ -32,7 +32,7 @@ impl Timeline {
         let host = a.slots.get(slot)?.track()?;
         let (track, along) = (self.active_layer(host), f64::from(along));
         if let Some(mark) = self.hole_under(track, along) {
-            return self.hole_card(track, mark);
+            return self.hole_card(track, mark, Some(along));
         }
         if self.under(a, hit).is_some() || self.at_an_end(axis, along) {
             return None;
@@ -107,7 +107,8 @@ impl Timeline {
     }
 
     /// The card of the hole `mark`, its ticks on `track`'s clock (TL-230).
-    fn hole_card(&self, track: LaneTrack, mark: &HoleMark) -> Option<NoDataHit> {
+    /// With what is left of its data at `along`, where the lane draws that.
+    fn hole_card(&self, track: LaneTrack, mark: &HoleMark, along: Option<f64>) -> Option<NoDataHit> {
         let facts = self.shown.tracks.get(track)?;
         let described = self.store.described(facts.run).ok()?;
         let clock = self.shown.tracks.clock_of(facts, &described)?;
@@ -120,15 +121,27 @@ impl Timeline {
             }
             _ => card,
         };
-        Some(self.hit(track, card, &clock, stretch))
+        let gone = match self.shown.lanes.get(&track) {
+            Some(LaneBody::Events(lane)) => Some(&lane.gone),
+            Some(LaneBody::Series(lane)) => Some(&lane.gone),
+            _ => None,
+        };
+        let said = along.zip(gone.filter(|_| mark.has_overview)).and_then(|(along, gone)| gone.said(mark, along));
+        Some(self.hit(track, card.with_overview(said.as_deref()), &clock, stretch))
     }
 
     /// The card of the gap `cut` of the series `track`, worded as a hole its writer told.
     fn gap_card(&self, track: LaneTrack, cut: &Cut) -> Option<NoDataHit> {
         let run: RunId = self.shown.tracks.get(track)?.run;
         let hole = Hole { layer: run, run, span: cut.span, why: HoleWhy::Gap };
-        let mark = HoleMark { along: (cut.along0, cut.along1), span: cut.span, hole, joined: 0 };
-        self.hole_card(track, &mark)
+        let mark = HoleMark {
+            along: (cut.along0, cut.along1),
+            span: cut.span,
+            hole,
+            joined: 0,
+            has_overview: false,
+        };
+        self.hole_card(track, &mark, None)
     }
 
     /// The card of the band `mark` no run recorded, or that the track's computation leaves out (TL-363), its ticks on the view's `clock`.
