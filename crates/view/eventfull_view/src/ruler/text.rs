@@ -197,7 +197,8 @@ pub fn fmt_wall(t: Instant, g: &Grid, shape: WallShape, calendar: bool) -> Strin
 /// As many fraction digits as write it exactly, at least the grid's, so a tick's time shows down to the tick
 /// ("12:03:14.452 837 400"); [APPROX] with the grid's digits only where its decimal does not terminate.
 pub fn fmt_wall_exact(t: Instant, g: &Grid, calendar: bool) -> String {
-    let d = exact_digits(t.sub, g.per_s()).map_or(g.digits(), |d| d.max(g.digits()));
+    let least = g.tick_digits();
+    let d = exact_digits(t.sub, g.per_s()).map_or(least, |d| d.max(least));
     fmt_wall(t, g, WallShape::Fraction(d), calendar)
 }
 

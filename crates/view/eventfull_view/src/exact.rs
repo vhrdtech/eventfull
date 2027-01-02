@@ -12,6 +12,14 @@ pub use eventfull_time::{civil_from_days, days_from_civil};
 /// The most fraction digits the ruler shows: attoseconds.
 pub const DIGITS_MAX: u32 = 18;
 
+/// The fraction digits of the finest step drawn below a clock's tick: femtoseconds.
+pub(crate) const FINE_DIGITS: u32 = 15;
+/// A clock's tick spaced this many points or wider has the ruler's steps go below it, to femtoseconds.
+pub const SUB_TICK_PX: f64 = 500.0;
+
+/// Nanoseconds in a second.
+const NS_PER_S: i128 = 1_000_000_000;
+
 /// A time on a clock: `sec + sub / U` seconds from its origin, `0 <= sub < U`. As a difference of two instants it is
 /// a signed duration in the same form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,6 +38,8 @@ pub struct Grid {
     per_s: i128,
     /// Fraction digits `K`, a multiple of three: the digits that tell one tick from the next.
     digits: u32,
+    /// The digits that write a tick of the clock: [Self::digits], unless steps go below the tick.
+    tick_digits: u32,
     /// The finest step as `n · 10^-k` seconds (`k` 0 for whole seconds of `n`).
     finest: (i128, u32),
     /// Ticks per second of the clock, `num / den`.
@@ -87,7 +97,35 @@ impl Grid {
         let digits = group3(finest.1).min(DIGITS_MAX);
         let ten = pow10(digits);
         let per_s = (num / gcd(num, ten)).checked_mul(ten)?;
-        Some(Self { per_s, digits, finest, num, den })
+        Some(Self { per_s, digits, tick_digits: digits, finest, num, den })
+    }
+
+    /// This grid with units and steps down to `10^-digits` seconds; `None` past `i128`. A tick is still written with
+    /// [Self::tick_digits].
+    pub(crate) fn refined(&self, digits: u32) -> Option<Self> {
+        let digits = group3(digits).min(DIGITS_MAX).max(self.digits);
+        let ten = pow10(digits);
+        let per_s = (self.per_s / gcd(self.per_s, ten)).checked_mul(ten)?;
+        let finest = if self.finest.1 < digits { (1, digits) } else { self.finest };
+        Some(Self { per_s, digits, finest, ..*self })
+    }
+
+    /// The grid a ruler of `s_per_px` seconds a point steps on: down to femtoseconds once one tick of a clock of
+    /// nanoseconds or finer takes [SUB_TICK_PX] or more. A coarser clock's grid stays: a window inside its tick names
+    /// the tick.
+    pub(crate) fn for_zoom(self, s_per_px: f64) -> Self {
+        #[expect(clippy::cast_precision_loss, reason = "a zoom threshold, not a time")]
+        let tick_px = self.den as f64 / self.num as f64 / s_per_px;
+        if tick_px >= SUB_TICK_PX && self.num >= self.den.saturating_mul(NS_PER_S) {
+            self.refined(FINE_DIGITS).unwrap_or(self)
+        } else {
+            self
+        }
+    }
+
+    /// The fraction digits that write a tick of the clock.
+    pub(crate) fn tick_digits(&self) -> u32 {
+        self.tick_digits
     }
 
     /// Units per second.
@@ -160,12 +198,22 @@ impl Grid {
     /// The time from `b` to `a` in an `f64`, for drawing.
     pub fn between(&self, a: Instant, b: Instant) -> FloatSecs {
         let d = self.sub(a, b);
+        // just below 0 on a grid of femtoseconds, -1 s and a fraction would lose them
+        if d.sec == -1 && self.digits >= FINE_DIGITS {
+            return FloatSecs::of(-((self.per_s - d.sub) as f64 / self.per_s as f64));
+        }
         FloatSecs::of(d.sec as f64 + d.sub as f64 / self.per_s as f64)
     }
 
     /// The instant `offset` after `base`, rounded down (or up with `up`) to a unit.
     pub fn offset(&self, base: Instant, offset: FloatSecs, up: bool) -> Instant {
         let s = offset.get();
+        // below a second on a grid of femtoseconds the product keeps digits the floor of a negative value would lose
+        if s.abs() < 1.0 && self.digits >= FINE_DIGITS {
+            let units = s * self.per_s as f64;
+            let units = if up { units.ceil() } else { units.floor() };
+            return self.add(base, self.from_units(units as i128));
+        }
         let whole = s.floor();
         let frac = (s - whole) * self.per_s as f64;
         let frac = if up { frac.ceil() } else { frac.floor() };

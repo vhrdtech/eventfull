@@ -1107,7 +1107,8 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     // the edge label fades in as the tick labels fade out, reading past their prefix while any is shown
     let shown = out.labels.iter().map(|l| l.alpha).fold(0.0, f64::max);
     if shown < 1.0
-        && let Some(e) = wall.as_ref().and_then(|w| w.edge.as_ref())
+        // below the clock's tick the labels stand close and are read in finer units than the edge label's tick
+        && let Some(e) = wall.as_ref().and_then(|w| w.edge.as_ref()).filter(|_| placed.is_empty() || g.digits() == g.tick_digits())
         && (placed.is_empty() || e.prefix == out.prefix)
     {
         let n = out.labels.len();
