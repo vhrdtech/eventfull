@@ -70,15 +70,17 @@ pub(crate) fn median(mut all: Vec<Allocs>) -> Allocs {
 mod tests {
     use super::*;
 
+    /// At least those of the closure: every thread of the process counts, and the test harness has one of its own.
     #[test]
     fn counts_a_vec_and_its_growth() {
         let a = count(|| {
             let mut v: Vec<u8> = Vec::with_capacity(1000);
             v.push(1);
             std::hint::black_box(&v);
+            v.reserve_exact(5000);
+            std::hint::black_box(&v);
         });
-        assert_eq!(a.count, 1);
-        assert!(a.bytes >= 1000);
-        assert_eq!(count(|| {}), Allocs::default());
+        assert!(a.count >= 2, "the vec and its growth: {a}");
+        assert!(a.bytes >= 1000 + 5001, "a growth counts its whole new size: {a}");
     }
 }
