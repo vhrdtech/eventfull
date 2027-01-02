@@ -30,6 +30,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A project with a track in `Pieces` needs core wire `w4.27`; an older build refuses it (CORE-277).
 - A keep rule's window is in memory by default; kept pieces move to disk, a close writes the window (CORE-277).
 - `KeepOnDisk::Window` writes the whole window to disk; `KeepRuleSet::writes_window` tells it (CORE-277).
+- **Breaking:** A close that the disk refuses fails with `StoreError::CloseWaits` and loses nothing; call it again (CORE-277).
+- **Breaking:** `Store::close` and `ProjectFile::close` stay open when they fail with `CloseWaits`, or a run's inputs don't read (CORE-277).
+- **Breaking:** `ProjectFile::close` and `close_told` take `&self`; a function path to them becomes a closure (CORE-277).
+- **Breaking:** `close_losing_unwritten` gives up what the disk refuses; `RunClosed::lost` tells it, and literals add it (CORE-277).
+- `close_waits` of a writer, a store and a project tells what a waiting close has left, by track (CORE-277).
+- A close writes what kept stretches name before the rest, over all runs of a store (CORE-277).
+- `OpLog::give_room` bounds the bytes that pieces moved from memory may take, as a full disk does (CORE-277).
 - A track's data that was in memory alone when its writer stopped is a hole that says so (CORE-277).
 - **Breaking:** `KeepNow` has `in_memory`, `written` and `unwritten`, pieces the disk refused (`Unwritten`); literals add them (CORE-277).
 - **Breaking:** `FileOp` of `OpLog` has `Rename` and `SyncFolder`; `OpLog::refuse_syncs_of` fails one file's syncs (CORE-277).
@@ -51,6 +58,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane under a keep rule shows where its window ends; its head has a sign with the rule (TL-395).
 - `keep.just_happened` (Shift+K) and `keep.selection` keep data by hand, also from the selection's menu (TL-395).
 - `Timeline::keep_selection`, `keep_what_happened` and `let_kept_go` do it for a host; `TimelineResponse::edit` tells the entry (TL-395).
+- The bench `remote-look` measures one track, 60 lanes, pans, a live tail, steps and memory (CORE-247).
 - `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
 - `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
 - **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
@@ -252,6 +260,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).
 - A read over a range that only touches a gap no longer tells an empty hole at its edge (CORE-288).
 - A run whose writer went without a close shows its tracks to readers that come later (CORE-19).
 - A follower goes on past pieces that a keep rule took from between others (CORE-277).

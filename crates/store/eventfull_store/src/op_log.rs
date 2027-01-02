@@ -48,6 +48,10 @@ struct Log {
     refuses_deletes: bool,
     /// The file whose syncs fail
     refuses_syncs: Option<PathBuf>,
+    /// Bytes that pieces moved from memory may still take; None for no bound
+    room: Option<u64>,
+    /// Bytes each such piece took whose file is not finished
+    parts: BTreeMap<PathBuf, u64>,
 }
 
 /// The operations on the files under one folder, from when it was made ([OpLog::of]).
@@ -91,8 +95,34 @@ pub(crate) fn note(path: &Path, doing: Doing<'_>) -> Result<()> {
     if op == FileOp::Sync && log.refuses_syncs.as_deref() == Some(path) {
         return Err(Error::other("the disk does not take it"));
     }
+    log.take_room(path, &op)?;
     log.ops.push((path.to_path_buf(), op));
     Ok(())
+}
+
+impl Log {
+    /// Take the room that `op` on the file at `path` needs, if it is a piece on its way out of memory; one taken away gives it back.
+    fn take_room(&mut self, path: &Path, op: &FileOp) -> Result<()> {
+        if path.extension().is_none_or(|e| e != "part") {
+            return Ok(());
+        }
+        match op {
+            FileOp::Append(bytes) => {
+                let len = bytes.len() as u64;
+                if let Some(room) = &mut self.room {
+                    *room = room.checked_sub(len).ok_or_else(|| Error::other("no room on the disk"))?;
+                }
+                *self.parts.entry(path.to_path_buf()).or_default() += len;
+            }
+            FileOp::Remove => {
+                let taken = self.parts.remove(path).unwrap_or(0);
+                self.room = self.room.map(|room| room + taken);
+            }
+            FileOp::Rename(_) => _ = self.parts.remove(path),
+            FileOp::Create | FileOp::Truncate(_) | FileOp::Sync | FileOp::SyncFolder => {}
+        }
+        Ok(())
+    }
 }
 
 impl OpLog {
@@ -128,6 +158,12 @@ impl OpLog {
     /// Each sync of the file at `path` fails from now on.
     pub fn refuse_syncs_of(&self, path: &Path) {
         self.held().refuses_syncs = Some(path.to_path_buf());
+    }
+
+    /// The disk has room for `bytes` of pieces that move from memory to files from now on; None for no bound. One that is refused gives
+    /// back what it took.
+    pub fn give_room(&self, bytes: Option<u64>) {
+        self.held().room = bytes;
     }
 
     /// Operation `at`: the file's place under the root, and what was done; None past the last.

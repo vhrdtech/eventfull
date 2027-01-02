@@ -828,12 +828,20 @@ impl OwnChain {
         Ok((!to.seqs.is_empty()).then_some(to))
     }
 
+    /// The numbers of the pieces in memory only: those that a kept stretch names, and the others, each oldest first.
+    pub(super) fn left(&self) -> Result<(Vec<u64>, Vec<u64>), StoreError> {
+        let here = self.folder().map_or(Ok(Vec::new()), |to| to.held.only_here())?;
+        let named = self.pieces.iter().filter(|p| self.keeping.is_named(p));
+        let named: BTreeSet<u64> = named.flat_map(|p| p.seq..=p.last).collect();
+        Ok(here.into_iter().partition(|seq| named.contains(seq)))
+    }
+
     /// The numbers of the pieces in memory only, and those of them with items as they go by `rule`, oldest first.
     pub(super) fn in_memory_only(&self, rule: &KeepRule) -> Result<(Vec<u64>, Vec<ToGo>), StoreError> {
         let Some(to) = self.folder() else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let here = to.held.seqs()?;
+        let here = to.held.only_here()?;
         let held = self.pieces.iter().filter(|p| here.binary_search(&p.seq).is_ok());
         let held: Vec<OwnPiece> = held.copied().collect();
         let to_go = held.iter().filter_map(|p| {

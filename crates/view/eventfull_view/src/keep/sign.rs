@@ -66,7 +66,7 @@ fn warning(rule: &KeepRule, now: &KeepNow, is_full: bool) -> Option<String> {
     }
     if let Some(left) = &now.unwritten {
         let many = counted(left.pieces.len(), "file", "files");
-        return Some(format!("Kept data is only in memory: the disk refused {many}."));
+        return Some(format!("The disk refused {many}: what they hold is only in memory."));
     }
     if now.waiting.get() > rule.wait_max.get() / 2 {
         return Some(format!("{behind} is behind: {} of at most {wait_max} wait for it.", Size(now.waiting.get())));
@@ -266,7 +266,7 @@ mod tests {
             unwritten: Some(Unwritten { pieces: vec![3, 4], why: "no space left".to_owned() }),
             ..now(0, 33)
         };
-        assert_eq!(warns(&rule(), on_full_disk), "Kept data is only in memory: the disk refused 2 files.");
+        assert_eq!(warns(&rule(), on_full_disk), "The disk refused 2 files: what they hold is only in memory.");
         let refused = KeepNow {
             around: AroundNow { too_many: 2, ..AroundNow::default() },
             ..now(0, 0)

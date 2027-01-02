@@ -750,7 +750,7 @@ impl StoreWriter {
         if self.inner.unsaved.of(id).is_none_or(|u| u.is_saved()) {
             return Err(StoreError::Runs(RunRefused::NotUnsaved { run: id }));
         }
-        self.end_as(crate::write::Ending::Aborted("discarded"))?;
+        self.end_as(crate::write::Ending::Aborted("discarded"), crate::close_waits::OnRefused::Lose)?;
         self.inner.discard_unsaved(id)
     }
 }

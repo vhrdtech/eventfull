@@ -36,6 +36,10 @@ struct Inner {
     takes_new: AtomicBool,
     /// Bytes moved to files so far
     written: AtomicU64,
+    /// One past the piece that is no longer counted here, though a writer that went on holding it keeps it; 0 for none
+    aside: AtomicU64,
+    /// No chunk comes any more ([HeldPieces::end])
+    has_ended: AtomicBool,
 }
 
 impl HeldPieces {
@@ -58,15 +62,41 @@ impl HeldPieces {
         self.0.memory.keys().map_err(mem_err)
     }
 
-    /// Bytes of the pieces here.
+    /// The numbers of the pieces that are here only, in order: one whose file was written while its writer held it is left out.
+    pub(crate) fn only_here(&self) -> Result<Vec<u64>, StoreError> {
+        let mut seqs = self.seqs()?;
+        seqs.retain(|seq| !self.is_aside(*seq));
+        Ok(seqs)
+    }
+
+    /// Bytes of the pieces that are here only.
     pub(crate) fn bytes(&self) -> Result<u64, StoreError> {
+        self.bytes_of(&self.only_here()?)
+    }
+
+    /// Bytes of those of the pieces `seqs` that are here.
+    pub(crate) fn bytes_of(&self, seqs: &[u64]) -> Result<u64, StoreError> {
         let mut bytes = 0;
-        for seq in self.seqs()? {
-            if let Some(piece) = self.get(seq)? {
+        for seq in seqs {
+            if let Some(piece) = self.get(*seq)? {
                 bytes += ByteSource::size(&piece).map_err(mem_err)?;
             }
         }
         Ok(bytes)
+    }
+
+    /// No writer writes a chunk any more: a piece left without an end is written as it is from here on ([Self::write]), and reads as
+    /// one that a stop cut short.
+    pub(crate) fn end(&self) {
+        self.0.has_ended.store(true, Ordering::Release);
+    }
+
+    fn is_aside(&self, seq: u64) -> bool {
+        self.0.aside.load(Ordering::Acquire) == seq + 1
+    }
+
+    fn set_aside(&self, seq: u64) {
+        self.0.aside.store(seq + 1, Ordering::Release);
     }
 
     /// Bytes moved to files so far.
@@ -75,6 +105,8 @@ impl HeldPieces {
     }
 
     pub(crate) fn create(&self, seq: u64) -> Result<MemSink, MemError> {
+        // a chain taken up again
+        self.0.has_ended.store(false, Ordering::Release);
         self.0.memory.create(&seq)
     }
 
@@ -87,41 +119,58 @@ impl HeldPieces {
         Ok(self.0.memory.keys()?.into_iter().find(|seq| *seq >= from))
     }
 
-    /// Let go of piece `seq`; whether it was here. A reader that has it reads on.
+    /// Let go of piece `seq`; whether it was here. A reader that has it reads on. One that a writer holds still goes with that
+    /// writer, and is not counted from now on.
     pub(crate) fn remove(&self, seq: u64) -> Result<bool, StoreError> {
+        if self.get(seq)?.is_some_and(|piece| !piece.is_closed()) {
+            self.set_aside(seq);
+            return Ok(true);
+        }
         self.0.memory.remove(&seq).map_err(mem_err)
     }
 
-    /// Move the closed piece `seq` into a file of its name in folder `dir`. False, and nothing done, where it is not here.
+    /// Move the closed piece `seq` into a file of its name in folder `dir`, or one left without an end once no chunk comes
+    /// ([Self::end]). False, and nothing done, where it is not here.
     ///
     /// # Errors
     ///
     /// The disk refused: the piece stays here, and its file is taken away as far as the disk lets it be.
     pub(crate) fn write(&self, dir: &Path, seq: u64) -> Result<bool, StoreError> {
-        let Some(piece) = self.closed(seq).map_err(mem_err)? else {
+        let left = || {
+            let is_left = self.0.has_ended.load(Ordering::Acquire) && !self.is_aside(seq);
+            if is_left { self.get(seq) } else { Ok(None) }
+        };
+        let Some(piece) = self.closed(seq).map_err(mem_err)?.map_or_else(left, |piece| Ok(Some(piece)))? else {
             return Ok(false);
         };
-        let path = dir.join(ww_tape_fs::piece_name(seq));
-        let part = part_path(&path);
-        let bytes = write_part(&piece, &part).and_then(|bytes| {
-            noted_file(&part, Doing::Rename(&path)).map_err(fs_err)?;
-            std::fs::rename(&part, &path).map_err(io("naming a piece's file", &path))?;
-            Ok(bytes)
-        });
-        let bytes = match bytes {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                // a disk that is full has the room again; the error told is the first one
-                _ = remove_part(&part);
-                return Err(e);
-            }
-        };
-        noted_file(dir, Doing::SyncFolder).map_err(fs_err)?;
-        sync_folder(dir)?;
+        let bytes = put_file(&piece, dir, seq)?;
         self.remove(seq)?;
         self.0.written.fetch_add(bytes, Ordering::AcqRel);
         Ok(true)
     }
+}
+
+/// Put the bytes of `piece` into the file of piece `seq` in folder `dir`, synced with its name; how many. Of one that the disk refuses
+/// no part stays, as far as the disk lets it be.
+fn put_file(piece: &MemPiece, dir: &Path, seq: u64) -> Result<u64, StoreError> {
+    let path = dir.join(ww_tape_fs::piece_name(seq));
+    let part = part_path(&path);
+    let bytes = write_part(piece, &part).and_then(|bytes| {
+        noted_file(&part, Doing::Rename(&path)).map_err(fs_err)?;
+        std::fs::rename(&part, &path).map_err(io("naming a piece's file", &path))?;
+        Ok(bytes)
+    });
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            // a disk that is full has the room again; the error told is the first one
+            _ = remove_part(&part);
+            return Err(e);
+        }
+    };
+    noted_file(dir, Doing::SyncFolder).map_err(fs_err)?;
+    sync_folder(dir)?;
+    Ok(bytes)
 }
 
 /// The name that the file at `path` has until all of it is on the disk.
