@@ -2213,6 +2213,16 @@ checked against the code on 3 Dec 2026.
     again from the tracks: they don't say which runs are closed, nor their paths, puts and actors.
   - Where: `eventfull_store/src/project/pieces.rs` (`trim_leaves_a_project`), `project/mod.rs` (`read_chain`).
   - Tested: `eventfull_store/tests/it/long_heads.rs`, `state_kills.rs`.
+- 🚧 **CORE-295 folder-open-time**
+  - ✅ The clock names ask every run of a folder; the pieces' indexes are held until the last run is answered. Above
+    `PROJECT_INDEXES_BYTES_MAX` the process let each index go before the next run asked for it, and read all again per run.
+  - A folder of 26 pieces, 2 GB, 14 runs and 6,404 rows in the newest head: 154 s before, 33 s now, optimised.
+  - Of the rest about half is ww_tape's `definitions_of`: it walks a piece's carry again for each row of its head that no
+    definition in force names, so the time grows with rows times carry.
+  - Planned: a follower looks at the project's path once per block (CORE-281), about a fifth of the rest. Once per read of
+    the file is enough where the path names a folder.
+  - Where: `eventfull_store/src/read/project_index/mod.rs` (`Indexes`, `of_folder`), `clock_names/made.rs` (`runs_say`).
+  - Tested: `read::project_index::tests::an_index_let_go_is_found_while_somebody_holds_it`.
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.
