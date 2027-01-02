@@ -204,6 +204,7 @@ impl CallOwned {
             | Self::Dropped(_)
             | Self::JudgeMarks(_)
             | Self::HeldInMemory(_)
+            | Self::Need(_)
             | Self::GapFrom(_)
             | Self::PutBlob(_)
             | Self::DropBlobs(_)

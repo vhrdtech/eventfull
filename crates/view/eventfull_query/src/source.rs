@@ -9,8 +9,8 @@ use eventfull_core::{ActorId, RunId, RunRecordOwned, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::layout::parse_stream_file;
 use eventfull_store::{
-    Catalogue, ChainReader, Described, Follow, OpenFiles, PieceFiles, PieceSources, ProjectOptions, ReadMode, Refused, Store, StoreError,
-    StoreOptions, StoreSnapshot, Subscription, Timeline, TrackFacts, Tracks,
+    Catalogue, ChainReader, Described, Follow, KnownNeeds, OpenFiles, PieceFiles, PieceSources, ProjectOptions, ReadMode, Refused, Store,
+    StoreError, StoreOptions, StoreSnapshot, Subscription, Timeline, TrackFacts, Tracks,
 };
 use eventfull_time::{Clock, ClockMap};
 use eventfull_view::decode::Decoders;
@@ -235,7 +235,10 @@ impl TapeFile {
 /// How a file is opened to read by `program`: the actor never signs anything.
 pub(crate) fn read_options(program: &str) -> StoreOptions {
     let actor = eventfull_core::Actor { id: ActorId(0), session: 0 };
-    StoreOptions::new(ProjectOptions::new(actor, program))
+    let mut project = ProjectOptions::new(actor, program);
+    // every answer goes by the definitions: a clock's times and lengths by its rate, in ticks where it has none
+    project.needs_known = KnownNeeds::All;
+    StoreOptions::new(project)
 }
 
 /// A source as one question sees it.

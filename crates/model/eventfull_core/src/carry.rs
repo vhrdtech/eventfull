@@ -14,14 +14,15 @@ use crate::entry::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, SetM
 use crate::ids::ClockRef;
 use crate::layers::Made;
 use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Subject, subjects};
+use crate::needs::{NEEDS_MAX, is_need_name};
 use crate::paths::versions_by;
 use crate::project::{Missing, Refusal};
 use crate::refs::{AbsorbedState, ReferenceState};
 use crate::slots::{
     AbsorbedSlotOwned, ClocksSlotOwned, CutSlotOwned, EntryMark, HeadSlot, HoleKey, ItemSlotOwned, ItemVersionOwned, KeptOwned,
-    MirrorsSlotOwned, NextSlot, OverviewKey, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned,
-    RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned, TracksSlotOwned,
-    WithheldSlotOwned,
+    MirrorsSlotOwned, NeedsSlotOwned, NextSlot, OverviewKey, PathVersionKey, PinKey, PinSlot, PutHold, PutShowsOwned, PutSlotOwned,
+    ReferenceSlotOwned, RunSegmentKey, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned, TrackPage, TrackSlotOwned,
+    TracksSlotOwned, WithheldSlotOwned,
 };
 use crate::user::UserItemOwned;
 use eventfull_time::Tick;
@@ -108,6 +109,7 @@ impl ProjectModel {
         match call {
             CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
             CallOwned::Absorb(a) => _ = keys.insert(SlotKey::Absorbed(a.project)),
+            CallOwned::Need(_) => _ = keys.insert(SlotKey::Needs),
             CallOwned::PutBlob(p) => _ = keys.insert(SlotKey::Blob(p.blob.hash)),
             CallOwned::Prune(p) => keys.extend(p.runs.iter().flatten().chain(&p.forgets).map(|run| SlotKey::Clocks(*run))),
             CallOwned::Compact(c) => keys.extend(c.forgets.iter().map(|run| SlotKey::Clocks(*run))),
@@ -189,6 +191,8 @@ impl ProjectModel {
             SlotKey::Absorbed(project) => SlotOwned::Absorbed(AbsorbedSlotOwned {
                 runs: self.state.absorbed.get(&project)?.runs.iter().copied().collect(),
             }),
+            SlotKey::Needs if self.state.needs.is_empty() => return None,
+            SlotKey::Needs => SlotOwned::Needs(NeedsSlotOwned { names: self.state.needs.iter().cloned().collect() }),
             SlotKey::Tracks(p) => SlotOwned::Tracks(self.tracks_slot(p)?),
             SlotKey::Track(k) => SlotOwned::Track(self.track_slot(k)?),
             SlotKey::Blob(hash) => SlotOwned::Blob(*self.state.blobs.get(&hash)?),
@@ -215,7 +219,7 @@ impl ProjectModel {
 
     /// The keys of [Self::slots], and some more that [Self::slot] has no value for.
     pub fn slot_keys(&self) -> BTreeSet<SlotKey> {
-        let mut keys = BTreeSet::from([SlotKey::Head, SlotKey::Mirrors]);
+        let mut keys = BTreeSet::from([SlotKey::Head, SlotKey::Mirrors, SlotKey::Needs]);
         for track in self.next.keys() {
             if let &EntryTrack::Facts(run) = track {
                 keys.insert(SlotKey::Next(run));
@@ -636,6 +640,10 @@ impl ProjectModel {
                 self.state.absorbed.insert(project, AbsorbedState { runs: a.runs.into_iter().collect() });
             }
             (SlotKey::PathVersion(k), SlotOwned::PathVersion(v)) => self.take_path_version(k, v)?,
+            (SlotKey::Needs, SlotOwned::Needs(n)) => {
+                let fits = n.names.len() <= NEEDS_MAX && n.names.iter().all(|name| is_need_name(name));
+                self.state.needs = fits.then(|| n.names.into_iter().collect())?;
+            }
             (key, slot) => self.take_keep_slot(key, slot)?,
         }
         Some(())

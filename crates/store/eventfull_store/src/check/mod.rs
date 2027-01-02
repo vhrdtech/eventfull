@@ -309,7 +309,9 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
     let mut scan = scan::scan(&*options.files, path, &crate::project::structure_of(&options.files, path)?, told)?;
     let lost_items = std::mem::take(&mut scan.logged).into_lost();
     told(Step::Replay);
-    let options = StoreOptions { missing_references: MissingReferences::Listed, ..options.clone() };
+    let mut options = StoreOptions { missing_references: MissingReferences::Listed, ..options.clone() };
+    // it tells whether the bytes are whole and shows no data, which is all a need is about
+    options.project.needs_known = crate::KnownNeeds::All;
     let registry = Registry::new(&options, Follow::OnRefresh);
     let resolver = Resolver::root(registry.clone(), path)?;
     let read = || {

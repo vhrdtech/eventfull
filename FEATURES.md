@@ -2181,6 +2181,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `kept_timeline.rs` (puts beside a question, a model replaced), `rounds_tests.rs` (bytes read and layers made at 50
     and 400 runs), `project_index/read_on_tests.rs` (random histories and damage against a whole read),
     `eventfull_store_ops/src/layers.rs` (random entries against layers made from nothing), `eventfull_core/tests/it/layers.rs`.
+- ✅ **CORE-290 project-needs**
+  - A project states what whoever reads it must understand beside eventfull: needs, short names a host gives, as `fine-clocks`
+    for runs whose clocks tick in 1 fs, which an older build of the host would show a million times too long.
+  - `Store::require_need` states one, on the disk before it returns, for good: no undo, and it goes into every new piece, compact,
+    gather, copy and saved run. A host may state only what it lists in `ProjectOptions::needs_known` (`KnownNeeds`, none by default).
+  - A host that does not list a need is refused by name (`NeedsRefused::Unknown`): an open to write or to read, one of a project
+    that references it, and a follower that meets the need. Stating the first raises the project to core wire `w4.32`, which refuses
+    builds from before needs.
+  - Each is an entry of the project track (`Call::Need`) and all of them a slot, so the state carries them by itself. At most 64
+    of at most 64 bytes (`[a-z0-9.-]`). `ef`, `eventfull_query` and a move between locations take any: they go by definitions.
+  - Not asked: a run or a stream file read by itself, `ProjectFile::read_state` (which gives the needs) and `check`.
+  - Where: `eventfull_core/src/needs.rs`, `eventfull_store/src/needs.rs`, `follow.rs`, `references.rs`. Tested:
+    `tests/it/needs.rs` of both (each survival, a kill at every block after the call, the same bytes without one).
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.

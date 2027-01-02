@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Store::require_need` states for good what readers of a project must understand; `Store::project().needs()` lists it (CORE-290).
+- `ProjectOptions::needs_known` lists the needs a host understands; a project with another is refused by `NeedsRefused` (CORE-290).
+- A project with a need states core wire `w4.32`, so older builds refuse it; others stay as before (CORE-290).
+- **Breaking:** New variants `Call::Need`, `SlotKey::Needs`, `Slot::Needs`, `UserRefusal::Need` and `StoreError::Needs`; exhaustive matches add them (CORE-290).
 - `NotedFiles::of_writer` and `NotedFiles::bytes_read` count what a store opened to write reads (CORE-289).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).

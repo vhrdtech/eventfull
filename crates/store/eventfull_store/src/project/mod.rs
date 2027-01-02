@@ -149,6 +149,9 @@ pub struct ProjectOptions {
     pub attachments: AttachmentLimits,
     /// The types the application takes at paths, for every edit of this open; none by default: every value goes.
     pub path_types: Arc<crate::RootTypes>,
+    /// The [needs](crate::needs) the host understands, none by default: a project that has another is refused, one it
+    /// references too ([NeedsRefused::Unknown](crate::NeedsRefused::Unknown)).
+    pub needs_known: crate::KnownNeeds,
     /// Whether the store marks its reads, parses, waits, seals and openings for a trace: on by default, and recorded only
     /// while the process has a filter that selects them. Off for the project that holds the trace: reads of it would
     /// be marks in it.
@@ -224,6 +227,7 @@ impl ProjectOptions {
             label: None,
             attachments: AttachmentLimits::default(),
             path_types: Arc::default(),
+            needs_known: crate::KnownNeeds::default(),
             marks: Marks::On,
         }
     }
@@ -754,7 +758,7 @@ impl ProjectFile {
 
     /// The state of the project file at `path` as its entries say, read without opening it to write: no lock taken,
     /// nothing recovered. A file being written reads as far as its whole blocks go. Its own entries only: nothing of
-    /// a project it rests on or references.
+    /// a project it rests on or references. It is not refused for its [needs](crate::needs), which are in the state.
     pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
         read_model(&FileSystem::shared(), path, None, ReadFor::State)?
             .map(|read| read.model.state)
@@ -1210,6 +1214,7 @@ impl ProjectInner {
         if let Some(offset) = hole {
             return Err(StoreError::Refused(Refused::Hole { offset }));
         }
+        options.needs_known.check_model(id, &model)?;
         check_offered(&model, base, resolver.is_some())?;
         let mut project = Self::start(home, id, options, mux, (model, known.unwrap_or_default(), wire))?;
         {
@@ -1326,6 +1331,11 @@ impl ProjectInner {
         self.note_touched(Touched::all());
     }
 
+    /// The options the project was opened with.
+    pub(crate) fn options(&self) -> &ProjectOptions {
+        &self.options
+    }
+
     /// The project's id.
     pub(crate) fn project_id(&self) -> ProjectId {
         self.id
@@ -1395,6 +1405,15 @@ impl ProjectInner {
     pub(crate) fn take_resolve_failed(&self) -> Option<StoreError> {
         let failed = core::mem::take(&mut *self.resolve_failed.held("no panic holds the failed resolutions"));
         failed.into_values().next()
+    }
+
+    /// The needs the host does not know of a project that a followed entry names and no later entry lets go again.
+    pub(crate) fn needs_of_named(&self) -> Option<Box<crate::NeedsRefused>> {
+        let failed = self.resolve_failed.held("no panic holds the failed resolutions");
+        failed.values().find_map(|e| match e {
+            StoreError::Needs(why) => Some(why.clone()),
+            _ => None,
+        })
     }
 
     /// The project's owner id in the file: of its pieces and of the tracks defined with no owner.
@@ -1741,7 +1760,11 @@ impl ProjectInner {
     }
 
     /// Make the call `pick` takes from the model, or its refusal, passed through the hook, under the model's lock.
-    fn call_checked(&self, actor: Actor, pick: impl FnOnce(&ProjectModel) -> Result<CallOwned, Refused>) -> Result<EntryRef, StoreError> {
+    pub(crate) fn call_checked(
+        &self,
+        actor: Actor,
+        pick: impl FnOnce(&ProjectModel) -> Result<CallOwned, Refused>,
+    ) -> Result<EntryRef, StoreError> {
         self.call_picked(actor, None, |m, _| pick(m))?.map_err(StoreError::Refused)
     }
 
@@ -1946,6 +1969,7 @@ impl ProjectInner {
         if w.unwritten {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
+        self.options.needs_known.check_call(&call, &w.model)?;
         let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
         w.model.check_clocks(&clocks).map_err(StoreError::Project)?;

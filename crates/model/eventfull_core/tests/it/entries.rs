@@ -173,6 +173,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
     ]
     .into_iter()
     .chain(keep_calls())
+    .chain([CallOwned::Need(NeedOwned { name: "fine-clocks".into() })])
     .collect()
 }
 
@@ -311,6 +312,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::Dropped(_) => "dropped",
         CallOwned::JudgeMarks(_) => "judge_marks",
         CallOwned::HeldInMemory(_) => "held_in_memory",
+        CallOwned::Need(_) => "need",
         CallOwned::Unknown(_) => "",
     }
 }

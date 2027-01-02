@@ -848,6 +848,9 @@ pub(crate) struct ProjectFollower {
     /// Why the file is not read on: eventfull_core's types on a wire this build doesn't read, met before the entry it
     /// holds back
     refused: Option<Refused>,
+    /// The entry or slot of a need the host does not know was met, or a reference to a project that has one: nothing after it is
+    /// taken
+    needs_unknown: Option<Box<crate::NeedsRefused>>,
     /// What the walk didn't read, taken from the project file's index at the first refresh, then let go
     seed: Option<Seed>,
     /// Where the walk started: right after the newest checkpoint; None for a walk from the first block
@@ -982,6 +985,7 @@ impl ProjectFollower {
             identity,
             _pinned: pinned,
             refused: None,
+            needs_unknown: None,
             start: seed.as_ref().and_then(|s| s.at),
             seed,
             block: 0,
@@ -1080,6 +1084,7 @@ impl ProjectFollower {
             }
             self.seeded = true;
         }
+        self.understood()?;
         let mut seed = self.seed.take();
         if let Some(taken) = &mut seed
             && let Some(at) = taken.at
@@ -1090,6 +1095,7 @@ impl ProjectFollower {
             return Err(e);
         }
         loop {
+            self.understood()?;
             if let Some(refused) = self.refused {
                 return Err(StoreError::Refused(refused));
             }
@@ -1121,6 +1127,9 @@ impl ProjectFollower {
         self.note_damage(out)?;
         self.look |= out.damage;
         self.look_for_lost(seed.as_ref(), out)?;
+        // of a project referenced meanwhile: looked for at the end, as a later entry may let it go again
+        self.needs_unknown = self.needs_unknown.take().or_else(|| self.project.needs_of_named());
+        self.understood()?;
         if let Some(e) = self.cut_off.take() {
             return Err(e);
         }
@@ -1537,8 +1546,27 @@ impl ProjectFollower {
         }
     }
 
+    /// Refused once a need was met that the host does not know, at this refresh and every later one of the same file.
+    fn understood(&self) -> Result<(), StoreError> {
+        self.needs_unknown.clone().map_or(Ok(()), |r| Err(StoreError::Needs(r)))
+    }
+
+    /// Whether the host knows `needs`; else [Self::understood] refuses from now on.
+    fn knows(&mut self, needs: &BTreeSet<String>) -> bool {
+        match self.project.options().needs_known.check(self.project.project_id(), needs) {
+            Err(StoreError::Needs(refused)) => {
+                self.needs_unknown = Some(refused);
+                false
+            }
+            _ => true,
+        }
+    }
+
     /// Apply one entry, written at wall time `wall`; a run it names first is followed from here on.
     fn entry(&mut self, wall: i64, item: &[u8], walked: bool, out: &mut Refreshed) {
+        if self.needs_unknown.is_some() {
+            return;
+        }
         // the entry tracks' wire comes before their entries: an entry of one this build doesn't read is not applied
         if let Some(refused) = self.entries.refused() {
             self.refused = Some(refused);
@@ -1558,7 +1586,12 @@ impl ProjectFollower {
                 return;
             }
             match before {
-                Ok(Some(model)) => self.seed(model, out),
+                Ok(Some(model)) => {
+                    self.seed(model, out);
+                    if self.needs_unknown.is_some() {
+                        return;
+                    }
+                }
                 Ok(None) => {}
                 // the look at the end of the refresh reads the state with this entry, and is made until it does
                 Err(e) if e.is_away() => return,
@@ -1570,6 +1603,11 @@ impl ProjectFollower {
                     return;
                 }
             }
+        }
+        if let CallOwned::Need(need) = &entry.call
+            && !self.knows(&BTreeSet::from([need.name.clone()]))
+        {
+            return;
         }
         let at = match self.project.apply_followed(Tick(wall), &entry) {
             Ok(Some(at)) => at,
@@ -1643,6 +1681,9 @@ impl ProjectFollower {
     /// Start the project's model from `model`, made of slots, and follow each of its runs: a run whose began is not
     /// held is known from them alone. A closed run is read from its files, as one closed in the walk.
     fn seed(&mut self, model: eventfull_core::ProjectModel, out: &mut Refreshed) {
+        if !self.knows(&model.state.needs) {
+            return;
+        }
         let runs: Vec<(RunId, bool)> = model.state.runs.iter().map(|(id, r)| (*id, r.is_closed())).collect();
         self.project.seed_followed(model);
         out.project = true;

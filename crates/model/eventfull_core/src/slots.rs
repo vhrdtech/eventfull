@@ -101,6 +101,9 @@ pub enum SlotKey {
     /// What of a track is in memory only ([InMemory]).
     #[since = "w4.31"]
     InMemory(RunTrackKey),
+    /// What a reader must know ([NeedsSlot]).
+    #[since = "w4.32"]
+    Needs,
 }
 
 impl SlotKey {
@@ -221,6 +224,14 @@ pub enum Slot<'i> {
     Overview(OverviewPart<'i>),
     #[since = "w4.31"]
     InMemory(InMemory),
+    #[since = "w4.32"]
+    Needs(NeedsSlot<'i>),
+}
+
+/// The needs of the project ([Need](crate::Need)), each once. Never empty.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct NeedsSlot<'i> {
+    pub names: RefVec<'i, &'i str>,
 }
 
 /// How far the judges of a track got. Never empty.
