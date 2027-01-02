@@ -5,7 +5,7 @@
 //! - The host's entries for the lane's track (TL-176) or the view's own ([host]): the settings of the analysis that
 //!   computed the lane, then the analyses as tiles and any other entry as a plain line.
 //! - Look ([look]): how the lane draws its track.
-//! - Orientation ([turns]): what the numbers of its track mean as one (TL-389), where they are.
+//! - Orientation ([turns]): what the numbers of its track mean as one (TL-389), where they are, and the host's entries for it.
 //! - Numbers ([numbers]): how it writes its values.
 //! - One greyed line naming what a lane of its kind can never use, each name with its reason on hover.
 //! - The bottom line: the hidden lanes (TRK-25), Reset size and an edit track's sync lock (TL-165).
@@ -156,12 +156,14 @@ pub(super) fn show(
         };
         header(ui, theme, (lane, head, track.as_ref()), pinned_default, layout);
         let host = host::groups(ui, theme, entries, (track.as_ref().map_or(Holds::View, TrackMenu::holds), head.status));
-        let convention = if let Some(menu) = &track {
-            menu.show(ui, layout)
+        let of_turns: Vec<&LaneAction> = entries.iter().filter(|e| e.group == LaneActionGroup::Orientation).collect();
+        let (convention, of_turns) = if let Some(menu) = &track {
+            menu.show(ui, &of_turns, layout)
         } else {
             look::view_rows(ui, lane, view_rows, layout);
-            None
+            (None, turns::orientation_entries(ui, theme, &of_turns))
         };
+        let host = host.or(of_turns);
         let mut sync_lock = None;
         let sync = track.as_ref().map_or(Err(SYNC_LOCK_OFF), |menu| match menu.off(Setting::SyncLock, layout) {
             Some(why) => Err(why),
@@ -296,14 +298,16 @@ struct TrackMenu<'a> {
 }
 
 impl TrackMenu<'_> {
-    /// Look, Orientation, Numbers and the line of what a lane of this kind can never use. Gives the convention asked for.
-    fn show(&self, ui: &mut Ui, layout: &mut LayoutOwned) -> Option<ConventionAsked> {
+    /// Look, Orientation with the host's entries `of_turns`, Numbers and the line of what a lane of this kind can never use.
+    /// Gives the convention asked for, and the id of the entry chosen.
+    fn show(&self, ui: &mut Ui, of_turns: &[&LaneAction], layout: &mut LayoutOwned) -> (Option<ConventionAsked>, Option<String>) {
         let never = |setting: &Setting| self.laid.kind.and_then(|kind| setting.why_never(kind));
         let shown = |settings: &[Setting]| -> Vec<Setting> { settings.iter().copied().filter(|s| never(s).is_none()).collect() };
         let asked = self.look(ui, &shown(&Setting::LOOK), layout);
-        let asked = self.orientation(ui).or(asked);
+        let (convention, chosen) = self.orientation(ui, of_turns);
+        let asked = convention.or(asked);
         self.numbers(ui, &shown(&Setting::NUMBERS), layout);
-        let Some(kind) = self.laid.kind else { return asked };
+        let Some(kind) = self.laid.kind else { return (asked, chosen) };
         let mut line = NotFor::new(format!("Not for {}:", kind.name()));
         for setting in Setting::LOOK.iter().chain(&Setting::NUMBERS) {
             if let Some(why) = never(setting) {
@@ -311,7 +315,7 @@ impl TrackMenu<'_> {
             }
         }
         line.show(ui);
-        asked
+        (asked, chosen)
     }
 
     /// What the track holds, as an analysis takes it.

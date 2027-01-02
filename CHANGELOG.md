@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- **Breaking:** `LaneActionGroup::Orientation` puts a host's entries in the Orientation group of a lane's menu; exhaustive matches add it (TL-389).
+- A lane's menu says a mounting off right angles as roll, pitch and yaw in degrees (TL-389).
+- `Turn::roll_pitch_yaw`, `Turn::words` and `AxisDirection::along` give a turn's angles, their words and a direction's axis (TL-389).
 - `NotedFiles::of_writer` and `NotedFiles::bytes_read` count what a store opened to write reads (CORE-289).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
@@ -264,6 +267,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).
 - A read over a range that only touches a gap no longer tells an empty hole at its edge (CORE-288).

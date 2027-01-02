@@ -8,6 +8,10 @@ use crate::{About, Axis, AxisDirection};
 
 /// The cosine of half an angle from which two turns are so near that a straight line between them is as good.
 const NEAR: f64 = 0.999_999;
+/// How far a direction may be from an axis and still lie along it, in radians: 0.05 degrees, below which [Turn::words] says 0.
+const ALONG: f64 = 0.05 * PI / 180.0;
+/// The length of the nose's shadow on the ground below which it points straight up or down, and roll and yaw are one turn.
+const UPRIGHT: f64 = 1e-6;
 
 /// A turn as a quaternion, w first. It takes a direction from the axes it turns to those it turns them into.
 ///
@@ -133,6 +137,20 @@ impl Turn {
         [r.x, r.y, r.z]
     }
 
+    /// Its roll, pitch and yaw in radians, as [AngleOrder::ROLL_PITCH_YAW] takes them: pitch within a quarter turn, the others
+    /// within a half turn. Straight up or down, where roll and yaw turn about one line, all of it is yaw.
+    pub fn roll_pitch_yaw(self) -> [f64; 3] {
+        let [nose_x, nose_y, nose_z] = self.turned([1.0, 0.0, 0.0]);
+        let [left_x, left_y, left_z] = self.turned([0.0, 1.0, 0.0]);
+        let [_, _, top_z] = self.turned([0.0, 0.0, 1.0]);
+        let level = libm::hypot(nose_x, nose_y);
+        let pitch = libm::atan2(-nose_z, level);
+        if level < UPRIGHT {
+            return [0.0, pitch, libm::atan2(-left_x, left_y)];
+        }
+        [libm::atan2(left_z, top_z), pitch, libm::atan2(nose_y, nose_x)]
+    }
+
     /// The angle from this turn to `other` in radians, the shorter way round: 0 to a half turn.
     pub fn angle_to(self, other: Self) -> f64 {
         let d = other.after(self.back());
@@ -177,6 +195,19 @@ impl Turn {
             *slot = turn;
         }
         out
+    }
+}
+
+impl AxisDirection {
+    /// The way along an axis that the direction `v`, of length 1, points; none between the axes.
+    pub fn along([x, y, z]: [f64; 3]) -> Option<Self> {
+        let is_none = |v: f64| v.abs() < ALONG;
+        match (is_none(x), is_none(y), is_none(z)) {
+            (false, true, true) => Some(if x > 0.0 { Self::PlusX } else { Self::MinusX }),
+            (true, false, true) => Some(if y > 0.0 { Self::PlusY } else { Self::MinusY }),
+            (true, true, false) => Some(if z > 0.0 { Self::PlusZ } else { Self::MinusZ }),
+            _ => None,
+        }
     }
 }
 
