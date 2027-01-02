@@ -302,7 +302,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if self.mode == ReadMode::Salvage {
             return self.reopen();
         }
-        self.sources.rescan()?;
+        // a piece between those read: what is made of them is made again in order
+        if self.sources.rescan()?.came_between > 0 {
+            return self.reopen();
+        }
         let mut out = Refreshed::default();
         let mut unreported = std::mem::take(&mut self.unreported);
         let pieces = self.pieces.first();

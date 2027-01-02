@@ -727,6 +727,49 @@ fn judges_marks_are_carried_in_place_of_those_before() {
     assert_carried(&m);
 }
 
+/// What was in memory only goes by the rule that held it, kept or not, and no further than its writer said; the newest entry
+/// stands for those before it, and a project without one states the wire it did.
+#[test]
+fn what_was_in_memory_only_is_lost_by_its_rule() {
+    let held = |held: Option<(FactRef, u64)>| {
+        let held = held.map(|(rule, before)| InMemory { rule, before, from: Tick(3), tick: Tick(7) });
+        CallOwned::HeldInMemory(HeldInMemory { run: run(R), track: T, held })
+    };
+    let lost = |rule, spans: &[DroppedSpan]| dropped(rule, spans.to_vec(), DropWhyOwned::NotOnDisk(NotOnDisk::WriterStopped));
+    let (mut m, by) = ruled(rule(1), 2);
+    apply(&mut m, &keep(5, 6));
+    let none = KeepRefusal::NotInMemory { first: 3 };
+    assert_eq!(refusal(&m, &lost(by, &[gone(3, 9)])), none, "nothing said so");
+    assert_eq!(
+        refusal(&m, &held(Some((FactRef { run: run(R), ordinal: 0 }, 9)))),
+        KeepRefusal::NotCovered { first: 9 }
+    );
+    apply(&mut m, &held(Some((by, 4))));
+    apply(&mut m, &held(Some((by, 20))));
+    assert_eq!((m.wire(), held(None).wire()), (WIRE_OF_HELD_IN_MEMORY, WIRE_OF_HELD_IN_MEMORY));
+    assert!(!reads_wire(WIRE_OF_KEEP_AROUND, Some(m.wire())), "a build before it would call it damage");
+    assert_carried(&m);
+
+    assert_eq!(refusal(&m, &lost(by, &[gone(3, 21)])), none, "no number from there on was given out");
+    // the rule goes, what it held stays told
+    let mut off = m.clone();
+    apply(&mut off, &set_on(T, None));
+    apply(&mut off, &held(Some((by, 24))));
+    for m in [&mut m, &mut off] {
+        apply(m, &lost(by, &[gone(3, 9), gone(12, 20)]));
+        apply(m, &held(None));
+        assert_eq!(state(m).in_memory.len(), 0);
+        assert_eq!(told(m), [(3, 9, 3, 9), (12, 20, 12, 20)]);
+        assert_eq!(m.wire(), WIRE_OF_HELD_IN_MEMORY, "the hole says what an older build can't read");
+        assert_carried(m);
+    }
+    assert_eq!(
+        refusal(&off, &held(Some((by, 30)))),
+        KeepRefusal::NotCovered { first: 30 },
+        "nothing is held by it any more"
+    );
+}
+
 /// A damaged slot of keep rules is left out: a value under another's key, holes over each other, a hole of nothing.
 #[test]
 fn a_bad_slot_of_keep_rules_is_left_out() {
@@ -806,7 +849,7 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
     };
     let numbers = first..first + 1 + u64::from(c % 3);
     let spans = numbers.map(|n| late((n, n + 1), place(n * u64::from(1 + b % 2)))).collect();
-    match kind % 9 {
+    match kind % 10 {
         0 => CallOwned::SetKeepRule(SetKeepRule { run: r, track, rule: (y % 4 != 0).then_some(one) }),
         1 | 2 => CallOwned::KeepRuleFrom(KeepRuleFrom { run: r, track, next: first }),
         3 => {
@@ -826,6 +869,21 @@ pub(crate) fn keep_call_of(m: &ProjectModel, (kind, a, b, c, x, y): (u8, u8, u8,
             let marks = [("uds", x), ("nrc", y)].into_iter().take(usize::from(c % 3));
             let judges = marks.map(|(name, at)| MarkOfJudgeOwned { name: name.into(), mark: (at >= 0).then_some(Tick(at.into())) });
             CallOwned::JudgeMarks(JudgeMarksOwned { run: r, track, judges: judges.collect() })
+        }
+        9 => {
+            let rule = keep.rule(track).map_or(FactRef { run: r, ordinal: 1 }, |r| r.by);
+            let held = (y % 3 != 0).then_some(InMemory {
+                rule,
+                before: first + u64::from(c),
+                from: Tick(3),
+                tick: Tick(x.into()),
+            });
+            CallOwned::HeldInMemory(HeldInMemory { run: r, track, held })
+        }
+        _ if y % 5 == 4 => {
+            let rule = keep.in_memory.get(&track).map_or(FactRef { run: r, ordinal: 1 }, |h| h.rule);
+            let why = DropWhyOwned::NotOnDisk(NotOnDisk::DiskRefused);
+            CallOwned::Dropped(DroppedOwned { run: r, track, rule, spans, why })
         }
         _ => {
             let over = keep.rules_over(track, first).first();

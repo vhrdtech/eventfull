@@ -40,6 +40,7 @@ use crate::describe::{Described, Logged, Passed, TrackOwner, Wires};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::files::away::whole;
 use crate::files::{FileSystem, StoreFiles};
+use crate::held_pieces::HeldPieces;
 use crate::keep_hole::Gone;
 use crate::kinds::is_chunk;
 use crate::live::{ChunkCache, ChunkKey, Dropped, OpenChunk};
@@ -3237,6 +3238,8 @@ pub(crate) struct StreamFiles<'a> {
     pub growing: bool,
     /// Whether nobody writes the run: its stream files grow no more, and each is read whole or not at all.
     pub is_closed: bool,
+    /// The pieces of its tracks' folders that this process has in memory.
+    pub held: BTreeMap<TrackId, HeldPieces>,
 }
 
 impl StreamFiles<'_> {
@@ -3252,7 +3255,8 @@ impl StreamFiles<'_> {
             grown.map_err(crate::error::io("looking for the newest bytes of", newest))?;
         }
         for left in (0..=FOLDER_LISTED_AGAIN_MAX).rev() {
-            let pieces = place.pieces(self.open)?;
+            let held = self.held.get(&track).cloned().unwrap_or_default();
+            let pieces = place.pieces(self.open, held)?;
             let name = place.path().file_name().unwrap_or_default();
             let generation = if let ProjectPieces::Track(folder) = &pieces {
                 let look = |(seq, path): (u64, &std::path::PathBuf)| Some((seq, self.open.look(path, self.growing && path == newest)?));
@@ -3358,7 +3362,16 @@ impl RunReader {
         verdicts: &Arc<VerdictTable>,
         growing: bool,
     ) -> Result<Self, StoreError> {
-        let files = StreamFiles { path, mode, open, cache, verdicts, growing, is_closed: false };
+        let files = StreamFiles {
+            path,
+            mode,
+            open,
+            cache,
+            verdicts,
+            growing,
+            is_closed: false,
+            held: BTreeMap::new(),
+        };
         Self::open_project_streams(&files, run, OpenStreams::All)
     }
 

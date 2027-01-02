@@ -69,11 +69,11 @@ pub use hints::{
 };
 pub use ids::{BlobRef, ClockRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use keep::{
-    AroundWhat, DROP_BATCH_PIECES, DROP_BATCH_TIME, DROPPED_SPANS_MAX, DropWhy, Dropped, DroppedSpan, HOLES_MAX, HoldKept, Hole,
-    JUDGES_MAX, JudgeMarks, KEEP_AROUND_MAX, KEEP_MARGIN_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX,
-    KEPT_STRETCHES_MAX, KeepAround, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting, KeepWindow, KeptNow, KeptSpan,
-    KeptStretch, MarkOfJudge, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept, NotKeptCount, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince,
-    SetKeepRule, Unjudged,
+    AroundWhat, DROP_BATCH_PIECES, DROP_BATCH_TIME, DROPPED_SPANS_MAX, DropWhy, Dropped, DroppedSpan, HOLES_MAX, HeldInMemory, HoldKept,
+    Hole, InMemory, JUDGES_MAX, JudgeMarks, KEEP_AROUND_MAX, KEEP_MARGIN_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX,
+    KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepAround, KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting, KeepWindow, KeptNow,
+    KeptSpan, KeptStretch, MarkOfJudge, NOT_KEPT_COUNTS_MAX, NamedBy, NotKept, NotKeptCount, NotKeptWhy, NotOnDisk, OnHungJudge,
+    OnKeptFull, RuleSince, SetKeepRule, Unjudged,
 };
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
@@ -196,7 +196,7 @@ pub const VERSION: WireVersion = ww_api::wire_version!();
 /// ([Call::EditPaths]) [WIRE_OF_PATHS], one with a withheld put or a [Call::ShowPuts] [WIRE_OF_WITHHELD_PUTS], one with a
 /// keep rule or what one left [WIRE_OF_KEEP_RULES], one with a bank of digital signals [WIRE_OF_BANKS],
 /// one with a track in a folder of piece files [WIRE_OF_KEEP_FOLDERS], one with a rule that keeps around items
-/// [WIRE_OF_KEEP_AROUND]. One that
+/// [WIRE_OF_KEEP_AROUND], one whose data was held in memory only while it was recorded [WIRE_OF_HELD_IN_MEMORY]. One that
 /// never did stays readable by a build of this version. A later revision that older readers can't take moves this up, or is stated as blobs are.
 pub const WIRE_WITHOUT_BLOBS: WireVersion = WireVersion::new(4, 16);
 
@@ -248,6 +248,12 @@ pub const WIRE_OF_KEEP_FOLDERS: WireVersion = WireVersion::new(4, 27);
 ///
 /// A build before it would show the rule without that, and keep nothing around what a decoder calls an error.
 pub const WIRE_OF_KEEP_AROUND: WireVersion = WireVersion::new(4, 28);
+
+/// The wire version a project states while data of a track is held in memory only ([Call::HeldInMemory]), and once some of
+/// it was lost there ([NotOnDisk]).
+///
+/// A build before it would take what is not in a file for damage.
+pub const WIRE_OF_HELD_IN_MEMORY: WireVersion = WireVersion::new(4, 29);
 
 // SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot (what a file's describe carries so a reader knows
 // eventfull's types without this crate), and SNAPSHOT_API_HASH, its ApiHash, as `ww_tape`'s `Describe::Bundle` and
@@ -454,4 +460,8 @@ pub trait Project {
     /// Only the store writes it.
     #[since = "w4.27"]
     fn judge_marks(marks: JudgeMarks<'i>) -> Result<EntryRef, Refusal>;
+    /// Which data of a track is in memory only. Refused under a rule the track does not have, and for a closed run unless it
+    /// says that none is. Only the store writes it.
+    #[since = "w4.29"]
+    fn held_in_memory(held: HeldInMemory) -> Result<EntryRef, Refusal>;
 }

@@ -25,6 +25,11 @@ pub(crate) fn window(age: Option<u64>, bytes: Option<u64>) -> KeepRule {
     KeepRule::new(window, Bytes::new(1), Bytes::new(64 * MIB))
 }
 
+/// [window], all of it on the disk for a project in a file.
+pub(crate) fn window_on_disk(age: Option<u64>, bytes: Option<u64>) -> KeepRule {
+    KeepRule { disk: eventfull_core::KeepOnDisk::Window, ..window(age, bytes) }
+}
+
 fn rx() -> ww_tape::TrackDefOwned {
     common::track(1, 1, "rx", "a", EventsDef { ends: Ends::Spans, flags: false })
 }

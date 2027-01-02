@@ -14,7 +14,7 @@ use ww_version::FullVersionOwned;
 
 use crate::blobs::{DropBlobs, StoredBlob};
 use crate::ids::{ClockRef, RunId, TrackId};
-use crate::keep::{Dropped, HoldKept, JudgeMarks, KeepRuleFrom, KeptStretch, NotKept, SetKeepRule};
+use crate::keep::{Dropped, HeldInMemory, HoldKept, JudgeMarks, KeepRuleFrom, KeptStretch, NotKept, SetKeepRule};
 use crate::paths::{EditPaths, PathEdit};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
@@ -317,6 +317,9 @@ pub enum Call<'i> {
     /// How far the judges of a track got, kept for when its run is recorded on.
     #[since = "w4.27"]
     JudgeMarks(JudgeMarks<'i>),
+    /// Which data of a track is held in memory only, so that a crash leaves a hole that says so.
+    #[since = "w4.29"]
+    HeldInMemory(HeldInMemory),
 }
 
 /// Puts shown, puts hidden, user items and paths changed by one entry, in this order and all or none.
@@ -888,6 +891,7 @@ macro_rules! call_targets {
                     Self::NotKept(n) => Some(n.run),
                     Self::Dropped(d) => Some(d.run),
                     Self::JudgeMarks(j) => Some(j.run),
+                    Self::HeldInMemory(h) => Some(h.run),
                     _ => None,
                 }
             }

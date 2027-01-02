@@ -64,6 +64,10 @@ fn warning(rule: &KeepRule, now: &KeepNow, is_full: bool) -> Option<String> {
     if now.unjudged.get() > 0 {
         return Some(format!("{} went before every judge had looked at it.", Size(now.unjudged.get())));
     }
+    if let Some(left) = &now.unwritten {
+        let many = counted(left.pieces.len(), "file", "files");
+        return Some(format!("Kept data is only in memory: the disk refused {many}."));
+    }
     if now.waiting.get() > rule.wait_max.get() / 2 {
         return Some(format!("{behind} is behind: {} of at most {wait_max} wait for it.", Size(now.waiting.get())));
     }
@@ -141,6 +145,8 @@ impl KeepLive<'_> {
         some("waits for judges", now.waiting.get(), size(now.waiting.get()));
         some("went unseen", now.unjudged.get(), size(now.unjudged.get()));
         some("from before the rule", now.without_rule.get(), size(now.without_rule.get()));
+        some("only in memory", now.in_memory.get(), size(now.in_memory.get()));
+        some("written to disk", now.written.get(), size(now.written.get()));
         some("errors not kept", around.too_many, around.too_many.to_string());
         some("kept in part", around.cuts, around.cuts.to_string());
         some("came too late", around.late, counted(around.late, "item", "items"));
@@ -196,7 +202,7 @@ fn counted(n: impl TryInto<u64>, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use eventfull_core::{KeepAround, KeepWindow};
-    use eventfull_store::AroundNow;
+    use eventfull_store::{AroundNow, Unwritten};
     use exact_units::Bytes;
 
     use super::*;
@@ -218,6 +224,9 @@ mod tests {
             judges: Vec::new(),
             unjudged: Bytes::new(0),
             undeleted: None,
+            in_memory: Bytes::new(0),
+            written: Bytes::new(0),
+            unwritten: None,
             is_stopped: false,
             around: AroundNow::default(),
         }
@@ -253,6 +262,11 @@ mod tests {
         assert_eq!(warns(&rule(), stopped), "The recording stopped: 64 MB waited for a judge, all that may.");
         let unseen = KeepNow { unjudged: Bytes::new(3 * MB), ..now(0, 0) };
         assert_eq!(warns(&rule(), unseen), "3 MB went before every judge had looked at it.");
+        let on_full_disk = KeepNow {
+            unwritten: Some(Unwritten { pieces: vec![3, 4], why: "no space left".to_owned() }),
+            ..now(0, 33)
+        };
+        assert_eq!(warns(&rule(), on_full_disk), "Kept data is only in memory: the disk refused 2 files.");
         let refused = KeepNow {
             around: AroundNow { too_many: 2, ..AroundNow::default() },
             ..now(0, 0)
@@ -273,7 +287,12 @@ mod tests {
             without_judge: ["x\ny".to_owned()].into(),
             ..AroundNow::default()
         };
-        let now = KeepNow { around, ..now(120, 0) };
+        let now = KeepNow {
+            around,
+            in_memory: Bytes::new(51 * MB),
+            written: Bytes::new(120 * MB),
+            ..now(120, 0)
+        };
         let live = KeepLive {
             rule: &rule,
             now: Some(&now),
@@ -287,6 +306,8 @@ mod tests {
         let numbers = [
             row("held in the window", "50 MB"),
             row("kept past it", "1 stretch, 120 MB"),
+            row("only in memory", "51 MB"),
+            row("written to disk", "120 MB"),
             row("errors not kept", "1"),
             row("came too late", "7 items"),
         ];

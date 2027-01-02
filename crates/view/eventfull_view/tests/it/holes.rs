@@ -1,7 +1,7 @@
 //! A lane's holes (TL-230): each kind marked where its ticks fall on the axis, neighbours of one kind joined below a
 //! point, kinds never joined, an open end reaching past the axis.
 
-use eventfull_core::{Eviction, FactRef, KeepWindow, RunId};
+use eventfull_core::{Eviction, FactRef, KeepWindow, NotOnDisk, RunId};
 use eventfull_store::{Damage, Hole, HoleWhy, KeepHole, KeepHoleWhy, Missing};
 use eventfull_time::{Clock, Tick, TickSpan};
 use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph};
@@ -70,6 +70,7 @@ fn every_kind() -> Vec<Hole> {
         dropped(15 * S, 16 * S, KeepHoleWhy::Unjudged(MB_64)),
         dropped(17 * S, 18 * S, KeepHoleWhy::KeptFull(MB_200)),
         dropped(19 * S, 20 * S, KeepHoleWhy::LetGo(MB_200)),
+        dropped(21 * S, 22 * S, KeepHoleWhy::NotOnDisk(NotOnDisk::WriterStopped)),
     ]
 }
 
@@ -117,6 +118,18 @@ fn a_hole_of_a_keep_rule_says_why_it_went() {
             HoleKind::LetGo,
             "Kept, then let go",
             "It was kept, and went for a newer stretch: 200 MB of kept data is the limit.",
+        ),
+        (
+            KeepHoleWhy::NotOnDisk(NotOnDisk::WriterStopped),
+            HoleKind::NotOnDisk,
+            "Never on disk",
+            "It was in memory only when the recording stopped without a close, as in a crash.",
+        ),
+        (
+            KeepHoleWhy::NotOnDisk(NotOnDisk::DiskRefused),
+            HoleKind::NotOnDisk,
+            "Never on disk",
+            "It was in memory when the recording was closed, and the disk took no more.",
         ),
     ];
     for (why, kind, title, text) in reasons {
@@ -182,7 +195,7 @@ fn marks(holes: &[Hole], clock: &Clock, axis: &TimeAxis) -> Vec<HoleMark> {
 #[test]
 fn every_kind_is_marked_where_it_falls() {
     let clock = eventfull_samples::ns_clock().expect("the clock");
-    let a = axis(&clock, 0.0, 20.0, LEN_PX);
+    let a = axis(&clock, 0.0, 22.0, 22.0 * 50.0);
     let mut all = every_kind();
     all.push(hole(30 * S, 31 * S, HoleWhy::Gap));
     let got = marks(&all, &clock, &a);

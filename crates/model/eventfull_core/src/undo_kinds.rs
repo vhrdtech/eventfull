@@ -203,6 +203,7 @@ impl CallOwned {
             | Self::NotKept(_)
             | Self::Dropped(_)
             | Self::JudgeMarks(_)
+            | Self::HeldInMemory(_)
             | Self::GapFrom(_)
             | Self::PutBlob(_)
             | Self::DropBlobs(_)

@@ -223,6 +223,7 @@ impl<'m> Gather<'m> {
             CallOwned::NotKept(n) => self.add([n.track]),
             CallOwned::Dropped(d) => self.add([d.track]),
             CallOwned::JudgeMarks(j) => self.add([j.track]),
+            CallOwned::HeldInMemory(h) => self.add([h.track]),
             // a clock map moves every track on its clocks, and the entries do not say which those are
             CallOwned::PutMapSegment(_) | CallOwned::DropMapSegment(_)
             // whose files and runs lie beneath, or in, this project

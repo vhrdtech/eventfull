@@ -196,9 +196,12 @@ impl ProjectModel {
                 SlotOwned::Clocks(ClocksSlotOwned { clocks: kept.clocks.clone(), trimmed: kept.trimmed })
             }
             SlotKey::PathVersion(k) => SlotOwned::PathVersion(self.path_version_slot(k)?),
-            SlotKey::KeepRules(_) | SlotKey::KeptStretch(_) | SlotKey::Hole(_) | SlotKey::NotKept(_) | SlotKey::Judges(_) => {
-                self.keep_slot(key)?
-            }
+            SlotKey::KeepRules(_)
+            | SlotKey::KeptStretch(_)
+            | SlotKey::Hole(_)
+            | SlotKey::NotKept(_)
+            | SlotKey::Judges(_)
+            | SlotKey::InMemory(_) => self.keep_slot(key)?,
             SlotKey::Put(_) | SlotKey::Unknown(_) => return None,
         })
     }
@@ -307,6 +310,7 @@ impl ProjectModel {
                 | SlotKey::KeepRules(RunTrackKey { run, .. })
                 | SlotKey::NotKept(RunTrackKey { run, .. })
                 | SlotKey::Judges(RunTrackKey { run, .. })
+                | SlotKey::InMemory(RunTrackKey { run, .. })
                 | SlotKey::Hole(HoleKey { run, .. })
                 | SlotKey::KeptStretch(FactRef { run, .. }) => {
                     tracks.entry(run).or_default().push(key);

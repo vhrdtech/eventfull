@@ -9,10 +9,11 @@ use exact_units::Bytes;
 use crate::entry::{CallOwned, EntryRef, FactRef};
 use crate::ids::{RunId, TrackId};
 use crate::keep::{
-    AroundWhat, DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HoldKept, HoleOwned, JUDGES_MAX, JudgeMarksOwned,
-    KEEP_MARGIN_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX, KeepOnDisk, KeepRefusal,
-    KeepRule, KeepRuleFrom, KeepSetting, KeptNowOwned, KeptSpan, KeptStretchOwned, MarkOfJudgeOwned, NOT_KEPT_COUNTS_MAX, NamedByOwned,
-    NotKeptCountOwned, NotKeptOwned, NotKeptWhy, OnHungJudge, OnKeptFull, RuleSince, SetKeepRule,
+    AroundWhat, DROPPED_SPANS_MAX, DropWhyOwned, DroppedOwned, DroppedSpan, HeldInMemory, HoldKept, HoleOwned, InMemory, JUDGES_MAX,
+    JudgeMarksOwned, KEEP_MARGIN_MAX, KEEP_NAME_BYTES_MAX, KEEP_RULES_MAX, KEEP_WHY_BYTES_MAX, KEPT_SPANS_MAX, KEPT_STRETCHES_MAX,
+    KeepOnDisk, KeepRefusal, KeepRule, KeepRuleFrom, KeepSetting, KeptNowOwned, KeptSpan, KeptStretchOwned, MarkOfJudgeOwned,
+    NOT_KEPT_COUNTS_MAX, NamedByOwned, NotKeptCountOwned, NotKeptOwned, NotKeptWhy, NotOnDisk, OnHungJudge, OnKeptFull, RuleSince,
+    SetKeepRule,
 };
 use crate::keep_holes::{HoleAt, Holes, joined};
 use crate::model::{Applied, ProjectModel, RunState};
@@ -44,13 +45,16 @@ pub struct KeepState {
     pub not_kept: BTreeMap<TrackId, Vec<NotKeptCountOwned>>,
     /// How far the judges of each track got when it was last written down. None for a track without one.
     pub judges: BTreeMap<TrackId, Vec<MarkOfJudgeOwned>>,
+    /// What of each track is held in memory only. None for a track whose data is all in files, or in a project that is itself
+    /// in memory.
+    pub in_memory: BTreeMap<TrackId, InMemory>,
 }
 
 impl KeepState {
     /// Whether no call of keep rules changed the run.
     pub fn is_empty(&self) -> bool {
         let nothing_gone = self.holes.is_empty() && self.not_kept.is_empty();
-        self.rules.is_empty() && self.kept.is_empty() && nothing_gone && self.judges.is_empty()
+        self.rules.is_empty() && self.kept.is_empty() && nothing_gone && self.judges.is_empty() && self.in_memory.is_empty()
     }
 
     /// The rule of `track` in force.
@@ -264,6 +268,8 @@ fn gives(rule: &KeepRule, why: &DropWhyOwned) -> Result<bool, KeepRefusal> {
         }
         DropWhyOwned::KeptFull(max) => *max == rule.kept_max && rule.full == OnKeptFull::KeepFirst,
         DropWhyOwned::LetGo(max) => *max == rule.kept_max && rule.full == OnKeptFull::KeepNewest,
+        // not by the rule's settings: [ProjectModel::dropped] checks it against what is held
+        DropWhyOwned::NotOnDisk(_) => false,
         DropWhyOwned::Unknown(_) => return Err(KeepRefusal::UnknownKind),
     })
 }
@@ -297,6 +303,12 @@ impl CallOwned {
             self,
             Self::SetKeepRule(_) | Self::KeepRuleFrom(_) | Self::KeptStretch(_) | Self::HoldKept(_) | Self::NotKept(_) | Self::Dropped(_)
         ) || self.is_of_judges()
+            || matches!(self, Self::HeldInMemory(_))
+    }
+
+    /// Whether this tells of data held in memory only, which a reader before it would take for lost.
+    pub(crate) fn is_of_memory(&self) -> bool {
+        matches!(self, Self::HeldInMemory(_)) || matches!(self, Self::Dropped(d) if matches!(d.why, DropWhyOwned::NotOnDisk(_)))
     }
 
     /// Whether this tells the marks of judges, which a reader of the first keep rules would lose.
@@ -311,7 +323,7 @@ impl CallOwned {
 
     /// Whether the state tells all that this call says and nothing undoes it: a run makes them for as long as it is written.
     pub(crate) fn is_told_by_state(&self) -> bool {
-        matches!(self, Self::Dropped(_) | Self::NotKept(_) | Self::JudgeMarks(_))
+        matches!(self, Self::Dropped(_) | Self::NotKept(_) | Self::JudgeMarks(_) | Self::HeldInMemory(_))
     }
 }
 
@@ -327,6 +339,7 @@ impl ProjectModel {
             CallOwned::NotKept(n) => self.not_kept(n),
             CallOwned::Dropped(d) => self.dropped(d),
             CallOwned::JudgeMarks(j) => self.judge_marks(j),
+            CallOwned::HeldInMemory(h) => self.held_in_memory(h),
             _ => return None,
         })
     }
@@ -500,23 +513,54 @@ impl ProjectModel {
         Ok(Vec::new())
     }
 
-    /// Data gone by a rule. Refused unless the rule covers it and gives the reason, and nothing keeps it.
+    /// What of a track is in memory only. Refused under a rule that the track's data is not under; one that went meanwhile still
+    /// holds what it held.
+    fn held_in_memory(&mut self, h: &HeldInMemory) -> Applied {
+        let keep = match h.held {
+            Some(_) => &mut self.run_written(h.run, h.track)?.keep,
+            None => &mut self.run_with_data(h.run, [h.track])?.keep,
+        };
+        if let Some(held) = h.held {
+            let has_rule = keep.rules.get(&h.track).is_some_and(|rules| rules.iter().any(|r| r.by == held.rule));
+            if !has_rule && keep.in_memory.get(&h.track).is_none_or(|old| old.rule != held.rule) {
+                return Err(no(KeepRefusal::NotCovered { first: held.before }));
+            }
+            keep.in_memory.insert(h.track, held);
+        } else {
+            keep.in_memory.remove(&h.track);
+        }
+        self.keep_slots.push(SlotKey::InMemory(RunTrackKey { run: h.run, track: h.track }));
+        Ok(Vec::new())
+    }
+
+    /// Data gone by a rule. Refused unless the rule covers it and gives the reason, and nothing keeps it. What was in memory only
+    /// and never reached a file goes whatever keeps it, by the rule that held it there.
     fn dropped(&mut self, d: &DroppedOwned) -> Applied {
         let (_, wall) = self.turned_by_now();
         let keep = &mut self.run_written(d.run, d.track)?.keep;
         check_spans(&d.spans).map_err(no)?;
         let first = d.spans.first().map_or(0, |s| s.first);
-        let over = keep.rules_over(d.track, first);
-        let rule = over.iter().find(|r| r.by == d.rule).ok_or(no(KeepRefusal::NotCovered { first }))?;
-        if !gives(&rule.rule, &d.why).map_err(no)? {
-            return Err(no(KeepRefusal::NotByRule { rule: d.rule }));
+        if let DropWhyOwned::NotOnDisk(why) = d.why {
+            if matches!(why, NotOnDisk::Unknown(_)) {
+                return Err(no(KeepRefusal::UnknownKind));
+            }
+            let held = keep.in_memory.get(&d.track).filter(|h| h.rule == d.rule);
+            if !held.is_some_and(|h| d.spans.iter().all(|s| s.end <= h.before)) {
+                return Err(no(KeepRefusal::NotInMemory { first }));
+            }
+        } else {
+            let over = keep.rules_over(d.track, first);
+            let rule = over.iter().find(|r| r.by == d.rule).ok_or(no(KeepRefusal::NotCovered { first }))?;
+            if !gives(&rule.rule, &d.why).map_err(no)? {
+                return Err(no(KeepRefusal::NotByRule { rule: d.rule }));
+            }
         }
         let holes = keep.holes.get(&d.track);
         if let Some(s) = d.spans.iter().find(|s| holes.is_some_and(|h| !h.is_free(s))) {
             return Err(no(KeepRefusal::AlreadyGone { first: s.first }));
         }
-        // a full budget is what lets go of data that a stretch names
-        let past_kept = matches!(d.why, DropWhyOwned::KeptFull(_) | DropWhyOwned::LetGo(_));
+        // a full budget is what lets go of data that a stretch names, and what was never on disk can't be held
+        let past_kept = matches!(d.why, DropWhyOwned::KeptFull(_) | DropWhyOwned::LetGo(_) | DropWhyOwned::NotOnDisk(_));
         if let Some(by) = keep.holder(d.track, &d.spans).filter(|_| !past_kept) {
             return Err(no(KeepRefusal::Held { by }));
         }
@@ -555,6 +599,7 @@ impl ProjectModel {
                 let judges = keep.judges.get(&k.track)?.clone();
                 SlotOwned::Judges(JudgesSlotOwned { judges })
             }
+            SlotKey::InMemory(k) => SlotOwned::InMemory(*keep.in_memory.get(&k.track)?),
             _ => return None,
         })
     }
@@ -568,6 +613,7 @@ impl ProjectModel {
                 | (SlotKey::Hole(_), SlotOwned::Hole(_))
                 | (SlotKey::NotKept(_), SlotOwned::NotKept(_))
                 | (SlotKey::Judges(_), SlotOwned::Judges(_))
+                | (SlotKey::InMemory(_), SlotOwned::InMemory(_))
         );
         if !is_of_keep_rules {
             return None;
@@ -579,6 +625,7 @@ impl ProjectModel {
             (SlotKey::Hole(k), SlotOwned::Hole(h)) if HoleAt::of(&h.gone) == HoleAt::of_key(&k) => keep.take_hole(k.track, h)?,
             (SlotKey::NotKept(k), SlotOwned::NotKept(n)) => _ = keep.not_kept.insert(k.track, n.counts),
             (SlotKey::Judges(k), SlotOwned::Judges(j)) if !j.judges.is_empty() => _ = keep.judges.insert(k.track, j.judges),
+            (SlotKey::InMemory(k), SlotOwned::InMemory(held)) => _ = keep.in_memory.insert(k.track, held),
             _ => return None,
         }
         Some(())
@@ -593,6 +640,7 @@ impl ProjectModel {
             keys.extend(r.keep.kept.keys().map(|at| SlotKey::KeptStretch(*at)));
             keys.extend(r.keep.not_kept.keys().map(|t| SlotKey::NotKept(of(t))));
             keys.extend(r.keep.judges.keys().map(|t| SlotKey::Judges(of(t))));
+            keys.extend(r.keep.in_memory.keys().map(|t| SlotKey::InMemory(of(t))));
             for (track, holes) in &r.keep.holes {
                 keys.extend(holes.iter().map(|h| SlotKey::Hole(HoleAt::of(&h.gone).key(*run, *track))));
             }
@@ -612,6 +660,15 @@ impl ProjectModel {
     pub(crate) fn has_judges(&self) -> bool {
         let own = |run: &RunId| !self.contributed.runs.contains(run);
         self.state.runs.iter().any(|(run, r)| !r.keep.judges.is_empty() && own(run))
+    }
+
+    /// Whether data of a run of the project's own is in memory only, or was and is gone with it.
+    pub(crate) fn has_data_in_memory(&self) -> bool {
+        let own = |run: &RunId| !self.contributed.runs.contains(run);
+        let of_memory = |why: &DropWhyOwned| matches!(why, DropWhyOwned::NotOnDisk(_));
+        let lost = |h: &HoleOwned| of_memory(&h.why) || h.also.iter().any(of_memory);
+        let any = |keep: &KeepState| !keep.in_memory.is_empty() || keep.holes.values().flat_map(Holes::iter).any(lost);
+        self.state.runs.iter().any(|(run, r)| own(run) && any(&r.keep))
     }
 
     /// Whether a rule of a run of the project's own keeps around items.

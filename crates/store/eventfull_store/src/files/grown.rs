@@ -2,7 +2,7 @@
 
 #[cfg(any(unix, windows))]
 use ww_tape::Chunk;
-use ww_tape::Cut;
+use ww_tape::{Cut, PieceTapes};
 #[cfg(any(unix, windows))]
 use ww_tape_fs::FsError;
 use ww_tape_fs::follow::{ChainFiles, ChainFollower, ChainWake, Ended, FollowError, Followed};
@@ -27,6 +27,51 @@ pub trait FollowChain: Send + Sync {
 
     /// A wait for the files to change, without the follower ([ChainFollower::wake]).
     fn wake(&self) -> Box<dyn ChainWake>;
+}
+
+/// The files of a chain that may lack pieces between others: a walk goes on at the next piece there, as it does where the oldest
+/// went.
+///
+/// A keep rule lets go of pieces between kept ones, and a writer that holds pieces in memory puts a later one on the disk first. A
+/// [ChainFollower] looks past a missing piece only where none before it is left, and waits for it else. Whoever follows a track's
+/// folder is to follow it through this; one that comes behind the walk is the folder's reader to find.
+#[derive(Debug, Clone)]
+pub struct OverHoles<F> {
+    files: F,
+    /// The piece asked for last
+    asked: u64,
+}
+
+impl<F> OverHoles<F> {
+    /// Those of `files`, whose walk is to go on past missing pieces.
+    pub fn new(files: F) -> Self {
+        Self { files, asked: 0 }
+    }
+}
+
+impl<F: ChainFiles> ChainFiles for OverHoles<F> {
+    type File = F::File;
+    type Wake = F::Wake;
+
+    fn tapes(&self) -> PieceTapes {
+        self.files.tapes()
+    }
+
+    /// Those from the piece asked for last on.
+    fn pieces(&self) -> std::io::Result<Vec<u64>> {
+        let mut pieces = self.files.pieces()?;
+        pieces.retain(|seq| *seq >= self.asked);
+        Ok(pieces)
+    }
+
+    fn open(&mut self, piece: u64) -> std::io::Result<F::File> {
+        self.asked = piece;
+        self.files.open(piece)
+    }
+
+    fn wake(&self) -> F::Wake {
+        self.files.wake()
+    }
 }
 
 impl<F> FollowChain for ChainFollower<F>

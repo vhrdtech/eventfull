@@ -10,6 +10,7 @@ use ww_tape_fs::{FilePieces, FileSink, FsError};
 
 use crate::error::StoreError;
 use crate::held_open::{HeldOpen, ReadFile, ReadFrom, WriteFile};
+use crate::held_pieces::HeldPieces;
 use crate::marks::Marks;
 use crate::piece_place::{PiecePlace, PieceSink, Place};
 use crate::spill_file::{SpillFile, SpillSink};
@@ -216,11 +217,18 @@ pub(crate) struct FileTapes {
     /// A resume looks at no piece before this one
     resume_from: u64,
     /// The folder of one track alone, whose pieces have no label: a delete takes the file of that very name
-    track_folder: Option<std::path::PathBuf>,
+    track_folder: Option<TrackTapes>,
     /// What an open to write changes in the files, until nothing refuses it any more; None where the files are written at once
     staging: Option<Staging>,
     /// Whether the reads of the files are marks
     marks: Marks,
+}
+
+/// The pieces of one track's folder: files there, or in memory until they move there.
+#[derive(Debug, Clone)]
+struct TrackTapes {
+    dir: std::path::PathBuf,
+    held: HeldPieces,
 }
 
 impl RunTapes {
@@ -267,18 +275,26 @@ impl RunTapes {
         })
     }
 
-    /// A file per piece in the folder `dir` of one track, a resume looking at no piece before `from`. Another file that has the
-    /// number of a piece and a label, as a copy a person made, is never deleted in the piece's place.
-    pub(crate) fn track_folder(dir: &std::path::Path, from: u64, marks: Marks) -> Self {
+    /// A file per piece in the folder `dir` of one track, those in `held` in memory, a resume looking at no piece before `from`.
+    /// Another file that has the number of a piece and a label, as a copy a person made, is never deleted in the piece's place.
+    pub(crate) fn track_folder(dir: &std::path::Path, from: u64, held: HeldPieces, marks: Marks) -> Self {
         Self::Files(FileTapes {
             files: FilePieces::new(dir),
             label: None,
             held: None,
             resume_from: from,
-            track_folder: Some(dir.to_path_buf()),
+            track_folder: Some(TrackTapes { dir: dir.to_path_buf(), held }),
             staging: None,
             marks,
         })
+    }
+
+    /// The pieces of a track's folder that are in memory; None of other tapes.
+    pub(crate) fn held_pieces(&self) -> Option<&HeldPieces> {
+        match self {
+            Self::Files(t) => t.held_pieces(),
+            Self::Memory(_) => None,
+        }
     }
 
     /// Name each piece file created from now on after its seq and `label` (None: its seq alone). Refused for a label a
@@ -308,7 +324,7 @@ impl RunTapes {
 /// A piece being written: its file or its memory tape.
 pub(crate) enum RunSink {
     File(WriteFile),
-    /// A tape of several pieces in memory
+    /// A tape in memory: of several pieces, or a piece of a track's folder that no file holds yet
     Memory(MemSink),
     /// A piece of a memory project, in memory or in the file it spilled to
     Piece(PieceSink),
@@ -454,6 +470,10 @@ impl RunTapes {
 }
 
 impl FileTapes {
+    fn held_pieces(&self) -> Option<&HeldPieces> {
+        self.track_folder.as_ref().map(|t| &t.held)
+    }
+
     /// The file `tape` opened to go on, read through what an open holds of it.
     fn written(&self, tape: FileTape) -> Result<RunSink, FsError> {
         let file = match &self.held {
@@ -537,7 +557,10 @@ impl PieceStore for RunTapes {
     /// A memory project spilled makes the piece at the end of the file it spilled to, which holds every piece before it.
     fn create(&mut self, key: &u64) -> Result<RunSink, SinkError> {
         match self {
-            Self::Files(t) => t.create(*key, false).map_err(SinkError::File),
+            Self::Files(t) => match t.held_pieces().filter(|h| h.takes_new()) {
+                Some(held) => held.create(*key).map(RunSink::Memory).map_err(SinkError::Memory),
+                None => t.create(*key, false).map_err(SinkError::File),
+            },
             Self::Memory(t) => {
                 let begun = t.written.begin(*key, || match t.file() {
                     Some(file) => file.begin_piece(*key).map(|s| Some(Place::Spilled(s))).map_err(SinkError::File),
@@ -567,7 +590,10 @@ impl PieceStore for RunTapes {
 
     fn closed(&self, key: &u64) -> Result<Option<RunSource>, SinkError> {
         match self {
-            Self::Files(t) => t.closed(*key).map_err(SinkError::File),
+            Self::Files(t) => match t.held_pieces().map_or(Ok(None), |h| h.closed(*key)).map_err(SinkError::Memory)? {
+                Some(piece) => Ok(Some(RunSource::Memory(piece))),
+                None => t.closed(*key).map_err(SinkError::File),
+            },
             Self::Memory(t) => match t.find(*key).map_err(store_err)? {
                 Some(Found::Memory(piece)) => Ok(Some(RunSource::Memory(piece))),
                 Some(Found::Spilled(file)) => Ok(SpillSink::closed(&file, *key).map(RunSource::Spilled)),
@@ -605,7 +631,12 @@ impl PieceStore for RunTapes {
 
     fn first_from(&self, from: u64) -> Result<Option<u64>, SinkError> {
         match self {
-            Self::Files(t) => t.first_from(from).map_err(SinkError::File),
+            Self::Files(t) => {
+                let held = t.held_pieces().map_or(Ok(None), |h| h.first_from(from.max(t.resume_from)));
+                // those in memory first: one that moves meanwhile is among the files then
+                let held = held.map_err(SinkError::Memory)?;
+                Ok(t.first_from(from).map_err(SinkError::File)?.into_iter().chain(held).min())
+            }
             Self::Memory(t) => {
                 let from = from.max(t.resume_from);
                 let memory = PieceStore::first_from(&t.memory, from).map_err(SinkError::Memory)?;
@@ -618,8 +649,13 @@ impl PieceStore for RunTapes {
     /// A piece of the file a memory project spilled to stays there: refused.
     fn remove(&mut self, key: &u64) -> Result<bool, SinkError> {
         match self {
-            Self::Files(FileTapes { track_folder: Some(dir), .. }) => {
+            Self::Files(FileTapes { track_folder: Some(TrackTapes { dir, held }), .. }) => {
+                let was_held = held.remove(*key).map_err(store_err)?;
                 let path = dir.join(ww_tape_fs::piece_name(*key));
+                // one that went while it was in memory has no file
+                if !path.try_exists().unwrap_or(true) {
+                    return Ok(was_held);
+                }
                 noted(&path, Doing::Remove)?;
                 crate::project::compact::remove_from(dir, &path).map_err(store_err)
             }
@@ -655,6 +691,10 @@ pub(crate) enum Doing<'a> {
     Truncate(u64),
     Sync,
     Remove,
+    /// Given another name
+    Rename(&'a std::path::Path),
+    /// The names in a folder brought to the disk
+    SyncFolder,
 }
 
 /// [noted_file], for a caller whose errors are a sink's.

@@ -67,3 +67,24 @@ fn every_operation_leaves_a_bank_whole() {
     let seen = check_banks_seen(&ops).expect("as the model");
     assert!(seen.gone_to > 100 && seen.holes > 1, "the rule let go on both sides of what is kept: {seen:?}");
 }
+
+/// Levels that did not change have no number: what a stop takes of them from memory is told by its ticks, apart from every hole told
+/// before, also of one that began before the track went to memory (CORE-277).
+#[test]
+fn a_stop_takes_a_quiet_bank_from_memory() {
+    let level = |signal, step| BankOp::Push { signal, step, value: 0 };
+    let cases = [
+        vec![level(0, 0), BankOp::Restart { skip: 1 }],
+        vec![BankOp::Quiet { chunks: 9 }],
+        vec![
+            level(1, 0),
+            BankOp::Keep { back: 45, len: 13 },
+            BankOp::Quiet { chunks: 40 },
+            BankOp::Kill,
+        ],
+        vec![level(0, 1), BankOp::Reopen { skip: 0, compact: false }, BankOp::Quiet { chunks: 8 }],
+    ];
+    for ops in cases {
+        check_banks(&ops).unwrap_or_else(|e| panic!("{ops:?}: {e:?}"));
+    }
+}

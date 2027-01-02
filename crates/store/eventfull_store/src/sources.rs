@@ -106,6 +106,11 @@ pub trait PieceSources {
         None
     }
 
+    /// Bytes of the sources that are in memory, where others are files; 0 where [Self::in_memory] tells of all.
+    fn bytes_here(&self) -> u64 {
+        0
+    }
+
     /// Look for sources again, for a reader that follows a chain still being written
     /// ([ChainReader::refresh](crate::ChainReader::refresh)): a new one is appended, the first ones may be dropped, and some
     /// in between ([Self::held]). Sources that never change find nothing.
@@ -134,6 +139,9 @@ pub struct Rescanned {
     pub dropped: usize,
     /// Sources dropped behind the first one held: the others keep their numbers.
     pub dropped_between: usize,
+    /// Sources that came between those held: a reader that took the others in order reads anew. [Self::dropped] and
+    /// [Self::dropped_between] are not told with them.
+    pub came_between: usize,
 }
 
 /// Pieces already in memory, one byte string per source.
@@ -468,14 +476,15 @@ pub enum ProjectPieces {
     Memory(MemoryChain),
     /// The piece files of a project kept in a folder.
     Folder(FolderChain),
-    /// The piece files of one track, some of which a keep rule may have let go of.
+    /// The pieces of one track's folder, some of which a keep rule may have let go of, and some in memory still.
     Track(TrackFolder),
     /// A pruned track's stream file as its head keeps it ([crate::head]): one source, its payloads gone.
     Head(Arc<HeadImage>),
 }
 
 impl ProjectPieces {
-    /// The files' paths, by source; none for pieces in memory or a head.
+    /// The files' paths, by source; none for pieces in memory or a head. Of a track's folder that of a piece in memory too, as it
+    /// will be.
     pub fn paths(&self) -> &[PathBuf] {
         match self {
             Self::File(f) => f.paths(),
@@ -610,7 +619,7 @@ impl PieceSources for ProjectPieces {
         Ok(Arc::new(match self {
             Self::File(f) => ProjectPiece::File(f.open(i)?),
             Self::Folder(f) => ProjectPiece::File(f.open(i)?),
-            Self::Track(f) => ProjectPiece::File(f.open(i)?),
+            Self::Track(f) => return f.open(i),
             Self::Memory(m) => return m.open(i),
             Self::Head(h) => ProjectPiece::Head(Arc::clone(h)),
         }))
@@ -662,6 +671,10 @@ impl PieceSources for ProjectPieces {
             Self::Memory(m) => m.place(),
             Self::Head(_) => None,
         }
+    }
+
+    fn bytes_here(&self) -> u64 {
+        if let Self::Track(f) = self { f.bytes_here() } else { 0 }
     }
 
     fn numbers_pieces(&self) -> bool {

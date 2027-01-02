@@ -14,7 +14,7 @@
 //! takes the oldest, kept or not.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, Weak};
 
 use eventfull_core::{DroppedSpan, FactRef, KeepRule, KeptStretchOwned, MarkOfJudgeOwned, NamedByOwned, ProjectModel, RunId, TrackId};
@@ -30,7 +30,8 @@ use super::memory::{InPiece, mem_err};
 use super::own_copy::{Moving, SentAs};
 use super::run::TrackOut;
 use crate::error::{Refused, StoreError};
-use crate::judge::{JudgeNotice, JudgeNoticeWhat, Undeleted};
+use crate::held_pieces::HeldPieces;
+use crate::judge::{JudgeNotice, JudgeNoticeWhat, Undeleted, Unwritten};
 use crate::live::{LiveRun, PieceHome, Stopped};
 use crate::marks::Marks;
 use crate::sink::{MemTapes, SinkError};
@@ -47,6 +48,10 @@ pub(crate) struct OwnTold {
     piece_bytes: AtomicU64,
     /// Ticks from a piece's first start after which it is cut; [i64::MAX] for none
     piece_ticks: std::sync::atomic::AtomicI64,
+    /// The rule in force holds the window in memory, and the track's folder only what is kept
+    in_memory: AtomicBool,
+    /// A rule covers the items written now
+    covers: AtomicBool,
     /// Held while a chunk is written: the chain moves into the project's between two
     gate: Mutex<Gate>,
     /// The piece files let go of that no close of the chain names yet; none in memory
@@ -55,6 +60,8 @@ pub(crate) struct OwnTold {
     deleted: Mutex<Vec<Deleted<u64, SinkError>>>,
     /// The files that no try deleted so far, each with why
     undeleted: Mutex<BTreeMap<u64, Arc<str>>>,
+    /// The pieces in memory that no try moved to a file so far, each with why
+    unmoved: Mutex<BTreeMap<u64, Arc<str>>>,
 }
 
 /// Where the chunks of a track go that began in a chain of its own.
@@ -101,6 +108,33 @@ impl OwnTold {
 
     pub(crate) fn piece_ticks(&self) -> i64 {
         self.piece_ticks.load(Ordering::Acquire)
+    }
+
+    /// Whether the next pieces are to be made in memory, where a rule covers them ([Self::covers]).
+    pub(crate) fn in_memory(&self) -> bool {
+        self.in_memory.load(Ordering::Acquire)
+    }
+
+    /// Whether a rule covers the items written now.
+    pub(crate) fn covers(&self) -> bool {
+        self.covers.load(Ordering::Acquire)
+    }
+
+    /// Piece `seq` is a file, or went.
+    pub(crate) fn is_moved(&self, seq: u64) {
+        self.unmoved.held("no panic holds the pieces not moved").remove(&seq);
+    }
+
+    /// The pieces `seqs` are in memory still, as `why` says.
+    pub(crate) fn not_moved(&self, seqs: impl IntoIterator<Item = u64>, why: &Arc<str>) {
+        let pieces = seqs.into_iter().map(|seq| (seq, Arc::clone(why)));
+        self.unmoved.held("no panic holds the pieces not moved").extend(pieces);
+    }
+
+    pub(crate) fn unwritten(&self) -> Option<Unwritten> {
+        let unmoved = self.unmoved.held("no panic holds the pieces not moved");
+        let (_, why) = unmoved.first_key_value()?;
+        Some(Unwritten { pieces: unmoved.keys().copied().collect(), why: why.to_string() })
     }
 
     /// The pieces `seqs` are let go of: the writer names them in its chain's next close.
@@ -152,10 +186,13 @@ impl OwnTold {
             changes: AtomicU64::new(0),
             piece_bytes: AtomicU64::new(piece_bytes),
             piece_ticks: i64::MAX.into(),
+            in_memory: AtomicBool::new(false),
+            covers: AtomicBool::new(false),
             gate: Mutex::new(marks.lock("own.gate"), Gate::Own),
             to_name: Mutex::new(marks.lock("own.to_name"), Vec::new()),
             deleted: Mutex::new(marks.lock("own.deleted"), Vec::new()),
             undeleted: Mutex::new(marks.lock("own.undeleted"), BTreeMap::new()),
+            unmoved: Mutex::new(marks.lock("own.unmoved"), BTreeMap::new()),
         })
     }
 }
@@ -234,6 +271,10 @@ pub(crate) struct OwnChain {
     pub(super) sent_as: Option<SentAs>,
     /// How far a move into the project's chain is that failed
     pub(super) moving: Option<Moving>,
+    /// The pieces in memory asked to become files
+    asked: BTreeSet<u64>,
+    /// A piece was finished, or what is kept changed, since the last look for those to ask
+    is_to_ask: bool,
 }
 
 /// What a new chain is made for.
@@ -249,6 +290,14 @@ pub(crate) struct OwnAsk<'a> {
     /// The track's clock, for the ages of its rules.
     pub clock: Option<eventfull_time::Clock>,
     pub marks: Marks,
+}
+
+/// Pieces of a track's folder to move there from memory.
+pub(crate) struct ToWrite {
+    pub dir: std::path::PathBuf,
+    pub held: HeldPieces,
+    pub seqs: Vec<u64>,
+    pub told: Arc<OwnTold>,
 }
 
 /// Every such chain of a project.
@@ -307,6 +356,8 @@ impl OwnChains {
             wanted: None,
             sent_as: None,
             moving: None,
+            asked: BTreeSet::new(),
+            is_to_ask: false,
         };
         self.chains.insert(ask.key, chain);
         Ok(told)
@@ -379,8 +430,10 @@ impl OwnChains {
             let next_piece = c.pieces.back().map_or(0, |p| if p.items.is_some() { p.last + 1 } else { p.seq });
             let changed = c.keeping.set(rules, held, next_piece, c.reached) || c.wanted != of;
             c.wanted = of;
+            c.is_to_ask = true;
+            // from where a rule covers is told too
+            c.tell(piece_bytes);
             if changed {
-                c.tell(piece_bytes);
                 c.told.changes.fetch_add(1, Ordering::AcqRel);
             }
         }
@@ -408,10 +461,16 @@ impl OwnChains {
             if *run == kept.run || c.late_of == Some(kept.run) {
                 for s in kept.spans.iter().filter(|s| s.track.0 == *track) {
                     room &= c.keeping.keep(s.span);
+                    c.is_to_ask = true;
                 }
             }
         }
         room
+    }
+
+    /// The pieces in memory of the track `key` that are to be files now and were not asked for yet.
+    pub(super) fn to_write(&mut self, key: OwnKey) -> Result<Option<ToWrite>, StoreError> {
+        self.chains.get_mut(&key).map_or(Ok(None), OwnChain::to_write)
     }
 
     /// Whether pieces of the track `key` are to go now ([Keeping::batch]); false for a chain no longer written.
@@ -721,6 +780,40 @@ impl OwnChain {
         Some((self.home.memory()?.tapes.clone(), Arc::clone(&self.told), self.sent_as?))
     }
 
+    /// Its folder, the pieces of it that are in memory, and what its writer and it share; None for a chain in memory.
+    pub(super) fn folder(&self) -> Option<ToWrite> {
+        let PieceHome::Folder(folder) = &self.home else { return None };
+        Some(ToWrite {
+            dir: folder.dir().to_path_buf(),
+            held: folder.held().clone(),
+            seqs: Vec::new(),
+            told: Arc::clone(&self.told),
+        })
+    }
+
+    /// The pieces in memory that are to be files now, those asked for before left out; they count as asked for from now on.
+    fn to_write(&mut self) -> Result<Option<ToWrite>, StoreError> {
+        if !std::mem::take(&mut self.is_to_ask) {
+            return Ok(None);
+        }
+        let Some(mut to) = self.folder() else { return Ok(None) };
+        let here = to.held.seqs()?;
+        self.asked.retain(|seq| here.binary_search(seq).is_ok());
+        let pieces = self.pieces.iter().filter(|p| p.finished.is_some() && !p.going && self.keeping.is_for_disk(p));
+        let seqs = pieces.flat_map(|p| p.seq..=p.last);
+        to.seqs = seqs.filter(|seq| here.binary_search(seq).is_ok() && !self.asked.contains(seq)).collect();
+        self.asked.extend(&to.seqs);
+        Ok((!to.seqs.is_empty()).then_some(to))
+    }
+
+    /// The pieces in memory only, each with its number and the span an entry names for it; none for one without an item.
+    pub(super) fn in_memory_only(&self) -> Result<Vec<(u64, Option<DroppedSpan>)>, StoreError> {
+        let Some(to) = self.folder() else { return Ok(Vec::new()) };
+        let here = to.held.seqs()?;
+        let held = self.pieces.iter().filter(|p| here.binary_search(&p.seq).is_ok());
+        Ok(held.map(|p| (p.seq, p.items.and_then(|i| dropped_span(i, p.bytes, p.next_start)))).collect())
+    }
+
     /// Whether a writer adds to it.
     pub(crate) fn is_written(&self) -> bool {
         self.writing
@@ -751,6 +844,8 @@ impl OwnChain {
         let (bytes, ticks) = self.keeping.piece_max(self.piece_bytes.unwrap_or(piece_bytes));
         self.told.piece_bytes.store(bytes, Ordering::Release);
         self.told.piece_ticks.store(ticks, Ordering::Release);
+        self.told.in_memory.store(self.keeping.holds_in_memory(), Ordering::Release);
+        self.told.covers.store(self.keeping.covers_any(), Ordering::Release);
     }
 
     /// Its writer wrote into piece `seq`, a chunk of `items` when given; pieces before it are finished, at `stamp`. Whether
@@ -758,6 +853,7 @@ impl OwnChain {
     pub(super) fn wrote(&mut self, seq: u64, items: Option<Items>, stamp: &mut u64) -> Result<bool, StoreError> {
         let cut = self.pieces.back().is_none_or(|p| p.last < seq);
         if cut {
+            self.is_to_ask = true;
             self.finish_last(stamp)?;
             self.pieces.push_back(OwnPiece {
                 seq,
@@ -834,7 +930,7 @@ impl OwnChain {
     fn newest(&self) -> Result<Option<u64>, StoreError> {
         match &self.home {
             PieceHome::Memory(home) => Ok(home.tapes.memory.keys().map_err(mem_err("listing the pieces"))?.last().copied()),
-            PieceHome::Folder(folder) => Ok(folder.listed()?.last().map(|f| f.seq)),
+            PieceHome::Folder(folder) => folder.newest(),
             PieceHome::File(_) => Ok(None),
         }
     }
@@ -876,7 +972,13 @@ impl OwnChain {
                         home.tapes.memory.remove(&seq).map_err(mem_err("dropping a piece"))?;
                     }
                 }
-                PieceHome::Folder(_) => self.told.let_go(p.seq..=p.last),
+                PieceHome::Folder(folder) => {
+                    for seq in p.seq..=p.last {
+                        folder.held().remove(seq)?;
+                        self.told.is_moved(seq);
+                    }
+                    self.told.let_go(p.seq..=p.last);
+                }
                 PieceHome::File(_) => {}
             }
         }

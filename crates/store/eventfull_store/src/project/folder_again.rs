@@ -42,6 +42,7 @@ pub(super) fn resume(
     options: &RunOptions,
 ) -> Result<Chain, StoreError> {
     deleter.take_back(dir);
+    crate::held_pieces::remove_parts(dir)?;
     let piece_bytes = super::own_files::piece_bytes(options);
     let mut from = 0;
     loop {
@@ -67,7 +68,7 @@ pub(super) fn close(project: &ProjectInner, mut chain: Chain, (read, track): (&R
     let left = finish_drops(project, &mut chain, read, track)?;
     chain.close(CloseReason::Closed)?;
     match left {
-        Some((seqs, _)) => project.deleter.delete(Job::of_closed(dir, seqs, std::sync::Weak::new())),
+        Some((seqs, _)) => project.deleter.give(Job::of_closed(dir, seqs, std::sync::Weak::new())),
         None => Ok(()),
     }
 }
@@ -85,7 +86,8 @@ pub(super) fn take_up(
     let key = (shared.id, track.0);
     let (project, clock, late_of) = shared.of_own_chain(def);
     let left = finish_drops(&project, &mut chain, read, track)?;
-    let home = PieceHome::Folder(FolderPieces::new(Arc::clone(project.through()), dir.clone(), shared.marks()));
+    let folder = FolderPieces::new(Arc::clone(project.through()), dir.clone(), shared.marks());
+    let home = PieceHome::Folder(folder.with_held(chain.held_pieces()));
     let piece_bytes = super::own_files::piece_bytes(&shared.options);
     let ask = OwnAsk {
         key,
@@ -107,7 +109,7 @@ pub(super) fn take_up(
     project.take_rules_again(key);
     if let Some((seqs, error)) = left {
         told.not_deleted(seqs.iter().copied(), &crate::error::with_causes(&error).into());
-        project.deleter.delete(Job::of_closed(dir.clone(), seqs, Arc::downgrade(&told)))?;
+        project.deleter.give(Job::of_closed(dir.clone(), seqs, Arc::downgrade(&told)))?;
     }
     let bytes = told.piece_bytes();
     chain.set_piece_bytes(bytes);

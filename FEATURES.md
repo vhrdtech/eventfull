@@ -2244,8 +2244,21 @@ checked against the code on 3 Dec 2026.
   - `Judge::makes` names a track a judge writes: its mark is saved only once what it wrote there up to the mark is on the disk.
     Marks count in order. One whose output run was left without a close never counts, nor does a later one; the next judge of the
     name makes it again.
-  - Open: with `KeepOnDisk::KeptWhileRecording` the whole window lies on the disk. `Store::set_keep_rule` says so
-    (`KeepRuleSet::writes_window`). `KeepOnDisk::Nothing` is refused in a project file (`NoKeepRule::NothingOnDisk`).
+  - `HeldInMemory` names, up to an item number, what of a track is in memory only, by which rule. What a crash or a full disk took of
+    it is a hole with that reason (`DropWhy::NotOnDisk`). After a crash its end is the most there can have been. Core wire `w4.29`.
+  - With `KeepOnDisk::KeptWhileRecording`, the default, the window of a track in a project file is in memory. A kept piece goes to
+    the track's folder once it is closed: written beside under `.part`, synced, renamed, the folder synced, then let go in memory.
+    With no recording to disk nothing is written, and what is kept stays in memory below `kept_max`.
+  - `KeepOnDisk::Window` writes the whole window once; `KeepRuleSet::writes_window` says it. `KeepOnDisk::Nothing` is refused in a
+    project file (`NoKeepRule::NothingOnDisk`).
+  - Readers of the process look in memory first, then in the folder, so a piece that moves is never missing and never there twice.
+    A follower, a copier and `Measure` take pieces in any order and go on past numbers that are not there (`OverHoles`).
+  - A close writes the window piece by piece, each let go in memory once it is synced; the run reads meanwhile, and
+    `Store::keep_now` tells what is left. On a full disk the close fails: what was written reads, the rest is a hole.
+  - A piece the disk refuses while the run is written stays in memory, is told (`KeepNow::unwritten`) and tried again.
+  - The bytes written are those of the pieces kept (`KeepNow::written`), and one file of definitions. A track held in memory has
+    that file from its first move on, so that a run can be taken up again.
+  - After a stop the next open to write puts the holes. The run goes on behind the last number that can have been given out.
   - Open: a spill of a memory project copies such a track into the project file, which keeps all of it from then on.
   - Open: the overview is not kept.
   - Open: no rule for state tracks, keyed tracks and grids.
@@ -2256,8 +2269,10 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/keep.rs`, `keep_state.rs`, `keep_holes.rs`; `eventfull_store/src/check/`,
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
     `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`, `keep_around.rs`; the folder: `stream_place.rs`,
-    `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`.
-  - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_kills.rs`: a stop after each operation on the files, with and without
+    `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`; the window in memory:
+    `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`.
+  - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_moves.rs`: moves read, followed and copied, a full disk;
+    `keep_kills.rs`: a stop after each operation on the files, with the window on the disk and in memory, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
     `eventfull_core/tests/it/keeps.rs`; `eventfull_store_ops` `KeepOp` against a model (CORE-129);
     `eventfull_store/tests/it/keep_window.rs`, `keep_middle.rs`, `keep_judges.rs`, `keep_banks.rs`, `keep_around.rs`; `WindowOp` (judges too)

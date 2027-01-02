@@ -1,16 +1,22 @@
-//! The thread that deletes the piece files a keep rule let go of (CORE-277), so that no thread that writes samples waits for it.
+//! The thread that moves and deletes the piece files of tracks with keep rules (CORE-277), so that no thread that writes samples
+//! waits for it.
 //!
 //! A chain hands its pieces over once the close that names them is on the disk ([Chain::take_deletable]). They are deleted
 //! oldest first, as a resume knows a piece a crash left by the pieces after it. Of pieces whose delete fails (a file that another
 //! program holds open on Windows) those after it in the folder wait too, whenever they came, and all are tried again with the next
 //! ones and every [AGAIN_AFTER].
 //!
-//! Nothing is lost with the thread: pieces named and not deleted are found by the next open to write.
+//! Pieces in memory that are to be on the disk move here too ([HeldPieces::write]), in the same queue: one let go of meanwhile is
+//! deleted after its move. One that the disk refuses waits to be tried again and holds no delete up, as that may make the room.
+//!
+//! Nothing is lost with the thread: pieces named and not deleted are found by the next open to write, and those in memory are
+//! there as long as their chain.
 //!
 //! [Chain::take_deletable]: crate::chain::Chain::take_deletable
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Weak};
 use std::time::Duration;
 
@@ -18,35 +24,62 @@ use ww_tape::{Deletable, PieceStore};
 
 use super::own_chains::OwnTold;
 use crate::error::{StoreError, sink_err};
+use crate::held_pieces::HeldPieces;
 use crate::marks::Marks;
 use crate::sink::{RunTapes, SinkError};
 use crate::sync::Mutex;
 
-/// How long after a delete that failed it is tried again, where no other pieces come before.
+/// How long after a delete or a move that failed it is tried again, where no other pieces come before.
 const AGAIN_AFTER: Duration = Duration::from_secs(10);
 
-/// Pieces of one chain to delete.
+/// Pieces of one chain to delete, or to move to their files.
 pub(crate) struct Job {
     /// The chain's folder
     dir: PathBuf,
     /// Oldest first
     seqs: VecDeque<u64>,
-    /// As the chain handed them out; None for those of a chain that is closed
-    of_chain: Option<Deletable<u64>>,
-    /// Where the chain hears that they are gone
+    work: Work,
+    /// Where the chain hears what came of it
     told: Weak<OwnTold>,
+}
+
+enum Work {
+    /// As the chain handed them out; None for those of a chain that is closed
+    Delete(Option<Deletable<u64>>),
+    Move(HeldPieces),
+    /// A move that somebody waits for: tried once
+    MoveNow(HeldPieces, SyncSender<Result<(), StoreError>>),
 }
 
 impl Job {
     /// The pieces `pieces`, as a chain being written in folder `dir` handed them out.
     pub(crate) fn new(dir: PathBuf, pieces: Deletable<u64>, told: Weak<OwnTold>) -> Self {
         let seqs = pieces.pieces().iter().map(|c| c.tape).collect();
-        Self { dir, seqs, of_chain: Some(pieces), told }
+        Self { dir, seqs, work: Work::Delete(Some(pieces)), told }
     }
 
     /// The pieces `seqs` in folder `dir`, oldest first, which their chain names as removed and could not delete.
     pub(crate) fn of_closed(dir: PathBuf, seqs: Vec<u64>, told: Weak<OwnTold>) -> Self {
-        Self { dir, seqs: seqs.into(), of_chain: None, told }
+        Self { dir, seqs: seqs.into(), work: Work::Delete(None), told }
+    }
+
+    /// Move the pieces `seqs` of `held` to folder `dir`, oldest first.
+    pub(crate) fn moving((dir, held): (PathBuf, HeldPieces), seqs: Vec<u64>, told: Weak<OwnTold>) -> Self {
+        Self { dir, seqs: seqs.into(), work: Work::Move(held), told }
+    }
+
+    /// Move every piece of `held` to folder `dir` now, oldest first, up to the first that fails; and where that is heard.
+    pub(crate) fn moving_all(
+        (dir, held): (PathBuf, HeldPieces),
+        told: Weak<OwnTold>,
+    ) -> Result<(Self, Receiver<Result<(), StoreError>>), StoreError> {
+        let (done, heard) = sync_channel(1);
+        let seqs = held.seqs()?.into();
+        Ok((Self { dir, seqs, work: Work::MoveNow(held, done), told }, heard))
+    }
+
+    fn is_delete(&self) -> bool {
+        matches!(self.work, Work::Delete(_))
     }
 }
 
@@ -59,7 +92,7 @@ struct Queue {
     trying: Option<(PathBuf, bool)>,
     /// No more come: the thread ends once it tried each
     ends: bool,
-    /// The thread ends at once
+    /// Nothing more is deleted, and the thread ends once it tried each move
     stops: bool,
 }
 
@@ -71,9 +104,17 @@ impl Queue {
         self.new.extend(new);
     }
 
-    /// `job` failed, as `why` says: it waits, and those of its folder behind it.
+    /// `job` failed, as `why` says: it waits, and of a delete those of its folder behind it.
     fn failed(&mut self, job: Job, why: &Arc<str>) {
-        let (behind, new) = std::mem::take(&mut self.new).into_iter().partition(|j| j.dir == job.dir);
+        if !job.is_delete() {
+            if let Some(told) = job.told.upgrade() {
+                told.not_moved(job.seqs.iter().copied(), why);
+            }
+            self.failed.push_back(job);
+            return;
+        }
+        let waits = |j: &Job| j.is_delete() && j.dir == job.dir;
+        let (behind, new) = std::mem::take(&mut self.new).into_iter().partition(waits);
         self.new = new;
         let behind: VecDeque<Job> = behind;
         for j in [job].into_iter().chain(behind) {
@@ -92,7 +133,7 @@ struct Shared {
     marks: Marks,
 }
 
-/// Deletes the pieces it is given on a thread of its own, started with the first.
+/// Deletes and moves the pieces it is given on a thread of its own, started with the first.
 pub(crate) struct Deleter {
     shared: Arc<Shared>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -107,8 +148,8 @@ impl Deleter {
         }
     }
 
-    /// Delete the pieces of `job`, in its turn.
-    pub(crate) fn delete(&self, job: Job) -> Result<(), StoreError> {
+    /// Delete or move the pieces of `job`, in its turn.
+    pub(crate) fn give(&self, job: Job) -> Result<(), StoreError> {
         {
             let mut queue = self.shared.queue.held(QUEUE_HELD);
             queue.new.push_back(job);
@@ -122,6 +163,30 @@ impl Deleter {
             *thread = Some(begun.map_err(crate::error::io("starting the thread that deletes pieces", std::path::Path::new("")))?);
         }
         Ok(())
+    }
+
+    /// Move every piece of `held` to folder `dir`, and wait for it. A move of some of them under way ends first, and none is begun
+    /// after it. Those not moved stay in `held`, and the error says why.
+    pub(crate) fn move_all(&self, (dir, held): (&Path, &HeldPieces), told: Weak<OwnTold>) -> Result<(), StoreError> {
+        self.end_moves(dir);
+        if held.seqs()?.is_empty() {
+            return Ok(());
+        }
+        let (job, heard) = Job::moving_all((dir.to_path_buf(), held.clone()), told)?;
+        self.give(job)?;
+        let ended = || std::io::Error::other("the thread that moves pieces ended");
+        heard.recv().unwrap_or_else(|_| Err(crate::error::io("moving pieces to", dir)(ended())))
+    }
+
+    /// Begin no more moves to folder `dir` of those given; one under way ends first.
+    pub(crate) fn end_moves(&self, dir: &Path) {
+        let mut queue = self.shared.queue.held(QUEUE_HELD);
+        let Queue { new, failed, .. } = &mut *queue;
+        new.retain(|j| j.is_delete() || j.dir != dir);
+        failed.retain(|j| j.is_delete() || j.dir != dir);
+        while queue.trying.as_ref().is_some_and(|(trying, _)| trying == dir) {
+            queue = self.shared.came.wait(queue).expect(QUEUE_HELD);
+        }
     }
 
     /// Delete nothing more in folder `dir`: what was given of it is forgotten, and none of it goes from here on.
@@ -158,7 +223,13 @@ impl Deleter {
 
 impl Drop for Deleter {
     fn drop(&mut self) {
-        self.end(|queue| queue.stops = true);
+        // what is kept goes to the disk still: it is nowhere else
+        self.end(|queue| {
+            queue.try_again();
+            queue.new.retain(|j| !j.is_delete());
+            queue.stops = true;
+            queue.ends = true;
+        });
     }
 }
 
@@ -182,9 +253,6 @@ impl Shared {
     fn next(&self) -> Option<Job> {
         let mut queue = self.queue.held(QUEUE_HELD);
         loop {
-            if queue.stops {
-                return None;
-            }
             if let Some(job) = queue.new.pop_front() {
                 queue.trying = Some((job.dir.clone(), false));
                 return Some(job);
@@ -206,13 +274,51 @@ impl Shared {
 
     /// Whether the pieces being deleted are to stay.
     fn is_to_stop(&self) -> bool {
-        let queue = self.queue.held(QUEUE_HELD);
-        queue.stops || queue.trying.as_ref().is_some_and(|(_, lets_go)| *lets_go)
+        self.queue.held(QUEUE_HELD).stops || self.lets_go()
     }
 
-    /// Delete the pieces of `job`, up to the first that fails: what is left then and why, None once it is through or is to stop.
+    /// Whether who takes the folder back waits for the thread.
+    fn lets_go(&self) -> bool {
+        self.queue.held(QUEUE_HELD).trying.as_ref().is_some_and(|(_, lets_go)| *lets_go)
+    }
+
+    /// Delete or move the pieces of `job`, up to the first that fails: what is left then and why, None once it is through or is to
+    /// stop.
     fn try_all(&self, mut job: Job) -> Option<(Job, Arc<str>)> {
-        let mut tapes = RunTapes::track_folder(&job.dir, 0, self.marks);
+        match &job.work {
+            Work::Delete(_) => self.delete_all(job),
+            Work::Move(held) => {
+                let held = held.clone();
+                let error = self.move_each(&mut job, &held).err()?;
+                Some((job, crate::error::with_causes(&error).into()))
+            }
+            Work::MoveNow(held, done) => {
+                let (held, done) = (held.clone(), done.clone());
+                // who waits may be gone: nothing is left to tell then
+                _ = done.send(self.move_each(&mut job, &held));
+                None
+            }
+        }
+    }
+
+    /// Move the pieces of `job` out of `held`, leaving those not moved.
+    fn move_each(&self, job: &mut Job, held: &HeldPieces) -> Result<(), StoreError> {
+        while let Some(seq) = job.seqs.front().copied() {
+            if self.lets_go() {
+                return Ok(());
+            }
+            held.write(&job.dir, seq)?;
+            if let Some(told) = job.told.upgrade() {
+                told.is_moved(seq);
+            }
+            job.seqs.pop_front();
+        }
+        Ok(())
+    }
+
+    fn delete_all(&self, mut job: Job) -> Option<(Job, Arc<str>)> {
+        // what was in memory went before this was asked
+        let mut tapes = RunTapes::track_folder(&job.dir, 0, HeldPieces::default(), self.marks);
         while let Some(seq) = job.seqs.front().copied() {
             if self.is_to_stop() {
                 return None;
@@ -225,7 +331,8 @@ impl Shared {
             }
             job.seqs.pop_front();
         }
-        if let Some((told, pieces)) = job.told.upgrade().zip(job.of_chain) {
+        let Work::Delete(of_chain) = job.work else { return None };
+        if let Some((told, pieces)) = job.told.upgrade().zip(of_chain) {
             told.deleted(pieces.delete_with(|_| Ok::<_, SinkError>(())));
         }
         None
@@ -256,7 +363,7 @@ mod tests {
 
     fn delete(deleter: &Deleter, dir: &tempfile::TempDir, seqs: impl IntoIterator<Item = u64>, told: &Arc<OwnTold>) {
         let job = Job::of_closed(dir.path().to_path_buf(), seqs.into_iter().collect(), Arc::downgrade(told));
-        deleter.delete(job).expect("the thread began");
+        deleter.give(job).expect("the thread began");
     }
 
     /// Pieces that came behind one that can't be deleted wait for it, and no later try of others makes them forgotten.

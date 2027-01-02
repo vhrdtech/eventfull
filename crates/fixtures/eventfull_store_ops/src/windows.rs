@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use eventfull_core::{
-    Actor, ActorId, CallOwned, FactRef, HoldKept, KeepRule, KeepWindow, NamedByOwned, OnHungJudge, OnKeptFull, Refusal, RunId, SetKeepRule,
-    TrackId,
+    Actor, ActorId, CallOwned, FactRef, HoldKept, KeepOnDisk, KeepRule, KeepWindow, NamedByOwned, OnHungJudge, OnKeptFull, Refusal, RunId,
+    SetKeepRule, TrackId,
 };
 use eventfull_store::{
     CloseAs, EventsChain, EventsOptions, EventsWriter, HeldPastRule, HoleWhy, Judge, KeepAsk, KeepHoleWhy, KeptBy, MemoryBound, Refused,
@@ -49,7 +49,7 @@ pub enum WindowOp {
         back: u8,
     },
     /// Set a rule of a window of 1 to 3 MiB, whose stretches hold as much as `kept` says and where as much as `wait` says
-    /// waits for a judge; 0 turns the rule off.
+    /// waits for a judge; 0 turns the rule off. With 4 more the window lies on the disk, of a run in a file, and in memory else.
     Rule {
         mib: u8,
         kept: KeptMax,
@@ -434,6 +434,11 @@ impl Check {
             WindowOp::Rule { mib, kept, wait } => {
                 let window = KeepWindow { age: None, bytes: Some(ByteCount::new(u64::from(mib % 4) * MIB)) };
                 let rule = || KeepRule {
+                    disk: if mib & 4 == 0 {
+                        KeepOnDisk::KeptWhileRecording
+                    } else {
+                        KeepOnDisk::Window
+                    },
                     full: kept.full,
                     hung: wait.hung,
                     ..KeepRule::new(window, ByteCount::new(wait.bytes()), ByteCount::new(kept.bytes()))

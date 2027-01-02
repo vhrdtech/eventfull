@@ -16,7 +16,7 @@ use ww_tape_fs::follow::{FollowError, FollowFrom, FollowOptions};
 
 use crate::common::{self, W};
 use crate::keep_lost::{open, open_read, pieces};
-use crate::keep_window::{MIB, begin, push, read, rx_id, set, window};
+use crate::keep_window::{MIB, begin, push, read, rx_id, set, window_on_disk};
 
 /// What `look` gives once it gives something: another thread works for it.
 fn until<T>(mut look: impl FnMut() -> Option<T>) -> T {
@@ -102,7 +102,7 @@ impl StoreFiles for Between {
 }
 
 /// A copy of a project as a copier keeps it: what each measure tells is added, and a file it tells no more goes.
-struct Copier {
+pub(crate) struct Copier {
     from: PathBuf,
     to: PathBuf,
     held: BTreeMap<PathBuf, u64>,
@@ -111,7 +111,16 @@ struct Copier {
 }
 
 impl Copier {
-    fn take(&mut self, measured: &Measured) {
+    pub(crate) fn new(from: &Path, to: &Path) -> Self {
+        Self {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            held: BTreeMap::new(),
+            reached: 0,
+        }
+    }
+
+    pub(crate) fn take(&mut self, measured: &Measured) {
         let mut now = BTreeMap::new();
         // the stream files first, then the project file
         for end in measured.streams.iter().chain(&measured.project) {
@@ -180,19 +189,14 @@ fn a_copy_lets_no_file_go_before_it_has_its_entry() {
         let store = open(root.path());
         let mut w: W<StoreWriter> = begin(&store);
         let run = w.id();
-        set(&store, run, rx_id(), Some(window(None, Some(3 * MIB))));
+        set(&store, run, rx_id(), Some(window_on_disk(None, Some(3 * MIB))));
         keep(&store, run, (10_000, 11_000));
         push(&mut w, 0, 2500);
         w.seal_all().expect("sealed");
         let project = common::project_path(root.path());
         let files = Between { project: project.clone(), ..Between::default() };
         let mut measure = Measure::over(Arc::new(files.clone()), &project, 10);
-        let mut copier = Copier {
-            from: root.path().to_path_buf(),
-            to: copy.path().to_path_buf(),
-            held: BTreeMap::new(),
-            reached: 0,
-        };
+        let mut copier = Copier::new(root.path(), copy.path());
         if first {
             copier.take(&measure.measure().expect("measured"));
             assert_eq!(copier.is_whole(), 0);

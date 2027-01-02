@@ -14,7 +14,7 @@ use eventfull_time::{Tick, TickSpan};
 use exact_units::{Bytes, Nanos};
 
 use crate::common::{self, W};
-use crate::keep_window::{MIB, begin, push, read, rx_id, set, window};
+use crate::keep_window::{MIB, begin, push, read, rx_id, set, window, window_on_disk};
 
 fn open(root: &Path) -> Store {
     Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("the project")
@@ -62,7 +62,7 @@ fn gone(store: &Store, to: u64) -> Vec<(u64, u64)> {
 }
 
 /// Its run written on after the project was opened anew.
-fn again(store: &Store, run: RunId) -> W<StoreWriter> {
+pub(crate) fn again(store: &Store, run: RunId) -> W<StoreWriter> {
     let mut w = W::new(store.reopen(run, RunOptions::deterministic()).expect("reopened"));
     let number = w.track_number(rx_id()).expect("its track");
     let h = w.events(number).expect("its handle");
@@ -90,7 +90,7 @@ fn a_window_in_a_file_lets_its_oldest_files_go() {
     let store = open(root.path());
     let mut w = begin(&store);
     let run = w.id();
-    let answer = store.set_keep_rule(None, (run, rx_id()), window(None, Some(4 * MIB))).expect("a rule");
+    let answer = store.set_keep_rule(None, (run, rx_id()), window_on_disk(None, Some(4 * MIB))).expect("a rule");
     assert_eq!(answer.kept_by, None, "it takes effect");
     push(&mut w, 0, 20_000);
     let holes = gone(&store, 20_000);
@@ -122,7 +122,7 @@ fn a_kept_stretch_keeps_its_files() {
     let store = open(root.path());
     let mut w = begin(&store);
     let run = w.id();
-    set(&store, run, rx_id(), Some(window(None, Some(2 * MIB))));
+    set(&store, run, rx_id(), Some(window_on_disk(None, Some(2 * MIB))));
     keep(&store, run, ticks(5000, 5100));
     push(&mut w, 0, 20_000);
     let holes = gone(&store, 20_000);
@@ -150,7 +150,7 @@ fn a_follower_reads_holes_where_files_went() {
     let store = open(root.path());
     let mut w = begin(&store);
     let run = w.id();
-    set(&store, run, rx_id(), Some(window(None, Some(2 * MIB))));
+    set(&store, run, rx_id(), Some(window_on_disk(None, Some(2 * MIB))));
     keep(&store, run, ticks(3000, 3100));
     let mut reader: Option<Arc<Store>> = None;
     for n in 0..12 {
@@ -184,7 +184,7 @@ fn a_reader_behind_the_deletes_tells_no_damage() {
     let store = open(root.path());
     let mut w = begin(&store);
     let run = w.id();
-    set(&store, run, rx_id(), Some(window(None, Some(2 * MIB))));
+    set(&store, run, rx_id(), Some(window_on_disk(None, Some(2 * MIB))));
     push(&mut w, 0, 2000);
     w.seal_all().expect("sealed");
     let path = common::project_path(root.path());
@@ -267,7 +267,7 @@ fn judged() -> KeepRule {
     KeepRule {
         wait_max: Bytes::new(16 * MIB),
         hung: OnHungJudge::DropAndTell,
-        ..window(None, Some(2 * MIB))
+        ..window_on_disk(None, Some(2 * MIB))
     }
 }
 
@@ -375,7 +375,7 @@ fn a_delete_that_fails_is_told_and_tried_again() {
     let store = open(root.path());
     let mut w = begin(&store);
     let run = w.id();
-    set(&store, run, rx_id(), Some(window(None, Some(2 * MIB))));
+    set(&store, run, rx_id(), Some(window_on_disk(None, Some(2 * MIB))));
     push(&mut w, 0, 9000);
     w.close(CloseAs::Closed).expect("no failed delete keeps a run from its close");
     let holes = gone(&store, 9000);
@@ -412,7 +412,7 @@ fn of_time(store: &Store, age: u64) -> W<StoreWriter> {
     w.events.insert(1, h);
     let run = w.id();
     store.set_current(run).expect("current");
-    let mut rule = window(None, None);
+    let mut rule = window_on_disk(None, None);
     rule.window.age = Some(Nanos::new(age));
     set(store, run, rx_id(), Some(rule));
     w
@@ -470,7 +470,7 @@ fn numbers_go_on_behind_what_is_gone() {
     let mut w = of_time(&store, 1000);
     let run = w.id();
     // each piece goes once the next is begun, which happens at item 1536
-    set(&store, run, rx_id(), Some(window(None, Some(1))));
+    set(&store, run, rx_id(), Some(window_on_disk(None, Some(1))));
     push(&mut w, 0, 1700);
     // stopped with the run open, the newest file's bytes lost
     drop(w);

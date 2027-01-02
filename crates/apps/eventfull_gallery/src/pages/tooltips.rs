@@ -5,7 +5,7 @@
 use core::time::Duration;
 
 use egui::{Frame, RichText, ScrollArea, Ui};
-use eventfull_core::{Eviction, FactRef, FrameType, KeepWindow, RunId};
+use eventfull_core::{Eviction, FactRef, FrameType, KeepWindow, NotOnDisk, RunId};
 use eventfull_datagen::can::{Fault, Frame as CanFrame};
 use eventfull_samples::media::{VIDEO_FRAME, VideoPacket, video_packets};
 use eventfull_store::{Hole, HoleWhy, ItemTimes, KeepHole, KeepHoleWhy, Missing};
@@ -347,6 +347,7 @@ fn no_data_examples(clock: &Clock) -> Vec<Example> {
         ("Gone before a judge saw it", of_rule(KeepHoleWhy::Unjudged(limit)), until, 0),
         ("No room for kept data", of_rule(KeepHoleWhy::KeptFull(limit)), until, 0),
         ("Kept, then let go", of_rule(KeepHoleWhy::LetGo(limit)), until, 0),
+        ("In memory in a crash", of_rule(KeepHoleWhy::NotOnDisk(NotOnDisk::WriterStopped)), until, 0),
         ("Pruned", HoleWhy::Pruned, gap, 2),
         ("A run missing", HoleWhy::Missing(Missing::Gone), gap, 0),
     ];

@@ -15,7 +15,7 @@ use shrink_wrap::prelude::*;
 use crate::blobs::StoredBlob;
 use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, KeptClock, ProjectId, Reference, SetMirror, Stretch};
 use crate::ids::{ClockRef, ContentHash, RunId, TrackId};
-use crate::keep::{Hole, KeptNow, MarkOfJudge, NotKeptCount, RuleSince};
+use crate::keep::{Hole, InMemory, KeptNow, MarkOfJudge, NotKeptCount, RuleSince};
 use crate::paths::{PathKey, PathValue};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
@@ -94,6 +94,9 @@ pub enum SlotKey {
     /// How far the judges of a track got ([JudgesSlot]).
     #[since = "w4.27"]
     Judges(RunTrackKey),
+    /// What of a track is in memory only ([InMemory]).
+    #[since = "w4.29"]
+    InMemory(RunTrackKey),
 }
 
 impl SlotKey {
@@ -102,7 +105,7 @@ impl SlotKey {
         match self {
             Self::Next(run) | Self::Run(run) => Some(*run),
             Self::Tracks(p) => Some(p.run),
-            Self::Track(k) | Self::KeepRules(k) | Self::NotKept(k) | Self::Judges(k) => Some(k.run),
+            Self::Track(k) | Self::KeepRules(k) | Self::NotKept(k) | Self::Judges(k) | Self::InMemory(k) => Some(k.run),
             Self::Hole(k) => Some(k.run),
             Self::Put(f) | Self::Cut(f) | Self::Withheld(f) | Self::KeptStretch(f) => Some(f.run),
             Self::Pin(k) => Some(k.run),
@@ -201,6 +204,8 @@ pub enum Slot<'i> {
     NotKept(NotKeptSlot<'i>),
     #[since = "w4.27"]
     Judges(JudgesSlot<'i>),
+    #[since = "w4.29"]
+    InMemory(InMemory),
 }
 
 /// How far the judges of a track got. Never empty.

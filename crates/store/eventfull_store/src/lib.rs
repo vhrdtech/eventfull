@@ -40,6 +40,7 @@ mod grid_tiles;
 mod grid_writer;
 pub mod head;
 mod held_open;
+mod held_pieces;
 mod hidden;
 pub mod input;
 pub mod item_name;
@@ -126,7 +127,7 @@ pub use events::EventsWriter;
 pub use files::MovedFiles;
 pub use files::{
     BytesRead, FileId, FileKind, FileStat, FileSystem, FollowChain, Lacking, LinkError, Listing, Missed, NotHere, NotedFiles, OnArrival,
-    ReadView, ReadWait, SourceView, StoreFile, StoreFiles, Volume,
+    OverHoles, ReadView, ReadWait, SourceView, StoreFile, StoreFiles, Volume,
 };
 #[cfg(any(unix, windows))]
 pub use files::{MapChunk, MapTape};
@@ -136,7 +137,7 @@ pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
-pub use judge::{JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept, Undeleted};
+pub use judge::{JUDGE_OUTPUTS_MAX, Judge, JudgeNotice, JudgeNoticeWhat, KeepAsk, KeepNow, Kept, Undeleted, Unwritten};
 pub use keep_around::{AroundFlags, AroundItem, AroundItems, AroundJudge, AroundNow, JOINED_MAX};
 pub use keep_hole::{KeepHole, KeepHoleWhy};
 pub use kept::KeptSpanOf;

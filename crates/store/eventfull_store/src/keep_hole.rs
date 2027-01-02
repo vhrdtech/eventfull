@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use eventfull_core::{Actor, CallOwned, DropWhyOwned, FactRef, HoleOwned, KeepOnDisk, KeepRule, KeepWindow, RunId, SetKeepRule, TrackId};
+use eventfull_core::{
+    Actor, CallOwned, DropWhyOwned, FactRef, HoleOwned, KeepOnDisk, KeepRule, KeepWindow, NotOnDisk, RunId, SetKeepRule, TrackId,
+};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Bytes;
 
@@ -41,6 +43,9 @@ pub enum KeepHoleWhy {
     KeptFull(Bytes<u64>),
     /// It was kept, and went for newer stretches at what those may hold, given here.
     LetGo(Bytes<u64>),
+    /// It was held in memory only and never reached the disk, as given here. After a crash [KeepHole::items] is the most there can
+    /// have been, and [KeepHole::bytes] is 0.
+    NotOnDisk(NotOnDisk),
     /// For a reason of a newer build.
     Newer,
 }
@@ -52,6 +57,7 @@ impl KeepHole {
             DropWhyOwned::Unjudged(u) => KeepHoleWhy::Unjudged(u.wait_max),
             DropWhyOwned::KeptFull(b) => KeepHoleWhy::KeptFull(*b),
             DropWhyOwned::LetGo(b) => KeepHoleWhy::LetGo(*b),
+            DropWhyOwned::NotOnDisk(why) => KeepHoleWhy::NotOnDisk(*why),
             DropWhyOwned::Unknown(_) => KeepHoleWhy::Newer,
         };
         Self {
@@ -180,7 +186,7 @@ impl Store {
         }?;
         let project = self.inner.project.inner();
         let kept_by = project.kept_from_rules(run, track);
-        let writes_window = disk == KeepOnDisk::KeptWhileRecording && !project.lies_in_memory();
+        let writes_window = disk == KeepOnDisk::Window && !project.lies_in_memory();
         Ok(KeepRuleSet { entry, kept_by, writes_window })
     }
 

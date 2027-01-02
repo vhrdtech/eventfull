@@ -6,7 +6,7 @@
 //! Holes of one kind closer than [HOLE_JOIN_PX] are one mark: a lane draws a bounded number of them however many the
 //! track holds.
 
-use eventfull_core::KeepWindow;
+use eventfull_core::{KeepWindow, NotOnDisk};
 use eventfull_store::{Hole, HoleWhy, KeepHoleWhy, Missed, Missing};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
 use exact_units::Bytes;
@@ -42,11 +42,13 @@ pub enum HoleKind {
     KeptFull,
     /// The data was kept, and went for a newer stretch.
     LetGo,
+    /// The data was in memory only, and never reached the disk.
+    NotOnDisk,
 }
 
 impl HoleKind {
     /// Every kind, in the order of the enum.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Missing,
         Self::Backfill,
         Self::Damaged,
@@ -57,6 +59,7 @@ impl HoleKind {
         Self::Unjudged,
         Self::KeptFull,
         Self::LetGo,
+        Self::NotOnDisk,
     ];
 
     /// The kind of a hole for `why`.
@@ -73,6 +76,7 @@ impl HoleKind {
                 KeepHoleWhy::Unjudged(_) => Self::Unjudged,
                 KeepHoleWhy::KeptFull(_) => Self::KeptFull,
                 KeepHoleWhy::LetGo(_) => Self::LetGo,
+                KeepHoleWhy::NotOnDisk(_) => Self::NotOnDisk,
                 _ => Self::Evicted,
             },
         }
@@ -91,6 +95,7 @@ impl HoleKind {
             Self::Unjudged => "Not judged",
             Self::KeptFull => "No room to keep",
             Self::LetGo => "Kept, then let go",
+            Self::NotOnDisk => "Never on disk",
         }
     }
 }
@@ -167,6 +172,13 @@ pub fn why_text(why: &HoleWhy) -> String {
             KeepHoleWhy::LetGo(max) => {
                 format!("It was kept, and went for a newer stretch: {} of kept data is the limit.", Size(max.get()))
             }
+            KeepHoleWhy::NotOnDisk(NotOnDisk::WriterStopped) => {
+                "It was in memory only when the recording stopped without a close, as in a crash.".to_owned()
+            }
+            KeepHoleWhy::NotOnDisk(NotOnDisk::DiskRefused) => {
+                "It was in memory when the recording was closed, and the disk took no more.".to_owned()
+            }
+            KeepHoleWhy::NotOnDisk(_) => "It was in memory only, and never reached the disk.".to_owned(),
             _ => "The track's keep rule let it go.".to_owned(),
         },
     }

@@ -18,6 +18,7 @@ use ww_tape::{
 
 use crate::describe::{DescribeState, Scope, Seen};
 use crate::error::StoreError;
+use crate::held_pieces::HeldPieces;
 use crate::marks::Marks;
 use crate::sink::{Out, RunTapes, SinkError};
 use crate::write::RunOptions;
@@ -189,7 +190,7 @@ impl Chain {
         piece_bytes: u64,
     ) -> Result<Self, StoreError> {
         make_folder(dir)?;
-        let tapes = RunTapes::track_folder(dir, 0, marks);
+        let tapes = RunTapes::track_folder(dir, 0, HeldPieces::default(), marks);
         let pieces =
             PieceChain::create_on(tapes, id.to_tape(), number, &[], Self::folder_options((scope, producer), options, piece_bytes))?;
         Ok(Self::with((scope, track), Some(pieces), options))
@@ -204,7 +205,7 @@ impl Chain {
         options: &RunOptions,
         piece_bytes: u64,
     ) -> Result<Self, StoreError> {
-        let tapes = RunTapes::track_folder(dir, from, marks);
+        let tapes = RunTapes::track_folder(dir, from, HeldPieces::default(), marks);
         let (pieces, resumed) =
             PieceChain::resume_on(tapes, id.to_tape(), number, Self::folder_options((scope, producer), options, piece_bytes))?;
         let is_unproven = resumed.items_unproven.contains(&track);
@@ -218,6 +219,11 @@ impl Chain {
         chain.tapes = ww_tape::PieceTapes::Each;
         chain.cut.bytes = exact_units::Bytes::new(piece_bytes);
         chain
+    }
+
+    /// The pieces of a folder's chain that are in memory; of another chain none, ever.
+    pub(crate) fn held_pieces(&self) -> HeldPieces {
+        self.pieces.as_ref().and_then(|p| p.store().held_pieces()).cloned().unwrap_or_default()
     }
 
     /// Name the closed pieces `seqs` as removed in the piece being written: the close of the next cut, or of the chain, holds the
@@ -293,10 +299,11 @@ impl Chain {
         self.is_unproven
     }
 
-    /// Go on at item `next` of the chain's track, which the caller knows to be proven. The chain holds the track's definition.
+    /// Go on at item `next` of the chain's track, which the caller knows to be proven. The chain holds the track's definition. The
+    /// items between its last one and that are left out: a stop lost them, or none has their number.
     pub(crate) fn go_on_at(&mut self, next: u64) -> Result<(), StoreError> {
         let w = self.pieces.as_mut().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?.writer()?;
-        if !w.next_item_proven(&self.defs, self.track) {
+        if next > w.next_item(&self.defs, self.track).get() || !w.next_item_proven(&self.defs, self.track) {
             w.accept_next_item(&self.defs, self.track, ww_tape::ItemNum::new(next))?;
         }
         self.is_unproven = false;

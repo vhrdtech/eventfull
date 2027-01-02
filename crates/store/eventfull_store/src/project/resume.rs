@@ -407,6 +407,9 @@ fn take(
         reader.set_rule_holes(&state);
         reader.leave_out_gone()?;
     }
+    if how == Retake::Recover {
+        super::lost_in_memory::say_lost(project, id, &mut reader)?;
+    }
     // a recovery leaves a stream file that doesn't read as a hole; a reopen would write on past it
     if how == Retake::Reopen && !reader.failed.is_empty() {
         // a person ends it by taking one of the two away: told which track

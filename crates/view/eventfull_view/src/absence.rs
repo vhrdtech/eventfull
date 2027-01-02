@@ -35,6 +35,7 @@ impl Absence {
             Self::Hole(HoleKind::Unjudged) => "not judged",
             Self::Hole(HoleKind::KeptFull) => "no room to keep",
             Self::Hole(HoleKind::LetGo) => "let go",
+            Self::Hole(HoleKind::NotOnDisk) => "never on disk",
         }
     }
 }
