@@ -264,6 +264,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A drop under a keep rule no longer takes longer the longer the run is (CORE-277).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).
 - A read over a range that only touches a gap no longer tells an empty hole at its edge (CORE-288).

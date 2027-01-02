@@ -2319,6 +2319,8 @@ checked against the code on 3 Dec 2026.
     window at most. At 100 MS/s with a large window that is 12 KB/s, 44 MB an hour.
   - Bounded: `Store::overview_bytes` stays near a 32nd of the window, 64 KiB to 64 MiB. Past that share new nodes stand for
     twice as much each time; nodes written stay as they are. A call reads 4 MiB at most and says when more is to come.
+  - Small overview values are joined from memory, 192 KiB a track at most, so a drop costs the same however long the run is.
+  - Open: a node is written about three times, in the entry, its slot and a value: half of a project file whose windows are in memory.
   - What a close gives up leaves an overview too. What a crash took from memory has none: nothing read it before.
   - Open: no overview of late items, of banks of digital signals and of series of bits.
   - Open: a compact keeps values of overviews that nothing names any more, at most as many bytes again.

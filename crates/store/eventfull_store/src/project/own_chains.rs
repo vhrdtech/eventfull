@@ -276,6 +276,11 @@ pub(crate) struct OwnChain {
     asked: BTreeSet<u64>,
     /// A piece was finished, or what is kept changed, since the last look for those to ask
     is_to_ask: bool,
+    /// The small values of its overview written in this open, until they are joined: [overview_make](super::overview_make) bounds them
+    pub(super) small_values: BTreeMap<eventfull_core::HeadRef, eventfull_core::OverviewNodesOwned>,
+    /// Small values asked for to be joined, and those of them read from the file
+    #[cfg(test)]
+    pub(crate) small_read: (u64, u64),
 }
 
 /// What a new chain is made for.
@@ -359,6 +364,9 @@ impl OwnChains {
             moving: None,
             asked: BTreeSet::new(),
             is_to_ask: false,
+            small_values: BTreeMap::new(),
+            #[cfg(test)]
+            small_read: (0, 0),
         };
         self.chains.insert(ask.key, chain);
         Ok(told)
