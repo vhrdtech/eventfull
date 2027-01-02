@@ -811,9 +811,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/model.rs`.
   - Tested: `tests/it/reopen.rs` (`a_reopened_run_closed_cleanly_takes_a_put`), eventfull_core `tests/it/model.rs`.
 - ✅ **CORE-139 head-project-id**
-  - `ProjectFile::read_id` reads a project file's id from its head alone, at most `HEAD_BYTES_MAX`, no lock.
-  - Where: `eventfull_store/src/project/mod.rs` (`head_project`).
-  - Tested: `tests/it/read_id.rs`.
+  - `ProjectFile::read_id` reads a project file's id from its start alone, no lock: the first piece's head by its own
+    length, and at most `HEAD_BYTES_MAX` after it. Every open asks it first.
+  - A head has a row of 96 bytes for each track of the pieces before it, so that a project trimmed after some 700 tracks
+    starts with more than 64 KiB. One said to be above `PIECE_HEAD_BYTES_MAX` is `Refused::PieceHeadAboveMax`.
+  - Where: `eventfull_store/src/project/mod.rs` (`head_project`, `head_bytes`).
+  - Tested: `tests/it/read_id.rs`, `tests/it/long_heads.rs`.
 - ✅ **CORE-140 follow-open-cost**
   - A store open to read follows from the newest checkpoint and takes what lies before from a shared project file index.
   - Where: `eventfull_store/src/read/project_index/`; benches `store-open-file`, `store-open-runs`, `store-open`;
