@@ -194,6 +194,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `Held` of `eventfull_pipeline_testkit` has `signals` and `known_to`; literals add them (FEED-11).
 - **Breaking:** `StoreTrack` has `known_to`, `SourceError` has `Levels`; literals and exhaustive matches add them (FEED-11).
 - Takes ww_tape 81f8a5a1, which goes on past a lost older end and names tracks with unproven numbers (CORE-273).
+- Takes ww_tape f927d24d: bytes of another PC that come while a read looks for them are fetched once (CORE-247).
 - Opening a gathered project of many runs over a link fetches a third less, in half the round trips (CORE-248).
 - A gather writes one describe item for each closed run, and says when its piece holds every definition (CORE-248).
 - Opening a project of many runs gathered by this build fetches half the bytes over a link (CORE-248).
