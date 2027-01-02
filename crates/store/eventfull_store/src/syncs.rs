@@ -23,6 +23,8 @@ use crate::judge::{Waited, WriterWaits};
 use crate::sink::{Doing, noted_file};
 
 /// The most of one track's files that is written and not synced: past it the writer waits.
+///
+/// A power failure takes no more: at 200 MB/s the last 2.7 s at most.
 pub(crate) const UNSYNCED_MAX: Load = Load { bytes: 512 << 20, pieces: 32 };
 
 /// A write to a file that takes this long was held back by the system: the disk is slower than the data.

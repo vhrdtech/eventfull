@@ -2244,6 +2244,8 @@ checked against the code on 3 Dec 2026.
   - It also waits, not counted, at the first chunk under a new or changed rule, until entries say where the rule starts, and at a close.
     With `deterministic` options it waits for each job, so the same calls make the same bytes.
   - An error of a thread beside it fails the writer's next call or its close.
+  - What a power failure can take with the window on the disk, at most: 512 MiB are 2.7 s at 200 MB/s and 27 s at 20 MB/s, and 32 pieces
+    of 1 MiB, those of a small window, 34 s at 1 MB/s. Each piece is synced as soon as it is closed, so it is less unless the disk is behind.
   - A power failure may take pieces not synced yet and leave later ones. What is missing is lost, by its item numbers, and the later
     pieces are read. The next writer goes on behind them. A file left without a readable start keeps its bytes as `.lost`.
   - Open: a timeline read shows no hole for such a piece; the counts and `ChainReader::damage` tell it.
