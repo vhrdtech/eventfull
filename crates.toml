@@ -116,6 +116,11 @@ eventfull_marks_api = { layer = "model", no_std = true, wasm = true, desc = "The
     "eventfull_core",
     "eventfull_time",
 ] }
+eventfull_source = { layer = "model", wasm = true, desc = "A project as a window sees it, wherever it lies: one trait over whoever answers, the pages of an answer joined and checked, an app's own edits laid over the answers", deps = [
+    "eventfull_core",
+    "eventfull_marks_api",
+    "eventfull_time",
+] }
 eventfull_matches = { layer = "model", no_std = true, wasm = true, desc = "Which items or stretches of a track match a filter: judged in pieces in any order, shared snapshots, verdict, count and next match of any range", deps = [
     "eventfull_time",
 ] }
@@ -814,6 +819,13 @@ eventfull_pipeline_trial = { layer = "fixtures", desc = "Tests only: a pipeline 
     "eventfull_pipeline_testkit",
     "eventfull_program_testkit",
     "eventfull_signal_store",
+    "eventfull_store",
+    "eventfull_time",
+] }
+eventfull_source_testkit = { layer = "fixtures", desc = "Tests only: what every source of a window promises, as tests over a made-up project", deps = [
+    "eventfull_core",
+    "eventfull_marks_api",
+    "eventfull_source",
     "eventfull_store",
     "eventfull_time",
 ] }

@@ -3885,6 +3885,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_source"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_self",
+ "ww_tape",
+]
+
+[[package]]
+name = "eventfull_source_testkit"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_source",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_spectrogram"
 version = "0.133.0"
 dependencies = [

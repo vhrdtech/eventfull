@@ -73,6 +73,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_marks_api` | The contract of a window with whoever answers it about a project: asks, pages, stamps, news, the messages of a link, every limit. no_std, builds for WASM. |
+| `eventfull_source` | A project as a window sees it, wherever it lies: the trait `ViewSource`, pages joined and checked, an app's own edits over the answers. Builds for WASM. |
+| `eventfull_source_testkit` | Tests only: what every `ViewSource` promises, as tests over a made-up project. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
 | `eventfull_query_mcp` | Those questions as MCP tools for agents, over any byte stream: replies of a bounded size, texts of a file marked as data. |
 | `eventfull_project_args` | The command line of `ef`, a type per command with the question it asks, live completion. |
@@ -6536,6 +6538,14 @@ A window asks for what it shows, and gets the same answers whether the project l
   - 📋 An ask for what a path of the project holds.
   - Where: `eventfull_marks_api/src/`. Tested: `eventfull_marks_api/tests/it/` (every limit, damaged bytes, a later and the
     first release's messages).
+- ✅ **SRC-3 view-source**
+  - `ViewSource` is the one trait a window uses: `want` what a view shows, `get` each answer with how fresh it is. An answer
+    stays the same `Arc` while nothing of it changed, and so does each lane of it.
+  - `Laid` shows an app's own edits of user items over the answers of any source. An edit shows at once and stays over older
+    answers. It goes once an answer has it, or on a refusal, together with the edits made on top of it.
+  - The app writes by itself: `call` carries bytes only the app knows, and is off without a grant.
+  - `Collect` joins pages and refuses any that is not what was asked for: another version, kind, row, hash or size.
+  - Where: `eventfull_source/src/`. Tested: `eventfull_source/tests/it/`, and for each source `eventfull_source_testkit`.
 - 📋 **SRC-5 far-source**
   - A `ViewSource` over a link to another PC that answers, which may be late, break and connect again.
 

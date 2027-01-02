@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_marks_api`: what a window asks about a project and how it is answered, wire `w1.0` (SRC-2).
+- `eventfull_source`: `ViewSource`, one trait for a project here or elsewhere; `Laid` shows own edits at once (SRC-3).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
 - `Dropped::overview` and `KeepRefusal::BadOverview`, core wire `w4.30`; literals and exhaustive matches add them (CORE-277).
