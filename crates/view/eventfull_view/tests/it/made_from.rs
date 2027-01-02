@@ -202,7 +202,7 @@ fn the_settings_read_by_name_text_and_unit() {
         panic!("the settings read: {:?}", made.settings)
     };
     assert_eq!(name, "eventfull_bursts::Settings");
-    assert_eq!(*wire, Some(ww_version::WireVersion::new(1, 0)));
+    assert_eq!(*wire, Some(ww_version::WireVersion::new(1, 1)));
     let fft = row(rows, "fft");
     assert_eq!(fft.value, "256");
     assert!(!fft.doc.is_empty() && !fft.doc.contains("  "), "the field's text: {fft:?}");
