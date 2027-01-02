@@ -3,7 +3,8 @@
 //! A piece repeats every definition and slot in force where it starts. A project written in memory is cut every few
 //! megabytes, and its file has all these pieces: a copy joins them, so it holds the definitions once (copies against
 //! damage aside, `Copies` in [super::compact]). An old cut stays:
-//! - where the copy's piece has the size at which the project's own options cut ([ProjectOptions::cut](super::ProjectOptions::cut)),
+//! - where the copy's piece has the size at which the project's own options cut ([ProjectOptions::cut](super::ProjectOptions::cut)), what it
+//!   carries taken into account,
 //!   but for an age, which only a piece being written has;
 //! - where the next old piece may not fit beside what the copy's piece lists ([IndexPolicy::state_entries_max]);
 //! - where the two would list more blocks than wait for one checkpoint ([CHECKPOINT_ENTRIES_MAX]): the writer lists them all
@@ -46,7 +47,7 @@ pub(crate) struct PiecePolicy {
 
 impl PiecePolicy {
     pub(crate) fn of(options: &ProjectOptions) -> Self {
-        Self { index: options.index, cut: options.cut }
+        Self { index: options.index, cut: options.file_cut() }
     }
 }
 
@@ -54,6 +55,10 @@ impl PiecePolicy {
 pub(super) struct Piece {
     /// Bytes past its carry
     pub bytes: u64,
+    /// Bytes of its carry, what the piece holds again of it included
+    pub carry: u64,
+    /// Bytes of [Self::bytes] that hold its carry again
+    pub carried_again: u64,
     pub chunks: u64,
     /// The entries its index has, and those held back for it
     pub entries: Entries,
@@ -161,8 +166,9 @@ impl OldCuts {
         };
         let PiecePolicy { index, cut } = self.policy;
         let is_full = |max: u64, held: u64| max > 0 && held >= max;
+        let new = piece.bytes.saturating_sub(piece.carried_again);
         self.is_tail(seq)
-            || is_full(cut.bytes.get(), piece.bytes)
+            || (is_full(cut.bytes.get(), piece.bytes) && new >= piece.carry.saturating_mul(cut.carry_multiple.into()))
             || is_full(cut.chunks.get(), piece.chunks)
             || piece.entries.state.saturating_add(next.state) > index.state_entries_max.get()
             || piece.entries.waiting.saturating_add(next.waiting) >= CHECKPOINT_ENTRIES_MAX as u64

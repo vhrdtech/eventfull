@@ -129,6 +129,7 @@ mod series_overlap;
 mod series_verdicts;
 mod shared_stretches;
 mod show_puts;
+mod small_cut;
 mod spill;
 mod spill_cuts;
 #[cfg(unix)]

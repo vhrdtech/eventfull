@@ -883,6 +883,8 @@ fn copy(
                 let w = chain.writer()?;
                 let piece = old_cuts::Piece {
                     bytes: w.data_bytes(),
+                    carry: w.carried_bytes().saturating_add(w.carried_again_bytes()),
+                    carried_again: w.carried_again_bytes(),
                     chunks: w.chunks(),
                     entries: old_cuts::Entries {
                         state: (w.state_entries() + slots.len()) as u64,

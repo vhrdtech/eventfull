@@ -142,7 +142,8 @@ fn a_store_with_one_size_keeps_it_over_the_spill() {
     write(&store, 3..7);
     let after = sizes(&store, &path);
     assert!(after.len() >= before + 6, "{before} pieces, then {after:?}");
-    assert!(after.iter().all(|s| *s < SMALL + OVER), "{after:?}");
+    // in the file a piece holds as much new data as it carries at least, and what it carries is near OVER here
+    assert!(after.iter().all(|s| *s < SMALL.max(OVER) + OVER), "{after:?}");
 }
 
 /// A compact's copy is written on in pieces of the file's size, and so is the file of a later spill.

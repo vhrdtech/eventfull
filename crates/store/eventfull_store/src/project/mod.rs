@@ -119,6 +119,11 @@ pub struct ProjectOptions {
     /// ([ww_tape::IndexPolicy::state_entries_max]) or when asked ([ProjectFile::cut]). A long unattended recording
     /// sets a size, as [PROJECT_CUT_BYTES_DEFAULT], so an open after a stopped writer replays the last piece alone.
     ///
+    /// Each piece carries the project's state, which grows with its runs and tracks. In a file a piece is cut by its bytes only
+    /// once it holds as much new data as it carries ([ww_tape::CutPolicy::carry_multiple], at least 1 there): cuts at most
+    /// about double the file, however small the size. A piece may so grow past the size, and an open after a stopped
+    /// writer reads that much.
+    ///
     /// A project in memory ([ProjectFile::memory]) is cut so once it is spilled ([Store::spill](crate::Store::spill)).
     /// Until then [Self::memory_cut_bytes] and its [MemoryBound] say at how many bytes.
     pub cut: ww_tape::CutPolicy,
@@ -247,9 +252,14 @@ impl ProjectOptions {
         self.wall.now()
     }
 
+    /// When a piece of a project file is cut: by its bytes never before it holds as much new data as it carries.
+    pub(crate) fn file_cut(&self) -> ww_tape::CutPolicy {
+        ww_tape::CutPolicy { carry_multiple: self.cut.carry_multiple.max(1), ..self.cut }
+    }
+
     /// The chain options of the project's pieces on `tapes`.
     fn chain(&self, tapes: PieceTapes) -> ChainOptions {
-        let mut chain = chain_options(tapes, self.cut, self.index);
+        let mut chain = chain_options(tapes, self.file_cut(), self.index);
         chain.writer = self.outlasts.applied(chain.writer);
         chain
     }
@@ -2296,13 +2306,14 @@ fn memory_chain_options(options: &ProjectOptions, bound: MemoryBound) -> ChainOp
     };
     // a limit of 0 bytes would be none
     let bytes = exact_units::Bytes::new(bytes.max(1));
-    memory_tapes_options(options, ww_tape::CutPolicy { bytes, ..options.cut })
+    // the bound counts on the size of a piece: no piece grows with what it carries
+    memory_tapes_options(options, ww_tape::CutPolicy { bytes, carry_multiple: 0, ..options.cut })
 }
 
 /// The chain options of a memory project of `options` that lies in the file it spilled to: cut as a project file is, its
 /// definitions copied as there.
 fn spilled_chain_options(options: &ProjectOptions) -> ChainOptions {
-    let mut chain = memory_tapes_options(options, options.cut);
+    let mut chain = memory_tapes_options(options, options.file_cut());
     chain.writer.near = options.chain(PieceTapes::Each).writer.near;
     chain
 }
