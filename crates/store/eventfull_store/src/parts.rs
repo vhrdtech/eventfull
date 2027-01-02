@@ -62,18 +62,22 @@ pub(crate) struct RunIndex {
     described: OnceLock<Arc<Described>>,
     /// Where the run ends on each clock, read on first ask
     ends: OnceLock<Arc<BTreeMap<ClockKey, Tick>>>,
+    /// The state of the run's files before they were opened, when it was still that after; None where they changed meanwhile
+    files: Option<Stamp>,
     /// The store's count of readers of the run ([RunHolds]): held while this index is
     _hold: Arc<RunHold>,
 }
 
 impl RunIndex {
-    pub(crate) fn new(reader: RunReader, hold: Arc<RunHold>) -> Self {
+    /// `reader` opened of files in the state `files`; None for files that changed while they were opened.
+    pub(crate) fn new(reader: RunReader, files: Option<Stamp>, hold: Arc<RunHold>) -> Self {
         let marks = reader.marks();
         Self {
             reader,
             orders: Mutex::new(marks.lock("chunk_orders"), Default::default()),
             described: OnceLock::new(),
             ends: OnceLock::new(),
+            files,
             _hold: hold,
         }
     }
@@ -357,7 +361,7 @@ impl RunHolds {
 /// track holds the pieces it found until it is opened again. Then whether the run was being written: a refresh counts a
 /// close before it has read the run's last pieces, and a run opened between the two lacks them. Last, how often a stream
 /// file changed that the closed run was opened short from ([ShortRuns](crate::short::ShortRuns)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Stamp(pub u64, pub usize, pub u64, pub u64, pub bool, pub u64);
 
 impl Stamp {
@@ -522,22 +526,26 @@ impl Source {
         }
     }
 
-    /// Tells `h` which items it holds, `stamp` the state of its run's files: two sources of a run's track that tell the same
-    /// hold the same items, but for what reads find bad ([Self::faults]).
-    pub(crate) fn mark(&self, stamp: Stamp, h: &mut impl std::hash::Hasher) {
+    /// Tells `h` which items it holds: two sources of a run's track that tell the same hold the same items, but for what reads
+    /// find bad ([Self::faults]). It tells only what was noted as the source was taken, nothing the store counts since, so a
+    /// source never says what a later one of other items says.
+    pub(crate) fn mark(&self, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
-        let Stamp(closes, pruned, compacts, dropped, _, renewals) = stamp;
-        (self.run(), closes, pruned, compacts, renewals).hash(h);
+        self.run().hash(h);
         match self {
-            // its own version counts what was dropped of it, `dropped` what was of any track of the run
             Self::Snap { track, .. } => {
                 0u8.hash(h);
                 track.mark(h);
             }
-            Self::Chain { order, unsealed, suspect, state, .. } => {
+            Self::Chain { index, order, unsealed, suspect, state, .. } => {
                 1u8.hash(h);
+                match index.files {
+                    Some(files) => files.hash(h),
+                    // which state of the files it read nobody can say: it tells what no other source does
+                    None => ("once", crate::store::Session::place()).hash(h),
+                }
                 let last = order.chunks.last().map(ChunkTicks::ticks);
-                (dropped, order.chunks.len(), order.end, last).hash(h);
+                (order.chunks.len(), order.end, last).hash(h);
                 unsealed.as_ref().map(|(first, open)| (*first, open.len())).hash(h);
                 suspect.hash(h);
                 state.as_deref().map(|p| (p.len(), p.extent())).hash(h);
@@ -1001,6 +1009,7 @@ mod tests {
         Arc::new(RunIndex::new(
             RunReader::open(&path, RunId { record: [0; 16], nonce: 0 }, crate::ReadMode::Prefix)
                 .expect("a run the project doesn't hold reads as an empty run"),
+            None,
             Arc::new(RunHold),
         ))
     }

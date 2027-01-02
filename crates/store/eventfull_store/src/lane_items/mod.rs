@@ -5,6 +5,8 @@ mod ranges;
 mod read;
 mod stamp;
 mod take;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,9 +97,9 @@ struct HeldAsk {
 /// Nothing here starts a thread or reads a clock: the application says what time it is with each call, on any clock that
 /// does not go back. Asks, pages and tokens are plain data and hold nothing of the store.
 ///
-/// A stamp is made from what the store counts anyway: which runs own which ticks, how often each run's files and its open
-/// items changed, what was let go of, and the chunks that reads found bad. Equal stamps mean equal items. Different ones
-/// mean nothing: the items may be the same.
+/// A stamp is made from what was noted as the lane was taken: which runs own which ticks, the state of each run's files before
+/// they were opened, how often its open items changed, what was let go of, and the chunks that reads found bad. So it is never
+/// newer than the items it stands for. Equal stamps mean equal items. Different ones mean nothing: the items may be the same.
 pub struct LaneItems {
     inner: Hidden<Arc<Inner>>,
     limits: LaneItemsLimits,

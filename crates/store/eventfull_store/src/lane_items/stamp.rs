@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use eventfull_time::TickSpan;
 
 use super::ask::{LaneAsk, LaneStamp, Question};
-use crate::store::{Inner, Session};
+use crate::store::Session;
 use crate::timeline::TimelineTrack;
 
 /// The first 128 bits of blake3 over what is told.
@@ -23,9 +23,9 @@ impl Stamping {
     }
 
     /// The stamp of the items `track` gives, `faults` parts of it found bad before.
-    pub(super) fn track(mut self, inner: &Inner, track: &TimelineTrack, faults: u64) -> LaneStamp {
+    pub(super) fn track(mut self, track: &TimelineTrack, faults: u64) -> LaneStamp {
         faults.hash(&mut self);
-        track.mark(|run| inner.run_stamp(run), &mut self);
+        track.mark(&mut self);
         self.end()
     }
 

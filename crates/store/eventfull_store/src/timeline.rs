@@ -613,9 +613,9 @@ impl TimelineTrack {
         })
     }
 
-    /// Tells `h` which items and holes its reads give, `stamp_of` the state of a run's files: two tracks of one identity that
-    /// tell the same give the same, but for what reads find bad ([Self::faults]).
-    pub(crate) fn mark(&self, stamp_of: impl Fn(RunId) -> Stamp, h: &mut impl std::hash::Hasher) {
+    /// Tells `h` which items and holes its reads give: two tracks of one identity that tell the same give the same, but for what
+    /// reads find bad ([Self::faults]). What changes in the store once the track is taken does not change what it tells.
+    pub(crate) fn mark(&self, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         (self.clock, &self.owned, &self.gap_holes, self.runs.len()).hash(h);
         for r in &self.runs {
@@ -623,7 +623,7 @@ impl TimelineTrack {
             let route = r.route().map(|m| (m.from(), m.to(), m.segments(), m.is_one_way()));
             route.hash(h);
             for s in &r.sources {
-                s.mark(stamp_of(s.run()), h);
+                s.mark(h);
             }
         }
     }
@@ -1674,7 +1674,8 @@ impl Inner {
             Some(reader) => reader,
             None => self.open_run_with_series(id, which)?,
         };
-        let index = Arc::new(RunIndex::new(reader, self.hold(id)));
+        let files = Some(stamp).filter(|stamp| self.run_stamp(id) == *stamp);
+        let index = Arc::new(RunIndex::new(reader, files, self.hold(id)));
         if !stamp.is_changing() {
             self.lock_readers().put(id, Arc::clone(&index), stamp);
         }

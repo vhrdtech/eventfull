@@ -128,8 +128,10 @@ impl LaneItems {
             Within::Ranges(ranges) => Some(ranges),
             Within::Every => None,
         };
+        #[cfg(test)]
+        super::tests::between();
         let faults = track.faults();
-        let stamp = Stamping::of(self.nonce, question, asked, ranges).track(&self.inner, &track, faults);
+        let stamp = Stamping::of(self.nonce, question, asked, ranges).track(&track, faults);
         if asked.stamp == Some(stamp) {
             return ended(track.clock, LaneEnd::Same(stamp));
         }
