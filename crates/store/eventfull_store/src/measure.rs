@@ -28,7 +28,7 @@ use crate::error::{Refused, StoreError};
 use crate::files::{FileId, FileSystem, StoreFiles};
 use crate::follow::follow_error;
 use crate::layout::{files_dir, parse_stream_file, parse_stream_folder};
-use crate::walk::{ANEW_MAX, ChainWalk, Step, id_at, replaced_too_often};
+use crate::walk::{ANEW_MAX, ChainWalk, Looks, Step, id_at, replaced_too_often};
 
 /// Default of [Measure::new]'s `open_max`: stream files followed at once, each holding a file open.
 pub const MEASURE_OPEN_MAX_DEFAULT: u32 = 512;
@@ -276,7 +276,8 @@ impl Walk {
     fn walk(&mut self) -> Result<bool, StoreError> {
         if self.chain.is_none() {
             let options = FollowOptions { start: FollowStart::First, poll: POLL_DEFAULT, tapes: self.tapes };
-            self.chain = Some(ChainWalk::new(self.through.follow(&self.path, options, None).map_err(follow_error)?));
+            let chain = self.through.follow(&self.path, options, None).map_err(follow_error)?;
+            self.chain = Some(ChainWalk::new(chain, Looks::EachBlock));
         }
         let chain = self.chain.as_mut().expect("opened above");
         loop {

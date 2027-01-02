@@ -854,6 +854,7 @@ checked against the code on 3 Dec 2026.
   - A project file or stream file replaced while a follower or a `Measure` reads it (a compact) is read anew from the new
     file, in the same call at most `ANEW_MAX` times. A refresh always ends: ww_tape_fs tells an error once.
   - No block is taken before its path is seen to name still the file that the follow began with.
+    A folder, which no compact replaces, is looked at before the first block of each piece file (CORE-295).
   - After a read that failed (a drive pulled out for a moment) the next refresh reads on at the same block, whatever the
     error: the follower of ww_tape_fs loses none.
   - Where: `eventfull_store/src/walk.rs` (`ChainWalk`), `follow.rs`, `measure.rs`, `store.rs` (`let_replaced_go`).
@@ -2251,10 +2252,12 @@ checked against the code on 3 Dec 2026.
   - A folder of 26 pieces, 2 GB, 14 runs and 6,404 rows in the newest head: 154 s before, 33 s now, optimised.
   - Of the rest about half is ww_tape's `definitions_of`: it walks a piece's carry again for each row of its head that no
     definition in force names, so the time grows with rows times carry.
-  - Planned: a follower looks at the project's path once per block (CORE-281), about a fifth of the rest. Once per read of
-    the file is enough where the path names a folder.
+  - ✅ A follower of a folder looks once per piece file whether the path names it still, and at the start and end of each read.
+    Of a file, which a compact replaces, it looks before every block (CORE-281).
+    The same folder on a more loaded PC: 42 s with a look at each block, 26 s with one per piece.
   - Where: `eventfull_store/src/read/project_index/mod.rs` (`Indexes`, `of_folder`), `clock_names/made.rs` (`runs_say`).
-  - Tested: `read::project_index::tests::an_index_let_go_is_found_while_somebody_holds_it`.
+  - Tested: `read::project_index::tests::an_index_let_go_is_found_while_somebody_holds_it`, `walk.rs`
+    (`a_folder_is_looked_at_once_per_piece`), `tests/it/swapped.rs` (a folder replaced before every ask of an open).
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.

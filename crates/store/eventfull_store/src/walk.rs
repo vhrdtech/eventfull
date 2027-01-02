@@ -2,7 +2,7 @@
 //!
 //! A [ChainFollower](ww_tape_fs::follow::ChainFollower) tells each error once, loses no block to one, and reads one file as
 //! long as it is open. It doesn't look at the path again: on this machine a file renamed over the one followed goes unseen. A
-//! caller therefore compares the path's file ([id_at]) with the one it began with, before it takes a block.
+//! caller therefore compares the path's file ([id_at]) with the one it began with, before it takes a block ([Looks]).
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -34,21 +34,41 @@ pub(crate) enum Step {
     Replaced,
 }
 
+/// Before which blocks a walk looks whether the path still names what it follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Looks {
+    /// Each: of a file, which a compact renames another over
+    EachBlock,
+    /// The first of each piece file: of a folder, which no compact replaces. A piece file stays open while it is read, so only
+    /// the next one can be of another folder; the caller looks at the start and end of its read too
+    EachPiece,
+}
+
+impl Looks {
+    /// Those of a walk of a folder, or of a file.
+    pub(crate) fn of(is_folder: bool) -> Self {
+        if is_folder { Self::EachPiece } else { Self::EachBlock }
+    }
+}
+
 /// A [FollowChain] read block by block.
 pub(crate) struct ChainWalk {
     chain: Box<dyn FollowChain>,
+    looks: Looks,
+    /// The piece of the block looked at last
+    looked: Option<u64>,
     /// A block whose file could not be looked at: given again
     again: Option<Followed>,
 }
 
 impl ChainWalk {
     /// The walk of `chain`, not begun yet.
-    pub(crate) fn new(chain: Box<dyn FollowChain>) -> Self {
-        Self { chain, again: None }
+    pub(crate) fn new(chain: Box<dyn FollowChain>, looks: Looks) -> Self {
+        Self { chain, looks, looked: None, again: None }
     }
 
-    /// The next block there now, or why there is none. `is_replaced` says whether another file is at the path by now: the
-    /// walk opened its files before, so a block it lets through is of the file followed. After an error of it, or of a read,
+    /// The next block there now, or why there is none. `is_replaced` says whether another file is at the path by now, asked as
+    /// the walk [Looks]: it opened its files before, so a block let through is of the file followed. After an error of it, or of a read,
     /// the next call goes on with the same block.
     pub(crate) fn next(&mut self, is_replaced: impl FnOnce() -> Result<bool, StoreError>) -> Result<Step, StoreError> {
         let next = match self.again.take() {
@@ -56,8 +76,12 @@ impl ChainWalk {
             None => self.chain.try_next(),
         };
         match next {
+            Ok(Some(f)) if self.looks == Looks::EachPiece && self.looked == Some(f.piece) => Ok(Step::Block(f)),
             Ok(Some(f)) => match is_replaced() {
-                Ok(false) => Ok(Step::Block(f)),
+                Ok(false) => {
+                    self.looked = Some(f.piece);
+                    Ok(Step::Block(f))
+                }
                 Ok(true) => Ok(Step::Replaced),
                 Err(e) => {
                     self.again = Some(f);
@@ -163,7 +187,7 @@ mod tests {
     }
 
     fn walk(steps: impl IntoIterator<Item = Result<Option<Followed>, FollowError>>) -> ChainWalk {
-        ChainWalk::new(Box::new(Told { steps: steps.into_iter().collect(), ended: None }))
+        ChainWalk::new(Box::new(Told { steps: steps.into_iter().collect(), ended: None }), Looks::EachBlock)
     }
 
     fn step(w: &mut ChainWalk) -> Result<Step, StoreError> {
@@ -212,5 +236,37 @@ mod tests {
         assert!(w.next(|| Err(StoreError::read(std::io::Error::from(ErrorKind::Other)))).is_err());
         assert!(matches!(step(&mut w), Ok(Step::Block(f)) if f.offset == 8));
         assert!(matches!(step(&mut w), Ok(Step::End)));
+    }
+
+    /// A folder is looked at once per piece, a file at each block; a look that failed or found another is made again.
+    #[test]
+    fn a_folder_is_looked_at_once_per_piece() {
+        let steps = || {
+            [0, 0, 0, 1, 1].map(|piece| {
+                let id = BlockId { session: SessionTag::from_u32(1), seq: 0 };
+                let block = BlockBuf::new(write_close_summary(b"any", id).expect("short")).expect("a block");
+                Ok(Some(Followed { piece, offset: 8, block }))
+            })
+        };
+        for (looks, expected) in [(Looks::EachPiece, 2), (Looks::EachBlock, 5)] {
+            let mut w = walk(steps());
+            w.looks = looks;
+            let mut looked = 0;
+            assert!(w.next(|| Err(StoreError::read(std::io::Error::from(ErrorKind::Other)))).is_err());
+            for _ in 0..5 {
+                let step = w.next(|| {
+                    looked += 1;
+                    Ok(false)
+                });
+                assert!(matches!(step, Ok(Step::Block(_))));
+            }
+            assert_eq!(looked, expected, "{looks:?}");
+        }
+        let mut w = walk(steps());
+        w.looks = Looks::EachPiece;
+        for _ in 0..3 {
+            assert!(matches!(step(&mut w), Ok(Step::Block(_))));
+        }
+        assert!(matches!(w.next(|| Ok(true)), Ok(Step::Replaced)), "before a block of the next piece");
     }
 }
