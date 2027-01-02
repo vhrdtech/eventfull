@@ -79,6 +79,7 @@ mod series_wrap;
 mod settings;
 mod shape;
 mod shown;
+mod slow_play;
 mod snap;
 mod sources;
 mod states;

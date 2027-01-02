@@ -4993,6 +4993,26 @@ checked against the code on 3 Dec 2026.
     (`the_jumps_go_to_the_recordings_ends`), `tests/ui/run_end.rs` (`a_jump_with_shift_stops_where_one_lane_does`),
     `tests/ui/transport.rs` (`space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
 
+- ✅ **TL-397 slow-play**
+  - A speed is an exact ratio with a direction (`Speed::of`), from 1 ns of data per second to the top speed. Whole speeds
+    play, step and read as before.
+  - Shift+J (`transport.slower`, `Transport::slower`) goes one step slower in the same direction: 3, 2, 1, then 1/2, 1/5,
+    1/10 and on. Below real time L and J turn round at the same speed; the key of the direction it plays in goes back up.
+    Paused, Shift+J plays at 1/2.
+  - Below the whole speeds, the speed menu has Slower, then 1/2, 1/5, 1/10 and each power of ten, forward. At 1 ns/s Slower is off with the reason.
+  - A speed reads `1/5×` down to 1/100 and as data per second below that: `1 ms/s`, `1 ns/s`.
+  - Below real time the playhead is the exact start plus elapsed time by the ratio, a `Moment` between two ticks (TL-396).
+    Loops, stops at a stretch's end and linked views go by it. Whole speeds stay on whole ticks.
+  - A host's player says with `Transport::set_slow_play` what it does: `Plays`, `Silent` (no sound) or `Refused`, the default.
+    Refused speeds are off in the menu with the reason and never play. `eventfull_player` shows the picture at any ratio
+    by the wall clock, without sound.
+  - Open: sound below real time; slow speeds backward in the menu (J turns a slow play round).
+  - Where: `eventfull_view/src/speed.rs`, `transport.rs`, `running.rs`, `state/stretches.rs`; `eventfull_player/src/player/mod.rs`;
+    `eventfull_timeline/src/window/transport.rs`, `widget/transport.rs`.
+  - Tested: `eventfull_view/tests/it/slow_play.rs`; `eventfull_player/tests/it/play.rs`
+    (`slow_play_shows_the_picture_on_the_wall_clock_without_sound`); `eventfull_timeline/tests/ui/transport.rs`
+    (`slow_play_by_key_and_menu_says_its_speed_and_its_end`, `a_player_of_whole_speeds_has_the_slow_ones_off`).
+
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
     arrow at the source, and one from each lane derived from it. The heads at both ends light up in the accent colour.
@@ -5709,6 +5729,7 @@ that model; the new viewer starts here.
     `eventfull_view/tests/it/transport.rs` (`the_host_drives_the_playhead_and_follow_keeps_it_in_view`).
 - ✅ **IX-22 shuttle-speed**
   - L steps the speed one times faster, J one times slower, through real time into backward; K pauses, play starts at 1.
+    Below real time: TL-397.
   - `Transport::set_top_speed` bounds the steps (`SPEED_TOP_DEFAULT` 8, at most `SPEED_LIMIT` 127).
   - Where: `eventfull_view/src/transport.rs`; `eventfull_timeline/src/widget/transport.rs`; gallery page Transport.
   - Tested: `eventfull_view/tests/it/transport.rs` (`l_and_j_step_one_times_each_way_and_k_pauses`,

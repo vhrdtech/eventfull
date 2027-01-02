@@ -6,9 +6,10 @@ use std::sync::Arc;
 use eventfull_time::{AxisAnchor, Clock, FloatSecs, Moment, Rounding, Tick};
 
 use crate::context::ViewId;
-use crate::moments::{Exact, MomentSpan, offset_of};
+use crate::moments::{Exact, MomentSpan, moment_at, offset_of};
+use crate::speed::Speed;
 use crate::through::Through;
-use crate::transport::{PlayClock, Speed};
+use crate::transport::PlayClock;
 
 /// The numbers of a play: where it was at one time of the play clock, how fast it goes, and where it stops or wraps.
 #[derive(Debug, Clone, Copy)]
@@ -41,11 +42,11 @@ pub(crate) struct Stand {
 
 impl Course {
     /// Where the playhead stands on `clock` when the play clock says `now`: at the exact start, then on whole ticks, never
-    /// back before the start, and at the exact ends of a loop.
+    /// back before the start, and at the exact ends of a loop. At a speed that is no whole number of times real time it
+    /// stands between the ticks too: the exact start and the time played times the speed (TL-397).
     pub(crate) fn stand(&self, clock: &Clock, now: FloatSecs) -> Stand {
         let reverse = self.speed.is_reverse();
-        let gone = FloatSecs::of((now - self.since).get().max(0.0) * f64::from(self.speed.times()));
-        let reached = self.reached(clock, gone);
+        let reached = self.reached(clock, FloatSecs::of((now - self.since).get().max(0.0)));
         let at = reached.unwrap_or_else(|| Tick(if reverse { i64::MIN } else { i64::MAX }).into());
         // a stop at the loop's far end or past it is never reached
         let stop = self.stop.filter(|&s| {
@@ -57,24 +58,32 @@ impl Course {
             return Stand { at: stop.into(), ended: true };
         }
         match self.loops {
-            Some(span) => Stand { at: wrapped(at, span, reverse), ended: false },
+            Some(span) => Stand {
+                at: wrapped(at, span, (reverse, self.speed.whole().is_some())),
+                ended: false,
+            },
             None => Stand { at, ended: reached.is_none() },
         }
     }
 
-    /// The place `gone` past the start: the start itself, else the nearest tick not before it; none past the clock's ends.
-    fn reached(&self, clock: &Clock, gone: FloatSecs) -> Option<Exact> {
+    /// The place after `elapsed`: the start itself, else the nearest tick not before it, or the exact place at a speed that is
+    /// not whole; none past the clock's ends.
+    fn reached(&self, clock: &Clock, elapsed: FloatSecs) -> Option<Exact> {
+        let gone = FloatSecs::of(elapsed.get() * self.speed.lossy());
         if gone.get() == 0.0 {
             return Some(self.from);
         }
         let start = self.from.moment();
         let anchor = AxisAnchor::new(clock.key(), self.from.tick());
-        let at = anchor.tick_at(clock, offset_of(anchor, clock, start)? + gone, Rounding::NearestEven)?;
-        let behind = if self.speed.is_reverse() {
-            Moment::at(at) > start
+        let offset = offset_of(anchor, clock, start)? + gone;
+        let at = if self.speed.whole().is_some() {
+            Moment::at(anchor.tick_at(clock, offset, Rounding::NearestEven)?)
         } else {
-            Moment::at(at) < start
+            let exact = clock.ticks_per_second().and_then(|rate| self.speed.reach(start, elapsed, rate));
+            // no exact sum with the start's fraction: as near as floats tell
+            exact.or_else(|| moment_at(anchor, clock, offset))?
         };
+        let behind = if self.speed.is_reverse() { at > start } else { at < start };
         Some(if behind { self.from } else { at.into() })
     }
 }
@@ -89,9 +98,9 @@ fn in_parts(m: Moment) -> i128 {
     (i128::from(m.floor().0) << LOOP_PART_BITS) + part as i128
 }
 
-/// `t` within the loop over `span`, which holds its start playing forward and its end playing backward: on a whole tick,
-/// else at that end.
-fn wrapped(t: Exact, span: MomentSpan, reverse: bool) -> Exact {
+/// `t` within the loop over `span`, which holds its start playing forward and its end playing backward. Where `whole`, it is
+/// on a whole tick, else at that end; where not, at the exact place to 2^-32 of a tick.
+fn wrapped(t: Exact, span: MomentSpan, (reverse, whole): (bool, bool)) -> Exact {
     let holds = |m: Moment| {
         if reverse {
             span.start() < m && m <= span.end()
@@ -109,10 +118,22 @@ fn wrapped(t: Exact, span: MomentSpan, reverse: bool) -> Exact {
     } else {
         ((at - start).rem_euclid(len), span.start())
     };
-    let half = 1_i128 << (LOOP_PART_BITS - 1);
-    let near = (in_parts(from) + into + half) >> LOOP_PART_BITS;
-    let near = i64::try_from(near).ok().map(Tick).filter(|&t| into != 0 && holds(Moment::at(t)));
+    let parts = in_parts(from) + into;
+    let near = if whole {
+        let half = 1_i128 << (LOOP_PART_BITS - 1);
+        i64::try_from((parts + half) >> LOOP_PART_BITS).ok().map(|t| Moment::at(Tick(t)))
+    } else {
+        of_parts(parts)
+    };
+    let near = near.filter(|&m| into != 0 && holds(m));
     near.map_or_else(|| from.into(), Exact::from)
+}
+
+/// The place `parts` of a tick after tick 0; none past `i64`.
+fn of_parts(parts: i128) -> Option<Moment> {
+    let one = 1_i128 << LOOP_PART_BITS;
+    let tick = i64::try_from(parts.div_euclid(one)).ok()?;
+    Moment::new(Tick(tick), parts.rem_euclid(one).unsigned_abs(), one.unsigned_abs()).ok()
 }
 
 /// A play under way, as the view that plays shares it.

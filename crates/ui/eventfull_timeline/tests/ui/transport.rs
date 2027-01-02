@@ -15,7 +15,8 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, SETTINGS_LABEL, Timeline, TimelineResponse};
 use eventfull_timeline::window::bar::BarParts;
 use eventfull_timeline::window::transport::{
-    BACK_LABEL, LOOP_LABEL, NEXT_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, THROUGH_LABEL, TransportBar,
+    BACK_LABEL, LOOP_LABEL, NEXT_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SLOWER_LABEL, SPEED_LABEL, STOP_LABEL, THROUGH_LABEL,
+    TransportBar,
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::edit::KeyChord;
@@ -209,7 +210,7 @@ fn ctrl_l_loops_the_selection_and_the_ruler_marks_it() {
 fn keys_step_the_speed_and_a_drag_leaves_follow() {
     let mut h = harness((0.0, 4.0));
     settle(&mut h);
-    let speed = |h: &Harness<'_, State>| h.state().view.transport().playing().map(Speed::times);
+    let speed = |h: &Harness<'_, State>| h.state().view.transport().playing().and_then(Speed::whole);
     h.key_press(Key::L);
     tick(&mut h);
     assert_eq!(speed(&h), Some(1), "L plays forward; without a cursor from the window's start");
@@ -700,14 +701,57 @@ fn the_speed_menu_plays_at_the_speed_picked() {
     h.state_mut().view.set_cursor(Some(Tick(4 * S)));
     tick(&mut h);
     let r = pick_speed(&mut h, "2\u{d7}");
-    assert_eq!(h.state().view.transport().playing().map(Speed::times), Some(2));
+    assert_eq!(h.state().view.transport().playing().and_then(Speed::whole), Some(2));
     assert!(r.transport_changed);
     h.get_by_label_contains(&format!("{SPEED_LABEL} 2\u{d7}"));
     pick_speed(&mut h, "\u{2212}1\u{d7}");
-    assert_eq!(h.state().view.transport().playing().map(Speed::times), Some(-1), "backward");
+    assert_eq!(h.state().view.transport().playing().and_then(Speed::whole), Some(-1), "backward");
     let before = cursor_s(&h);
     tick(&mut h);
     assert!((before - cursor_s(&h) - FRAME_S).abs() < 1e-9, "the playhead runs back");
+}
+
+/// TL-397: Shift+J goes below real time and the bar says the speed, the menu picks one, and at the slowest its step is off
+/// with the reason.
+#[test]
+fn slow_play_by_key_and_menu_says_its_speed_and_its_end() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    let slower = |h: &mut Harness<'_, State>| {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::J);
+        tick(h);
+    };
+    slower(&mut h);
+    h.get_by_label(&format!("{SPEED_LABEL} 1/2\u{d7}"));
+    slower(&mut h);
+    h.get_by_label(&format!("{SPEED_LABEL} 1/5\u{d7}"));
+    h.key_press(Key::J);
+    tick(&mut h);
+    h.get_by_label(&format!("{SPEED_LABEL} \u{2212}1/5\u{d7}"));
+    pick_speed(&mut h, "1 \u{b5}s/s");
+    h.get_by_label(&format!("{SPEED_LABEL} 1 \u{b5}s/s"));
+    pick_speed(&mut h, "1 ns/s");
+    assert_eq!(h.state().view.transport().playing(), Some(Speed::SLOWEST));
+    slower(&mut h);
+    assert_eq!(h.state().view.transport().playing(), Some(Speed::SLOWEST), "there is no slower one");
+    h.get_by_label_contains(SPEED_LABEL).click();
+    h.run_steps(2);
+    let step = format!("{SLOWER_LABEL} Shift+J");
+    assert!(disabled(&h, &step));
+    assert!(tooltip_holds(&mut h, &step, "1 ns of data per second is the slowest."));
+}
+
+/// TL-397: a host's player that has not said it plays below real time has those speeds off, with the reason.
+#[test]
+fn a_player_of_whole_speeds_has_the_slow_ones_off() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.transport_mut().set_source(PlaySource::Host);
+    tick(&mut h);
+    h.get_by_label_contains(SPEED_LABEL).click();
+    h.run_steps(2);
+    assert!(disabled(&h, "1 ms/s") && !disabled(&h, "2\u{d7}"));
+    assert!(tooltip_holds(&mut h, "1 ms/s", "no slower than real time"));
 }
 
 /// Opens the speed menu and picks the speed written `speed`; the frames' response.
@@ -715,6 +759,9 @@ fn pick_speed(h: &mut Harness<'_, State>, speed: &str) -> TimelineResponse {
     h.get_by_label_contains(SPEED_LABEL).click();
     // the menu lays itself out on its first frame
     h.run_steps(2);
+    // the slow speeds are below the whole ones: the list glides there
+    h.get_by_label(speed).scroll_to_me();
+    h.run_steps(40);
     h.get_by_label(speed).click();
     h.run_steps(2);
     tick(h)
