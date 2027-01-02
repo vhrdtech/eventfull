@@ -72,6 +72,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_feed_store` | Joins a block feed to a store: tracks of a run as a source, a run as a sink. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
+| `eventfull_marks_api` | The contract of a window with whoever answers it about a project: asks, pages, stamps, news, the messages of a link, every limit. no_std, builds for WASM. |
 | `eventfull_query` | Typed questions over a project or a single tape, with answers that serialise: tracks, runs, what a result was made from, why it is stale, items, figures. No egui, builds for WASM. |
 | `eventfull_query_mcp` | Those questions as MCP tools for agents, over any byte stream: replies of a bounded size, texts of a file marked as data. |
 | `eventfull_project_args` | The command line of `ef`, a type per command with the question it asks, live completion. |
@@ -6519,6 +6520,24 @@ the same name was dropped (see below).
   - Where: `eventfull_query/src/` (`buckets.rs`, `histogram.rs`, `spectrum.rs`, `search.rs`, `compare.rs`, `times.rs`,
     `budget.rs`), `eventfull_project_cli/src/render/figures.rs`.
   - Tested: `eventfull_query/tests/it/analysis.rs`, `eventfull_project_cli/tests/it/asks.rs`.
+
+## Window and home (`SRC`)
+
+A window asks for what it shows, and gets the same answers whether the project lies in its program or on another PC.
+
+- ✅ **SRC-2 marks-contract**
+  - A window asks about the project, its clocks, tracks, runs, user items, the items of lanes and the definitions of types. An
+    answer comes in pages, all of one version of the project, which each page names; else the ask is refused by name.
+  - Each answer, and each lane of items, has a stamp. An ask that names it is answered `Same` while nothing changed.
+  - `News` names the tracks and runs that moved, and holds no data. The window asks again with its stamps.
+  - `Up` and `Down` are the messages of a link, numbered both ways. Reading one checks it against `limits` before use.
+  - The types are on a stable wire line (`w1.0`) that grows by appending.
+  - 📋 Lanes as numbers to draw (`Bins`, `Columns`, `Grid`) in a contract of their own, still `w0.0`.
+  - 📋 An ask for what a path of the project holds.
+  - Where: `eventfull_marks_api/src/`. Tested: `eventfull_marks_api/tests/it/` (every limit, damaged bytes, a later and the
+    first release's messages).
+- 📋 **SRC-5 far-source**
+  - A `ViewSource` over a link to another PC that answers, which may be late, break and connect again.
 
 ## Storage locations (`LOC`)
 

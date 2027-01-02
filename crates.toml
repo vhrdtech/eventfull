@@ -112,6 +112,10 @@ eventfull_feed_api = { layer = "model", no_std = true, wasm = true, desc = "The 
 eventfull_look = { layer = "model", no_std = true, wasm = true, desc = "How items of a type are shown, as data: the line in a lane, the details, the class, the severity and the fields, without code of the module that made them", deps = [
     "eventfull_module_api",
 ] }
+eventfull_marks_api = { layer = "model", no_std = true, wasm = true, desc = "The contract between a window and whoever answers it about a project: tracks, runs, clocks, user items, items of lanes and types, checked and within named limits", deps = [
+    "eventfull_core",
+    "eventfull_time",
+] }
 eventfull_matches = { layer = "model", no_std = true, wasm = true, desc = "Which items or stretches of a track match a filter: judged in pieces in any order, shared snapshots, verdict, count and next match of any range", deps = [
     "eventfull_time",
 ] }

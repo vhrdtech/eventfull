@@ -3081,6 +3081,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_marks_api"
+version = "0.133.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_marks_api",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "wire_weaver_core",
+ "ww_api",
+ "ww_self",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_matches"
 version = "0.133.0"
 dependencies = [

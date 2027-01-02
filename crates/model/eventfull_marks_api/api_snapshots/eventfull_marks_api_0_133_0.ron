@@ -1,0 +1,1755 @@
+// eventfull_marks_api 0.133.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: abb462fba93e7260d000d4ed8b180e409fcc8bd7fe2df5509becc02612a4ff92
+(magic: 2837124336, ww_self_version: (major: 0, minor: 19, patch: 0), root: (docs: [
+    "What a window asks about a project, and how it is answered: here or on another PC.",
+    "",
+    "An [Ask] is about one version of the project, which each [Page] of its answer names. An answer has a [Stamp]: asked",
+    "again with it, what did not change is answered [Part::Same].",
+    "",
+    "Over a link, the asks go in [Up] and the pages come in [Down]. Both sides number their messages and say how many",
+    "they have taken.",
+    "",
+    "The numbers of lanes (bins, columns, cells) are another contract with a wire version of its own: [Hello] names each.",
+], crate_idx: 0, trait_name: "eventfull_marks_api", items: [], compact_id: None, meta: None), types: [
+    SkippedFullVersion(crate_idx: 1, type_name: "ActorDef", signature: [
+        150,
+        179,
+        249,
+        39,
+        48,
+        233,
+        78,
+        103,
+        27,
+        177,
+        245,
+        207,
+        37,
+        31,
+        173,
+        54,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "ActorId", signature: [
+        137,
+        234,
+        106,
+        71,
+        211,
+        173,
+        36,
+        85,
+        239,
+        214,
+        82,
+        98,
+        223,
+        78,
+        118,
+        8,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "EntryRef", signature: [
+        178,
+        111,
+        228,
+        173,
+        92,
+        71,
+        240,
+        186,
+        241,
+        202,
+        244,
+        170,
+        200,
+        70,
+        63,
+        107,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "Eviction", signature: [
+        27,
+        42,
+        200,
+        59,
+        76,
+        228,
+        141,
+        233,
+        96,
+        250,
+        214,
+        189,
+        84,
+        3,
+        40,
+        96,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "FactRef", signature: [
+        77,
+        65,
+        176,
+        22,
+        81,
+        207,
+        155,
+        122,
+        47,
+        154,
+        119,
+        131,
+        101,
+        239,
+        132,
+        112,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "KeepWindow", signature: [
+        168,
+        83,
+        205,
+        40,
+        89,
+        245,
+        41,
+        15,
+        170,
+        91,
+        217,
+        16,
+        232,
+        120,
+        220,
+        114,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "ProjectId", signature: [
+        175,
+        213,
+        58,
+        199,
+        249,
+        62,
+        52,
+        224,
+        148,
+        161,
+        232,
+        226,
+        223,
+        205,
+        173,
+        58,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "RunId", signature: [
+        184,
+        71,
+        248,
+        188,
+        160,
+        174,
+        234,
+        127,
+        144,
+        72,
+        90,
+        10,
+        214,
+        237,
+        225,
+        246,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "RunRecord", signature: [
+        7,
+        227,
+        92,
+        14,
+        207,
+        2,
+        255,
+        39,
+        159,
+        194,
+        248,
+        8,
+        191,
+        204,
+        36,
+        194,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "TrackHints", signature: [
+        20,
+        177,
+        185,
+        5,
+        58,
+        14,
+        129,
+        228,
+        97,
+        14,
+        87,
+        110,
+        90,
+        153,
+        130,
+        34,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "TrackId", signature: [
+        201,
+        236,
+        231,
+        67,
+        16,
+        236,
+        239,
+        37,
+        205,
+        247,
+        38,
+        222,
+        65,
+        2,
+        113,
+        162,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "UserItem", signature: [
+        190,
+        246,
+        248,
+        75,
+        47,
+        153,
+        75,
+        191,
+        184,
+        6,
+        231,
+        201,
+        202,
+        209,
+        10,
+        2,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "One ask. Each is answered by pages of its own.",
+    ], ident: "Ask", generics: [], variants: [
+        (docs: [
+            "The project itself.",
+        ], ident: "Project", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Clocks, and the maps between them.",
+        ], ident: "Clocks", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 13), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "What the lanes hold, without their data.",
+        ], ident: "Tracks", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 14), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "Runs, and where each shows.",
+        ], ident: "Runs", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 15), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "What people and tools wrote: markers, comments, clips.",
+        ], ident: "User", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 16), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "The items of lanes.",
+        ], ident: "Items", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 17), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "The definitions of types.",
+        ], ident: "Types", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 18), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "See [Ask::Clocks].",
+    ], ident: "ClocksAsk", generics: [], fields: Named([
+        (ident: Some("clocks"), default: None, since: None, ty: OutOfLine(type_idx: 19), docs: [
+            "Which clocks.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rows"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most clocks and maps together. More of them, and the answer is cut: ask for the clocks that are needed.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "See [Ask::Tracks]. Rows ascend by [LaneKey].",
+    ], ident: "TracksAsk", generics: [], fields: Named([
+        (ident: Some("lanes"), default: None, since: None, ty: OutOfLine(type_idx: 24), docs: [
+            "Which lanes.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("apart"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 6)), docs: [
+            "The projects whose layers are lanes of their own.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("after"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 25)), docs: [
+            "Only what comes after this one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rows"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most rows.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "See [Ask::Runs]. Rows are in order of their begin, the newest first.",
+    ], ident: "RunsAsk", generics: [], fields: Named([
+        (ident: Some("runs"), default: None, since: None, ty: OutOfLine(type_idx: 26), docs: [
+            "Which runs.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("lanes"), default: None, since: None, ty: OutOfLine(type_idx: 24), docs: [
+            "The lanes that a row names.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("apart"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 6)), docs: [
+            "The projects whose layers are lanes of their own.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ranges"), default: None, since: None, ty: OutOfLine(type_idx: 27), docs: [
+            "With [RunsOf::Shown]: only runs whose layers may show here.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("after"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 7)), docs: [
+            "Only what comes after this one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rows"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most rows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("with_records"), default: None, since: None, ty: Bool, docs: [
+            "Each row with the run\'s record: its producer, settings and inputs.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "See [Ask::User]. Rows ascend by the id of their item.",
+    ], ident: "UserAsk", generics: [], fields: Named([
+        (ident: Some("lanes"), default: None, since: None, ty: OutOfLine(type_idx: 24), docs: [
+            "Items on the tracks of these lanes, and what answers such an item.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("with_trackless"), default: None, since: None, ty: Bool, docs: [
+            "Items on no track as well: on time alone, or about the project.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ranges"), default: None, since: None, ty: OutOfLine(type_idx: 27), docs: [
+            "Only items with an anchor here. One without an anchor is given.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("after"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 2)), docs: [
+            "Only what comes after this one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rows"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most rows.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "See [Ask::Items].",
+    ], ident: "ItemsAsk", generics: [], fields: Named([
+        (ident: Some("lanes"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 25)), docs: [
+            "The lanes, each once.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("apart"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 6)), docs: [
+            "The projects whose layers are lanes of their own.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ranges"), default: None, since: None, ty: OutOfLine(type_idx: 27), docs: [
+            "Where.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("head"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ])), docs: [
+            "The first bytes of each item; None: each item whole.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("items"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most items of all lanes together. The lanes past it are answered [Cut](crate::LaneEnd::Cut).",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "See [Ask::Types].",
+    ], ident: "TypesAsk", generics: [], fields: Named([
+        (ident: Some("bundles"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 29)), docs: [
+            "The definitions, each once.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Which clocks an ask is about.",
+    ], ident: "ClocksOf", generics: [], variants: [
+        (docs: [
+            "Every clock and every current map.",
+        ], ident: "All", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "These, with the maps that lead from one to another.",
+        ], ident: "Of", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 30)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "Fixed", signature: [
+        50,
+        216,
+        212,
+        7,
+        0,
+        7,
+        69,
+        246,
+        115,
+        143,
+        144,
+        142,
+        97,
+        90,
+        177,
+        235,
+    ]),
+    SkippedFullVersion(crate_idx: 2, type_name: "units::Item", signature: [
+        58,
+        35,
+        42,
+        253,
+        112,
+        71,
+        77,
+        112,
+        22,
+        18,
+        74,
+        252,
+        228,
+        210,
+        208,
+        158,
+    ]),
+    SkippedFullVersion(crate_idx: 2, type_name: "prefix::One", signature: [
+        169,
+        97,
+        40,
+        18,
+        164,
+        125,
+        78,
+        141,
+        100,
+        189,
+        120,
+        93,
+        215,
+        40,
+        24,
+        155,
+    ]),
+    SkippedFullVersion(crate_idx: 2, type_name: "Unbounded", signature: [
+        67,
+        50,
+        162,
+        45,
+        194,
+        142,
+        19,
+        235,
+        223,
+        2,
+        205,
+        112,
+        164,
+        36,
+        8,
+        86,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Which lanes an ask is about.",
+    ], ident: "Lanes", generics: [], variants: [
+        (docs: [
+            "Every lane that the asker may see.",
+        ], ident: "All", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "These, at most [LANES_MAX](crate::limits::LANES_MAX).",
+        ], ident: "Of", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 25)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A lane\'s data: a track, and which of its layers.",
+    ], ident: "LaneKey", generics: [], fields: Named([
+        (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 10), docs: [
+            "The track.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("project"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 6)), docs: [
+            "The layers of this project alone, of those that the ask keeps apart; None: those of every other project.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 7)), docs: [
+            "This run alone, also where no layer shows it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Which runs an ask is about.",
+    ], ident: "RunsOf", generics: [], variants: [
+        (docs: [
+            "Every run that shows in a lane of the ask.",
+        ], ident: "Shown", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Every run of the project, also one that no lane shows.",
+        ], ident: "All", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "These.",
+        ], ident: "Of", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 7)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Which stretches of time an ask is about.",
+    ], ident: "Ranges", generics: [], variants: [
+        (docs: [
+            "All of time.",
+        ], ident: "All", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "These, each clock once. At most [CLOCKS_MAX](crate::limits::CLOCKS_MAX) clocks and",
+            "[RANGES_MAX](crate::limits::RANGES_MAX) stretches on all of them.",
+            "",
+            "Times are not mapped for the asker. A run or a user item on another clock is given; a lane on another clock",
+            "answers which.",
+        ], ident: "Of", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 31)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "units::Byte", signature: [
+        1,
+        165,
+        146,
+        200,
+        95,
+        188,
+        1,
+        61,
+        155,
+        150,
+        129,
+        140,
+        191,
+        3,
+        40,
+        141,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The name of a type\'s definition: the hash in its [TypeRef](ww_tape::TypeRef).",
+    ], ident: "BundleName", generics: [], fields: Named([
+        (ident: Some("hash"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "The hash.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 3, type_name: "ClockKey", signature: [
+        223,
+        97,
+        160,
+        119,
+        37,
+        172,
+        124,
+        102,
+        155,
+        95,
+        193,
+        34,
+        248,
+        179,
+        28,
+        186,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Stretches of time on one clock.",
+    ], ident: "ClockRanges", generics: [], fields: Named([
+        (ident: Some("clock"), default: None, since: None, ty: OutOfLine(type_idx: 30), docs: [
+            "The clock.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ranges"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 32)), docs: [
+            "The stretches, in any order.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 3, type_name: "TickSpan", signature: [
+        202,
+        83,
+        253,
+        111,
+        189,
+        167,
+        222,
+        205,
+        82,
+        50,
+        190,
+        36,
+        244,
+        153,
+        170,
+        129,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "An ask of one link, numbered by the window; never used again.",
+    ], ident: "AskId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A version of a project: a higher one of the same session is later.",
+    ], ident: "At", generics: [], fields: Named([
+        (ident: Some("session"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [
+            "The opening that counts.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("version"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Its count. An asker who sees only some lanes gets a count of its own.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One opening of a project by whoever answers. Versions and item stamps of two sessions say nothing of each other.",
+    ], ident: "SessionId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: Array(len: Fixed(16), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "A type\'s definition in an answer.",
+    ], ident: "BundleHeld", generics: [], variants: [
+        (docs: [
+            "The definition, a `ww_self` bundle. Who takes it compares its hash with the name asked for.",
+        ], ident: "Here", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "No lane that the asker may see names it, or the project does not hold it.",
+        ], ident: "NotKnown", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Larger than a row may be.",
+        ], ident: "TooLarge", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Instance(type_idx: 20, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(OutOfLine(type_idx: 22)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 23)),
+            ]), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The definition of a type.",
+    ], ident: "BundleRow", generics: [], fields: Named([
+        (ident: Some("bundle"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The definition\'s place in the ask.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("held"), default: None, since: None, ty: OutOfLine(type_idx: 36), docs: [
+            "The definition.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Why a link ends.",
+    ], ident: "Bye", generics: [], variants: [
+        (docs: [
+            "The project was closed, or the right to see it was taken back.",
+        ], ident: "Closed", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The two sides speak no common line of the contract.",
+        ], ident: "OtherLine", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The other side broke the contract.",
+        ], ident: "Broken", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "As many windows as may be are connected.",
+        ], ident: "Full", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A request to the application: an edit, a device. What the bytes mean is the application\'s.",
+    ], ident: "CallAsk", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 40), docs: [
+            "Its number.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bytes"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "The request.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A call of one link, numbered by the window; never used again.",
+    ], ident: "CallId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "How a call ended.",
+    ], ident: "CallEnd", generics: [], variants: [
+        (docs: [
+            "It was done, and answers from this version on show it.",
+        ], ident: "Done", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+                "The version, as the window counts.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("bytes"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+                "What the application answers.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The application refused it, and says why in bytes of its own.",
+        ], ident: "Refused", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The window may not call.",
+        ], ident: "NotAllowed", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "As many calls as may be are open.",
+        ], ident: "Busy", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The end of a call.",
+    ], ident: "Called", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 40), docs: [
+            "The call.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: OutOfLine(type_idx: 41), docs: [
+            "How it ended.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Clocks, and the maps between them.",
+    ], ident: "ClocksPart", generics: [], fields: Named([
+        (ident: Some("clocks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 44)), docs: [
+            "The clocks. One that no run defines any more is left out.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("maps"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 45)), docs: [
+            "The maps in force.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 3, type_name: "ClockDef", signature: [
+        245,
+        60,
+        217,
+        150,
+        236,
+        96,
+        140,
+        58,
+        100,
+        80,
+        194,
+        147,
+        247,
+        241,
+        196,
+        122,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A map in force between two clocks.",
+    ], ident: "MapRow", generics: [], fields: Named([
+        (ident: Some("map"), default: None, since: None, ty: OutOfLine(type_idx: 46), docs: [
+            "The map.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("from"), default: None, since: None, ty: OutOfLine(type_idx: 47), docs: [
+            "Where it comes from.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("by_hand"), default: None, since: None, ty: Bool, docs: [
+            "A person set some of it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 3, type_name: "ClockMapDef", signature: [
+        214,
+        141,
+        47,
+        75,
+        28,
+        167,
+        234,
+        48,
+        168,
+        197,
+        191,
+        138,
+        230,
+        248,
+        12,
+        190,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Where a map comes from.",
+    ], ident: "MapFrom", generics: [], variants: [
+        (docs: [
+            "The items of a track.",
+        ], ident: "Track", fields: Named([
+            (ident: Some("track"), default: None, since: None, ty: OutOfLine(type_idx: 10), docs: [
+                "The track.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("runs"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 7)), docs: [
+                "The runs that gave items.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The definitions of a run.",
+        ], ident: "Run", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "A person.",
+        ], ident: "Hand", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "What the asker may not see.",
+        ], ident: "Hidden", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A contract of a side.",
+    ], ident: "Contract", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its crate.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("wire"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [
+            "Its wire version. Within a line the lower revision of both sides is spoken.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hash"), default: None, since: None, ty: Option(some_ty: Array(len: Fixed(32), ty: NumericAny(Base(U8)))), docs: [
+            "The hash of its definition, where the design is open and both sides need the same one.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 4, type_name: "WireVersion", signature: [
+        99,
+        205,
+        151,
+        217,
+        186,
+        238,
+        155,
+        200,
+        37,
+        86,
+        103,
+        110,
+        176,
+        156,
+        120,
+        226,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A message of the home.",
+    ], ident: "Down", generics: [], fields: Named([
+        (ident: Some("number"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Its number, from 1, each one more than that before.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("taken"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The number of the last message taken from the other side, none left out before it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("body"), default: None, since: None, ty: OutOfLine(type_idx: 51), docs: [
+            "What it says.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "What a home says.",
+    ], ident: "DownBody", generics: [], variants: [
+        (docs: [
+            "Nothing but [Down::taken].",
+        ], ident: "Taken", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The first message.",
+        ], ident: "Hello", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 52), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "What the window may do besides asking, when it changed.",
+        ], ident: "May", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 53), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "A part of an answer.",
+        ], ident: "Page", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 54), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "Something changed.",
+        ], ident: "News", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 55), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "A part of the answer to a question.",
+        ], ident: "Question", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 56), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "A call ended.",
+        ], ident: "Called", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 42), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "The last message, and why.",
+        ], ident: "Bye", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 38), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How a side begins. A side whose contract of the marks has another line goes no further.",
+    ], ident: "Hello", generics: [], fields: Named([
+        (ident: Some("contracts"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 48)), docs: [
+            "The contracts that the side speaks, each once.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("message"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The largest message that it takes.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("on_the_way"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most bytes sent to it that it has not taken yet.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("session"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 35)), docs: [
+            "The opening of the project, from a home.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("may"), default: None, since: None, ty: OutOfLine(type_idx: 53), docs: [
+            "What the window may do besides asking, from a home.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a window may do besides asking.",
+    ], ident: "May", generics: [], fields: Named([
+        (ident: Some("question"), default: None, since: None, ty: Bool, docs: [
+            "Ask questions.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("call"), default: None, since: None, ty: Bool, docs: [
+            "Make calls.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A part of the answer to one ask. The pages of an answer are all of one version.",
+    ], ident: "Page", generics: [], fields: Named([
+        (ident: Some("ask"), default: None, since: None, ty: OutOfLine(type_idx: 33), docs: [
+            "The ask.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("at"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "The version.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: OutOfLine(type_idx: 57), docs: [
+            "Whether another page follows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stamp"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 58)), docs: [
+            "The stamp of the whole answer, in its last page. Items have one per lane instead.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("part"), default: None, since: None, ty: OutOfLine(type_idx: 59), docs: [
+            "What it holds.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What changed since the last news. It has no data: what is shown is asked for again.",
+    ], ident: "News", generics: [], fields: Named([
+        (ident: Some("at"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+            "The version now.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("tracks"), default: None, since: None, ty: OutOfLine(type_idx: 60), docs: [
+            "Tracks whose data or layers moved.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("runs"), default: None, since: None, ty: OutOfLine(type_idx: 61), docs: [
+            "Runs that began, ended or went.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("lanes"), default: None, since: None, ty: Bool, docs: [
+            "A lane, a clock or a map came, went or changed.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("project"), default: None, since: None, ty: Bool, docs: [
+            "An entry was made in the project: user items, and what it counts, may have moved.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A part of the answer to a question.",
+    ], ident: "QuestionPart", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 62), docs: [
+            "The question.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: OutOfLine(type_idx: 63), docs: [
+            "Whether another part follows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bytes"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "The next bytes of the answer, which is JSON.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "What follows a page.",
+    ], ident: "PageEnd", generics: [], variants: [
+        (docs: [
+            "Another page.",
+        ], ident: "More", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Nothing: the answer is whole.",
+        ], ident: "Whole", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Nothing, though the project has more: the answer has as many rows as the ask takes, or is as large as one may",
+            "be. Ask for what comes after its last row. Without a row, what is left can\'t be given.",
+        ], ident: "Cut", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What an answer held: equal stamps for one ask mean equal answers.",
+    ], ident: "Stamp", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: Array(len: Fixed(16), ty: NumericAny(Base(U8))), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "The content of a page.",
+    ], ident: "Part", generics: [], variants: [
+        (docs: [
+            "The answer with the stamp that the asker named still stands.",
+        ], ident: "Same", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "There is no answer.",
+        ], ident: "Refused", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 64), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "Of [Ask::Project](crate::Ask::Project).",
+        ], ident: "Project", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 65), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "Of [Ask::Clocks](crate::Ask::Clocks).",
+        ], ident: "Clocks", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 43), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "Of [Ask::Tracks](crate::Ask::Tracks).",
+        ], ident: "Tracks", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 66)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "Of [Ask::Runs](crate::Ask::Runs).",
+        ], ident: "Runs", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 67)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "Of [Ask::User](crate::Ask::User).",
+        ], ident: "User", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 68), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "Of [Ask::Items](crate::Ask::Items).",
+        ], ident: "Items", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 69)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "Of [Ask::Types](crate::Ask::Types).",
+        ], ident: "Types", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 37)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Tracks that moved.",
+    ], ident: "Moved", generics: [], variants: [
+        (docs: [
+            "Any may have.",
+        ], ident: "Any", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "These.",
+        ], ident: "Of", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 10)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Runs that moved.",
+    ], ident: "RunMoved", generics: [], variants: [
+        (docs: [
+            "Any may have.",
+        ], ident: "Any", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "These.",
+        ], ident: "Of", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Vec(OutOfLine(type_idx: 7)), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A question of one link, numbered by the window; never used again.",
+    ], ident: "QuestionId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: NumericAny(Base(U64)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "What follows a part of an answer to a question.",
+    ], ident: "QuestionEnd", generics: [], variants: [
+        (docs: [
+            "Another part.",
+        ], ident: "More", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Nothing: the answer is whole.",
+        ], ident: "Whole", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The window may not ask it.",
+        ], ident: "NotAllowed", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "It is no question, or finds nothing.",
+        ], ident: "NotFound", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "Its answer is larger than one may be.",
+        ], ident: "TooLarge", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "It took longer than it may, or the window stopped it.",
+        ], ident: "Stopped", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "As many questions as may be are open.",
+        ], ident: "Busy", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "The project did not read.",
+        ], ident: "Failed", fields: Unit, discriminant: 7, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Why there is no answer. It never says what the asker may not know.",
+    ], ident: "Refusal", generics: [], variants: [
+        (docs: [
+            "The asker may not ask this.",
+        ], ident: "NotAllowed", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "It names more, or asks for more, than the limits say.",
+        ], ident: "TooMuch", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "It names something twice, a stretch of time that is none, or asks for what comes after a run that is not in",
+            "the answer.",
+        ], ident: "Malformed", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "The pages given so far are of a version that is held no more: ask again, and drop them.",
+        ], ident: "VersionGone", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "The project changed again and again while it was read: ask again.",
+        ], ident: "Moving", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "The project did not read.",
+        ], ident: "Failed", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "The ask is of a kind that this side does not know.",
+        ], ident: "NotKnown", fields: Unit, discriminant: 6, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The project itself.",
+    ], ident: "ProjectFacts", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 6), docs: [
+            "Its id.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("read_only"), default: None, since: None, ty: Bool, docs: [
+            "Whether the one who answers opened it to read only.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("lanes"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The lanes that the asker may see.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("runs"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 23)),
+        ])), docs: [
+            "The runs that the asker may see; None when it may see none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("user_items"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 23)),
+        ])), docs: [
+            "The user items that the asker may see; None when it may see none.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a lane holds.",
+    ], ident: "TrackRow", generics: [], fields: Named([
+        (ident: Some("lane"), default: None, since: None, ty: OutOfLine(type_idx: 25), docs: [
+            "The lane. A bank of digital signals has a row per run.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [
+            "The run that defines it: the newest that shows.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("live"), default: None, since: None, ty: Bool, docs: [
+            "Whether that run is being written.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name for people, told apart from other tracks of the same label.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("clock"), default: None, since: None, ty: OutOfLine(type_idx: 30), docs: [
+            "Its clock.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("counts_time"), default: None, since: None, ty: Bool, docs: [
+            "Whether the clock counts time, not rows of a table.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hints"), default: None, since: None, ty: OutOfLine(type_idx: 9), docs: [
+            "What its producer says of its lane.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("origin"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 70)), docs: [
+            "Where its items come from: the device, its serial number. Empty where the asker may not know it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("def"), default: None, since: None, ty: OutOfLine(type_idx: 71), docs: [
+            "Its definition. A relation to a track that the asker may not see is left out.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A run, and where it shows.",
+    ], ident: "RunRow", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 7), docs: [
+            "Its id.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stage"), default: None, since: None, ty: OutOfLine(type_idx: 72), docs: [
+            "How far it is.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hidden"), default: None, since: None, ty: Bool, docs: [
+            "Hidden by a person.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("removed"), default: None, since: None, ty: Bool, docs: [
+            "Its bytes were removed.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("shows"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 73)), docs: [
+            "The lanes of the ask that it shows in, at most [SHOWS_MAX](crate::limits::SHOWS_MAX).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("more_shows"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The lanes left out of [Self::shows].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("record"), default: None, since: None, ty: OutOfLine(type_idx: 74), docs: [
+            "What it was made from.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "User items, and who wrote them.",
+    ], ident: "UserPart", generics: [], fields: Named([
+        (ident: Some("items"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 75)), docs: [
+            "The items.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("actors"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 0)), docs: [
+            "Who wrote them, each once in an answer.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Items of one lane. A lane may go on in the next page.",
+    ], ident: "LanePart", generics: [], fields: Named([
+        (ident: Some("lane"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The lane\'s place in the ask.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("clock"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 30)), docs: [
+            "The clock of the times below; None when the lane gives none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("runs"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 7)), docs: [
+            "The runs that items and holes name by their place here.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("items"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 76)), docs: [
+            "The items, in order of their start.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("holes"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 77)), docs: [
+            "Where data is missing.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: OutOfLine(type_idx: 78), docs: [
+            "Whether the lane goes on.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A name and a value of [TrackRow::origin].",
+    ], ident: "OriginRow", generics: [], fields: Named([
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "The name.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("value"), default: None, since: None, ty: String, docs: [
+            "The value.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 5, type_name: "TrackDef", signature: [
+        198,
+        224,
+        226,
+        213,
+        76,
+        193,
+        177,
+        151,
+        159,
+        168,
+        54,
+        198,
+        25,
+        69,
+        137,
+        125,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "How far a run is.",
+    ], ident: "RunStage", generics: [], variants: [
+        (docs: [
+            "Being written.",
+        ], ident: "Live", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Closed by its producer.",
+        ], ident: "Closed", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Stopped early by its producer.",
+        ], ident: "Aborted", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "Its producer died; what it wrote was recovered.",
+        ], ident: "Recovered", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "Neither closed nor being written.",
+        ], ident: "Left", fields: Unit, discriminant: 4, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A layer of a lane.",
+    ], ident: "RunShows", generics: [], fields: Named([
+        (ident: Some("lane"), default: None, since: None, ty: OutOfLine(type_idx: 25), docs: [
+            "The lane.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("depth"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Its place among the layers of the lane, 0 the topmost.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("range"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 79)), docs: [
+            "Where it shows; None: everywhere.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("put"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 4)), docs: [
+            "The put that shows it; None for a pin, or where the asker may not know it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("concurrent"), default: None, since: None, ty: Bool, docs: [
+            "Whether it was put without knowing of a layer beside it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "A run\'s record in an answer.",
+    ], ident: "RecordHeld", generics: [], variants: [
+        (docs: [
+            "Not asked for, or not for the asker to see.",
+        ], ident: "None", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The record.",
+        ], ident: "Here", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "Larger than a row may be.",
+        ], ident: "TooLarge", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Instance(type_idx: 20, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(OutOfLine(type_idx: 22)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 23)),
+            ]), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "It did not read.",
+        ], ident: "Unreadable", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A user item.",
+    ], ident: "UserRow", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [
+            "Its id.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("changed"), default: None, since: None, ty: OutOfLine(type_idx: 2), docs: [
+            "The entry that last changed it: an edit read at another one is stale.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("by"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 1)), docs: [
+            "Who made that entry.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("wall"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 80)), docs: [
+            "When, in nanoseconds since the Unix epoch.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("item"), default: None, since: None, ty: OutOfLine(type_idx: 81), docs: [
+            "The item.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "An item of a lane.",
+    ], ident: "ItemRow", generics: [], fields: Named([
+        (ident: Some("run"), default: None, since: None, ty: NumericAny(Base(UNib32)), docs: [
+            "Its run, by its place in [LanePart::runs].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("layer"), default: None, since: None, ty: NumericAny(Base(UNib32)), docs: [
+            "The run whose layer shows it, by its place in [LanePart::runs].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ordinal"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Its number in the track of its run.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("open"), default: None, since: None, ty: Bool, docs: [
+            "Not sealed yet: the number may be another one once it is.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("start"), default: None, since: None, ty: OutOfLine(type_idx: 80), docs: [
+            "Where it starts.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: OutOfLine(type_idx: 80), docs: [
+            "Where it ends; its start for an instant.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("flags"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "Its flags, the severity in the low bits.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("suspect"), default: None, since: None, ty: Bool, docs: [
+            "Its chunk is damaged, though the item reads.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("len"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "How long it is.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("head"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "Its bytes, or the first of them.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A stretch of a lane without its data.",
+    ], ident: "HoleRow", generics: [], fields: Named([
+        (ident: Some("layer"), default: None, since: None, ty: NumericAny(Base(UNib32)), docs: [
+            "The run whose layer shows there, by its place in [LanePart::runs].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("run"), default: None, since: None, ty: NumericAny(Base(UNib32)), docs: [
+            "The run that lacks the data, by its place in [LanePart::runs].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("span"), default: None, since: None, ty: OutOfLine(type_idx: 32), docs: [
+            "Where.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("why"), default: None, since: None, ty: OutOfLine(type_idx: 82), docs: [
+            "Why.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "How a lane\'s part ended.",
+    ], ident: "LaneEnd", generics: [], variants: [
+        (docs: [
+            "The lane goes on in a later page.",
+        ], ident: "More", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Every item and hole was given.",
+        ], ident: "Whole", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 58), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "What the asker holds still stands.",
+        ], ident: "Same", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 58), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "The answer has as many items as the ask takes, and the lane has more.",
+        ], ident: "Cut", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "The lane holds samples, cells or levels, not items.",
+        ], ident: "OtherKind", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "The lane is on this clock, and the ask has no stretch on it: map the stretches and ask again.",
+        ], ident: "OtherClock", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 30), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "There is no such lane, or the asker may not see it.",
+        ], ident: "NotKnown", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "The lane did not read: what was given of it is not all.",
+        ], ident: "Failed", fields: Unit, discriminant: 7, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 3, type_name: "ClockSpan", signature: [
+        82,
+        181,
+        201,
+        121,
+        66,
+        116,
+        165,
+        125,
+        75,
+        111,
+        143,
+        13,
+        15,
+        182,
+        16,
+        1,
+    ]),
+    SkippedFullVersion(crate_idx: 3, type_name: "Tick", signature: [
+        162,
+        41,
+        233,
+        44,
+        189,
+        120,
+        129,
+        1,
+        191,
+        185,
+        241,
+        171,
+        99,
+        0,
+        109,
+        17,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "A user item in an answer.",
+    ], ident: "UserHeld", generics: [], variants: [
+        (docs: [
+            "The item.",
+        ], ident: "Here", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 11), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "Larger than a row may be.",
+        ], ident: "TooLarge", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Instance(type_idx: 20, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(OutOfLine(type_idx: 22)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 23)),
+            ]), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Why data is missing.",
+    ], ident: "HoleKind", generics: [], variants: [
+        (docs: [
+            "The run has none to give.",
+        ], ident: "Missing", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 83), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "A run that was to fill it has none to give.",
+        ], ident: "Backfill", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 83), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The file is damaged there.",
+        ], ident: "Damaged", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "Removed by a person, the track\'s head kept.",
+        ], ident: "Pruned", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "Nothing was recorded.",
+        ], ident: "Gap", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "Dropped by a bound on memory.",
+        ], ident: "Evicted", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 3), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "Dropped by a rule on what is kept.",
+        ], ident: "Dropped", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 84), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Why a run gives no data.",
+    ], ident: "Missing", generics: [], variants: [
+        (docs: [
+            "Its file is gone.",
+        ], ident: "Gone", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "It has no such track.",
+        ], ident: "NoTrack", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "It did not read.",
+        ], ident: "Unreadable", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "It counts another clock, without a map.",
+        ], ident: "OtherClock", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 30), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "Its clock is not defined.",
+        ], ident: "UnknownClock", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "Its items are of another kind.",
+        ], ident: "OtherShape", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "Removed by a person, the track\'s head kept.",
+        ], ident: "Pruned", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "Not on the PC that answers yet.",
+        ], ident: "Away", fields: Unit, discriminant: 7, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a rule on what is kept dropped.",
+    ], ident: "Dropped", generics: [], fields: Named([
+        (ident: Some("first"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The number of the first item dropped.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("end"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The number after the last.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bytes"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "Their bytes.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rule"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 4)), docs: [
+            "The entry that set the rule; None where the asker may not know it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("why"), default: None, since: None, ty: OutOfLine(type_idx: 85), docs: [
+            "Why the rule dropped them.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "Why a rule dropped data.",
+    ], ident: "DropKind", generics: [], variants: [
+        (docs: [
+            "It is older than the window.",
+        ], ident: "PastWindow", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 5), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "No one judged it in time: this much may wait.",
+        ], ident: "Unjudged", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Instance(type_idx: 20, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(OutOfLine(type_idx: 22)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 23)),
+            ]), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "What is kept is full: it holds this much.",
+        ], ident: "KeptFull", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Instance(type_idx: 20, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(OutOfLine(type_idx: 22)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 23)),
+            ]), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "A person let go of it: this much.",
+        ], ident: "LetGo", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: Instance(type_idx: 20, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(OutOfLine(type_idx: 22)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 23)),
+            ]), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A new ask.",
+    ], ident: "NewAsk", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 33), docs: [
+            "Its number.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("held"), default: None, since: None, ty: Vec(Option(some_ty: OutOfLine(type_idx: 58))), docs: [
+            "What the asker holds: one for the answer, or for items one per lane in the order of the lanes. Empty: nothing.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ask"), default: None, since: None, ty: OutOfLine(type_idx: 12), docs: [
+            "The ask.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A question: of `eventfull_query`, as JSON.",
+    ], ident: "QuestionAsk", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: OutOfLine(type_idx: 62), docs: [
+            "Its number.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("question"), default: None, since: None, ty: String, docs: [
+            "The question.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("items"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most items to read for it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("values"), default: None, since: None, ty: Instance(type_idx: 20, args: [
+            Type(OutOfLine(type_idx: 21)),
+            Type(OutOfLine(type_idx: 22)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 23)),
+        ]), docs: [
+            "The most values to read for it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A message of the window.",
+    ], ident: "Up", generics: [], fields: Named([
+        (ident: Some("number"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "Its number, from 1, each one more than that before.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("taken"), default: None, since: None, ty: NumericAny(Base(U64)), docs: [
+            "The number of the last message taken from the other side, none left out before it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("body"), default: None, since: None, ty: OutOfLine(type_idx: 89), docs: [
+            "What it says.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: UNib32, crate_idx: 0, docs: [
+        "What a window says.",
+    ], ident: "UpBody", generics: [], variants: [
+        (docs: [
+            "Nothing but [Up::taken].",
+        ], ident: "Taken", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The first message.",
+        ], ident: "Hello", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 52), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "What a view shows now.",
+        ], ident: "Want", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 90), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "A question about the project.",
+        ], ident: "Question", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 87), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "The answer to a question is no longer wanted.",
+        ], ident: "Stop", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 62), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "A request to the application.",
+        ], ident: "Call", fields: Unnamed([
+            (ident: None, default: None, since: None, ty: OutOfLine(type_idx: 39), docs: [], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a view shows now: it takes the place of what the view wanted before. An ask in neither list is dropped.",
+    ], ident: "Want", generics: [], fields: Named([
+        (ident: Some("view"), default: None, since: None, ty: OutOfLine(type_idx: 91), docs: [
+            "The view.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("keep"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 33)), docs: [
+            "Asks of this view made before whose answers are not whole yet and still wanted.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("asks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 86)), docs: [
+            "New ones, answered in this order.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A view of a window: a timeline, a table, a player.",
+    ], ident: "ViewId", generics: [], fields: Unnamed([
+        (ident: None, default: None, since: None, ty: NumericAny(Base(U32)), docs: [], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_marks_api", version: (major: 0, minor: 133, patch: 0, pre: None, build: None)),
+    (crate_id: "eventfull_core", version: (major: 0, minor: 133, patch: 0, pre: None, build: None)),
+    (crate_id: "exact_units", version: (major: 0, minor: 3, patch: 4, pre: None, build: None)),
+    (crate_id: "eventfull_time", version: (major: 0, minor: 133, patch: 0, pre: None, build: None)),
+    (crate_id: "ww_version", version: (major: 0, minor: 2, patch: 0, pre: None, build: None)),
+    (crate_id: "ww_tape", version: (major: 0, minor: 37, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 1, revision: 0)), ext_wire: Some([
+    Some((line: 1, revision: 0)),
+    Some((line: 4, revision: 31)),
+    None,
+    Some((line: 1, revision: 1)),
+    Some((line: 1, revision: 0)),
+    Some((line: 2, revision: 2)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)
