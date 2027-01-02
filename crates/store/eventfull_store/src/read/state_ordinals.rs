@@ -24,6 +24,7 @@ use super::events::{self, Clustered, LoadStarts};
 use super::state_puts::{PagedPuts, Put, PutList, Puts, put_of};
 use super::{Access, ChainReader, Damage, Directory, EventDir, EventItem, EventReads, OpenItems, state_number};
 use crate::error::StoreError;
+use crate::held_bytes::of_list;
 use crate::sources::PieceSources;
 
 /// Where a segment's puts are.
@@ -109,6 +110,12 @@ pub(crate) struct StateClusters {
 }
 
 impl StateClusters {
+    /// About how many bytes its lists take; the puts and pages are the chain's.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let clusters = of_list(&self.ids) + of_list(&self.clusters) + of_list(&self.bases) + of_list(&self.ticks);
+        clusters + of_list(&self.pieces) + of_list(&self.segments)
+    }
+
     /// No clusters, of state track `number`.
     fn empty(number: u32) -> Self {
         Self {

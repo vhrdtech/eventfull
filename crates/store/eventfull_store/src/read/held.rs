@@ -36,6 +36,13 @@ pub struct Held<T> {
     stamp: u64,
 }
 
+impl<T> Held<T> {
+    /// About how many bytes its items take.
+    pub(crate) fn held_bytes(&self) -> usize {
+        crate::held_bytes::of_list(&self.segments) + self.segments.iter().map(crate::held_bytes::of_list).sum::<usize>()
+    }
+}
+
 impl<T> Default for Held<T> {
     fn default() -> Self {
         Self::new()
@@ -371,6 +378,11 @@ impl<'a, T> IntoIterator for &'a Numbered<T> {
 }
 
 impl<T> Numbered<T> {
+    /// About how many bytes the list takes, without what its items hold.
+    pub(crate) fn held_bytes(&self) -> usize {
+        crate::held_bytes::of_list(&self.numbers) + crate::held_bytes::of_list(&self.items)
+    }
+
     /// An empty list whose first item will be number `first`.
     pub(crate) const fn starting_at(first: usize) -> Self {
         Self { numbers: Vec::new(), items: Vec::new(), end: first }

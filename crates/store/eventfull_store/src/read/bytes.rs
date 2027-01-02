@@ -5,16 +5,22 @@
 //! no scan of chunks, so a view may ask each frame.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use eventfull_core::TrackId;
 
+use super::directory::Directory;
 use super::grid::GridBytes;
-use super::{ChainReader, RunReader};
+use super::held::Held;
+use super::series_timeline::SeriesRead;
+use super::{ChainReader, RunReader, chunk_list};
 use crate::describe::{is_grid, track_def_id};
 use crate::error::{Refused, StoreError};
+use crate::held_bytes::{of_list, of_map, of_map_with, of_nodes, shared};
 use crate::live::OpenChunk;
 use crate::read::pyramid::Block;
 use crate::sources::PieceSources;
+use crate::sync::Mutex;
 
 /// Bytes a track takes in memory, by what holds them, and in its file; a run's are the sum of its tracks'.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,6 +71,43 @@ impl OpenChunk {
 }
 
 impl<P: PieceSources> ChainReader<P> {
+    /// About how many bytes the reader takes beside the blocks of the chain: its lists, its definitions' places and what
+    /// its reads made so far. Not counted: [Self::described], what other readers share (the pieces' infos, the chunk
+    /// cache, the verdicts) and the bytes of a chain kept in memory, which the project holds. A cache in use by another
+    /// thread counts nothing now.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let of_records = |r: &Vec<(i64, Vec<u8>)>| of_list(r) + r.iter().map(|(_, item)| item.len()).sum::<usize>();
+        let pieces = self.infos.held_bytes() + self.lens.held_bytes() + self.pieces.held_bytes() + self.record_marks.held_bytes();
+        // of each piece the report names its place, how it follows the one before, and its place in the chain
+        let report = of_list(&self.report.order) + of_list(&self.report.links);
+        let lists = of_map_with(&self.chunks, Held::held_bytes)
+            + of_map_with(&self.summaries, Held::held_bytes)
+            + of_map_with(&self.paged, chunk_list::ChunkList::held_bytes)
+            + of_map(&self.twice);
+        let items = of_map_with(&self.records, of_records) + of_list(&self.entry_order) + self.puts.held_bytes() + self.log.held_bytes();
+        let definitions = size_of_val(&*self.definitions) + self.known.held_bytes();
+        let damage = of_list(&self.damage) + of_list(&self.stretches) + of_list(&self.unread) + of_map(&self.named_end);
+        size_of::<Self>() + pieces + report + lists + items + definitions + damage + self.made_bytes()
+    }
+
+    /// Of [Self::held_bytes], what reads made.
+    fn made_bytes(&self) -> usize {
+        fn of<T>(made: &Mutex<T>, bytes: impl FnOnce(&T) -> usize) -> usize {
+            made.try_lock().map_or(0, |m| bytes(&m))
+        }
+        let of_series = |s: &Arc<SeriesRead>| shared::<SeriesRead>(s.held_bytes());
+        of(&self.page_cache, chunk_list::PageCache::bytes)
+            + of(&self.timelines, |m| of_map_with(m, of_series))
+            + of(&self.directories, |m| of_map_with(m, |d| shared::<Directory>(d.held_bytes())))
+            + of(&self.state_reads, super::state_puts::StateReads::held_bytes)
+            + of(&self.paged_dirs, |m| of_map_with(m, super::paged_dir::DirKept::held_bytes))
+            + of(&self.event_nodes, |m| of_map_with(m, super::event_nodes::NodesKept::held_bytes))
+            + of(&self.grids, |m| of_map_with(m, super::grid::GridKept::held_bytes))
+            + of(&self.series_blocks, super::series_summaries::SeriesBlocks::held_bytes)
+            + of(&self.summary_bytes, of_map)
+            + of(&self.relation_bounds, super::relations::BoundsKept::held_bytes)
+    }
+
     /// What track `track` of this chain takes ([TrackBytes]): its blocks, chunks and summaries, in the file, or in
     /// memory for a run kept there; the chunks the reader's cache keeps of it; a series' open frames and summary
     /// blocks kept decoded; an events track's item tree. Its reads' own sums are not the chain's
@@ -143,6 +186,14 @@ impl<P: PieceSources> ChainReader<P> {
 }
 
 impl RunReader {
+    /// About how many bytes the run's chains take open ([ChainReader::held_bytes]).
+    pub(crate) fn held_bytes(&self) -> usize {
+        let tracks = self.manifest.values().map(|t| of_nodes(t.len(), size_of::<TrackId>())).sum::<usize>();
+        let streams = self.streams.values().map(ChainReader::held_bytes).sum::<usize>();
+        let beside = self.beside.as_ref().map_or(0, |b| size_of::<crate::describe::Described>() + b.held_bytes());
+        self.events.held_bytes() + streams + tracks + beside + of_map(&self.numbers) + self.banks.held_bytes()
+    }
+
     /// What track `track` of the run takes: [ChainReader::track_bytes] of the chain holding it; for a track in a stream
     /// file of its own, the whole file, its index and definitions too.
     pub fn track_bytes(&self, track: TrackId) -> Result<TrackBytes, StoreError> {

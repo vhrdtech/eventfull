@@ -107,6 +107,11 @@ pub(crate) struct PieceDefinitions {
 }
 
 impl KnownDefinitions {
+    /// About how many bytes the definitions take: those of a project file are shared with its index, and counted here too.
+    pub(crate) fn held_bytes(&self) -> usize {
+        crate::held_bytes::of_map_with(&self.known, |k| k.item.len() + size_of_val(&*k.tracks))
+    }
+
     /// None read yet, the last of equal copies to be taken.
     pub(crate) fn by_last() -> Self {
         Self { by_last: true, ..Self::default() }

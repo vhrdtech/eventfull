@@ -4,14 +4,17 @@
 //! layers is added to them (CORE-289).
 //!
 //! A track with a run still being written is built for each timeline: it grows with no entry of the project. The kept
-//! readers' set ([Readers](crate::parts::Readers)) holds what is kept, so a run let go there is let go here.
+//! readers' set ([Readers]) holds what is kept. A run closed there, as others needed its room, takes the tracks built of it
+//! with it, and their outlines stay ([crate::outline]); of a run that changed both go (CORE-291).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eventfull_core::{Layer, ProjectModel, PutsRevision, RunId, TouchedTracks, TrackId};
+use eventfull_core::{ClockSpan, Layer, ProjectModel, PutsRevision, RunId, TouchedTracks, TrackId};
 
 use crate::marks::Marks;
+use crate::opened_runs::Readers;
+use crate::outline::Outline;
 use crate::project::ProjectInner;
 use crate::store::Inner;
 use crate::sync::Mutex;
@@ -20,9 +23,6 @@ use crate::{Apart, LaneTrack};
 
 /// Most sets of kept-apart projects whose layers are kept: one per view, the least recently used goes first.
 const APARTS_MAX: usize = 4;
-
-/// Most runs the kept tracks of one timeline read in sum: past them a track is built for each timeline.
-const TRACK_RUNS_MAX: usize = 8192;
 
 /// Every lane's layers, oldest first; a lane that nothing touched is shared with the state before.
 pub(crate) type LaneLayers = BTreeMap<LaneTrack, Arc<Vec<Layer>>>;
@@ -72,16 +72,40 @@ pub(crate) struct LayersStamp {
     pub renewed: u64,
 }
 
-/// The tracks built of one state of the project.
+/// The tracks built of one state of the project, and what is known of them and their runs without an opened one.
 #[derive(Debug)]
 pub(crate) struct KeptTracks(Mutex<Built>);
 
+/// The ticks a run's items of a track take; None where it has none.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taken(pub Option<ClockSpan>);
+
+/// What is known of one run's items of a track, while it reads the same.
+#[derive(Debug, Clone, Copy, Default)]
+struct Extent {
+    /// The ticks they take ([Timeline::run_extent](crate::Timeline::run_extent)), once asked
+    taken: Option<Taken>,
+    /// How many of them are held for good ([Timeline::kept_items](crate::Timeline::kept_items)), once asked
+    items: Option<u64>,
+}
+
 #[derive(Debug, Default)]
 struct Built {
-    tracks: BTreeMap<LaneTrack, Arc<TimelineTrack>>,
-    /// Runs the tracks read, in sum
-    runs: usize,
+    /// Each with the bytes it takes; every run it holds is kept open by the store
+    tracks: BTreeMap<LaneTrack, (Arc<TimelineTrack>, usize)>,
+    /// The tracks by the opened runs they hold
+    holding: BTreeMap<RunId, BTreeSet<LaneTrack>>,
+    tracks_bytes: usize,
+    outlines: BTreeMap<LaneTrack, Arc<Outline>>,
+    extents: BTreeMap<(RunId, TrackId), Extent>,
+    /// The runs whose extents take in a backfill run, by that run
+    backfills: BTreeMap<RunId, RunId>,
+    /// What the outlines and the extents take
+    outlines_bytes: usize,
 }
+
+/// What the extent of a run's items of a track takes.
+const EXTENT_BYTES: usize = 2 * size_of::<((RunId, TrackId), Extent)>();
 
 impl KeptTracks {
     fn new(marks: Marks) -> Self {
@@ -94,24 +118,79 @@ impl KeptTracks {
 
     /// Part `lane` of a track as built before, when it is kept.
     pub(crate) fn get(&self, lane: LaneTrack) -> Option<Arc<TimelineTrack>> {
-        self.lock().tracks.get(&lane).cloned()
+        self.lock().tracks.get(&lane).map(|(t, _)| Arc::clone(t))
     }
 
-    /// Keep `track` as part `lane`, while the kept tracks read at most [TRACK_RUNS_MAX] runs.
-    pub(crate) fn put(&self, lane: LaneTrack, track: &Arc<TimelineTrack>) {
-        let of_track = track.reads().count();
-        let mut built = self.lock();
-        let runs = built.runs + of_track;
-        if runs <= TRACK_RUNS_MAX && built.tracks.insert(lane, Arc::clone(track)).is_none() {
-            built.runs = runs;
+    /// The outline of part `lane` of a track built before.
+    pub(crate) fn outline(&self, lane: LaneTrack) -> Option<Arc<Outline>> {
+        self.lock().outlines.get(&lane).cloned()
+    }
+
+    /// The ticks run `run`'s items of `track` take, where that is known.
+    pub(crate) fn extent(&self, run: RunId, track: TrackId) -> Option<Taken> {
+        self.lock().extents.get(&(run, track))?.taken
+    }
+
+    /// How many items of `track` run `run` holds for good, where that is known.
+    pub(crate) fn items(&self, run: RunId, track: TrackId) -> Option<u64> {
+        self.lock().extents.get(&(run, track))?.items
+    }
+
+    /// What the tracks take, then the outlines and the extents.
+    fn bytes(&self) -> (usize, usize) {
+        let built = self.lock();
+        (built.tracks_bytes, built.outlines_bytes)
+    }
+}
+
+impl Built {
+    /// Let part `lane` of a track go, and the opened runs it holds.
+    fn drop_track(&mut self, lane: LaneTrack) {
+        let Some((track, bytes)) = self.tracks.remove(&lane) else { return };
+        self.tracks_bytes -= bytes;
+        for (run, _) in track.opened() {
+            if let Some(lanes) = self.holding.get_mut(&run) {
+                lanes.remove(&lane);
+                if lanes.is_empty() {
+                    self.holding.remove(&run);
+                }
+            }
         }
     }
 
-    /// Let the tracks reading run `id` go.
-    fn let_go(&self, id: RunId) {
-        let mut built = self.lock();
-        built.tracks.retain(|_, t| !t.reads().any(|r| r == id));
-        built.runs = built.tracks.values().map(|t| t.reads().count()).sum();
+    /// Let the tracks that hold run `id` open go.
+    fn close(&mut self, id: RunId) {
+        for lane in self.holding.get(&id).cloned().unwrap_or_default() {
+            self.drop_track(lane);
+        }
+    }
+
+    /// Let all that is known of run `id` go.
+    fn let_go(&mut self, id: RunId) {
+        let gone: Vec<LaneTrack> = self.tracks.iter().filter(|(_, (t, _))| t.reads().any(|r| r == id)).map(|(lane, _)| *lane).collect();
+        for lane in gone {
+            self.drop_track(lane);
+        }
+        let bytes = &mut self.outlines_bytes;
+        self.outlines.retain(|_, o| {
+            let stays = !o.reads(id);
+            *bytes -= if stays { 0 } else { o.held_bytes() };
+            stays
+        });
+        let of = self.backfills.remove(&id);
+        self.extents.retain(|(run, _), _| {
+            let stays = *run != id && Some(*run) != of;
+            *bytes -= if stays { 0 } else { EXTENT_BYTES };
+            stays
+        });
+    }
+
+    /// What is known of the items of `of`, to be added to: none where `room` bytes are taken.
+    fn extent_of(&mut self, of: (RunId, TrackId), room: usize) -> Option<&mut Extent> {
+        if !self.extents.contains_key(&of) {
+            self.outlines_bytes += (room >= EXTENT_BYTES).then_some(EXTENT_BYTES)?;
+        }
+        Some(self.extents.entry(of).or_default())
     }
 }
 
@@ -125,9 +204,11 @@ struct Kept {
 }
 
 /// The layers and tracks a store keeps, the most recently used last.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct KeptTimelines {
     kept: Vec<Kept>,
+    /// Most bytes the tracks take, and as many the outlines and extents: what came first stays
+    bytes_max: usize,
     /// How often layers were made: what the tests count
     #[cfg(test)]
     pub made: u64,
@@ -137,6 +218,75 @@ pub(crate) struct KeptTimelines {
 }
 
 impl KeptTimelines {
+    /// None kept yet: the tracks take at most `bytes_max`, and as many their outlines with the extents.
+    pub(crate) fn new(bytes_max: usize) -> Self {
+        Self {
+            kept: Vec::new(),
+            bytes_max,
+            #[cfg(test)]
+            made: 0,
+            #[cfg(test)]
+            layers_made: 0,
+        }
+    }
+
+    /// What the tracks of every set take, then the outlines and the extents.
+    fn taken(&self) -> (usize, usize) {
+        let each = self.kept.iter().map(|k| k.tracks.bytes());
+        each.fold((0, 0), |(tracks, outlines), (t, o)| (tracks + t, outlines + o))
+    }
+
+    /// About how many bytes the tracks, the outlines and the extents take.
+    pub(crate) fn bytes(&self) -> usize {
+        let (tracks, outlines) = self.taken();
+        tracks + outlines
+    }
+
+    /// Keep in `kept` the outline of `track`, its part `lane`, and the track itself where `may_hold` says that the store keeps
+    /// the runs it holds open, each while those kept leave room.
+    pub(crate) fn put_track(&self, kept: &KeptTracks, (lane, track): (LaneTrack, &Arc<TimelineTrack>), may_hold: bool) {
+        let (tracks, outlines) = self.taken();
+        let (outline, track_bytes) = (track.outline(), track.held_bytes());
+        let outline_bytes = outline.held_bytes();
+        let mut built = kept.lock();
+        if outlines + outline_bytes <= self.bytes_max && !built.outlines.contains_key(&lane) {
+            built.outlines.insert(lane, Arc::clone(outline));
+            built.outlines_bytes += outline_bytes;
+        }
+        if may_hold && tracks + track_bytes <= self.bytes_max && !built.tracks.contains_key(&lane) {
+            for (run, _) in track.opened() {
+                built.holding.entry(run).or_default().insert(lane);
+            }
+            built.tracks.insert(lane, (Arc::clone(track), track_bytes));
+            built.tracks_bytes += track_bytes;
+        }
+    }
+
+    /// Keep in `kept` the ticks `span` that the items of `of` take, a run read with its backfill runs `backfills`.
+    pub(crate) fn put_extent(&self, kept: &KeptTracks, (of, backfills): ((RunId, TrackId), &[RunId]), span: Option<ClockSpan>) {
+        self.add_extent(kept, (of, backfills), |e| e.taken = Some(Taken(span)));
+    }
+
+    /// Keep in `kept` how many items of `of` are held for good, as [Self::put_extent].
+    pub(crate) fn put_items(&self, kept: &KeptTracks, (of, backfills): ((RunId, TrackId), &[RunId]), items: u64) {
+        self.add_extent(kept, (of, backfills), |e| e.items = Some(items));
+    }
+
+    fn add_extent(&self, kept: &KeptTracks, (of, backfills): ((RunId, TrackId), &[RunId]), add: impl FnOnce(&mut Extent)) {
+        let room = self.bytes_max.saturating_sub(self.taken().1);
+        let mut built = kept.lock();
+        let Some(extent) = built.extent_of(of, room) else { return };
+        add(extent);
+        built.backfills.extend(backfills.iter().map(|b| (*b, of.0)));
+    }
+
+    /// Let the tracks that hold run `id` open go, as the store closes it: what is known of it stays.
+    pub(crate) fn close(&mut self, id: RunId) {
+        for k in &self.kept {
+            k.tracks.lock().close(id);
+        }
+    }
+
     /// The layers and tracks kept for `apart` as of `stamp`.
     fn get(&mut self, apart: &Apart, stamp: &LayersStamp) -> Option<(Arc<LaneLayers>, Arc<KeptTracks>)> {
         let at = self.kept.iter().position(|k| k.apart == *apart && k.stamp == *stamp)?;
@@ -179,16 +329,25 @@ impl KeptTimelines {
         (all, tracks)
     }
 
-    /// Let the tracks reading run `id` go.
+    /// Let all that is known of run `id` go: it changed.
     pub(crate) fn let_go(&mut self, id: RunId) {
         for k in &self.kept {
-            k.tracks.let_go(id);
+            k.tracks.lock().let_go(id);
         }
     }
 
     /// Let everything go.
     pub(crate) fn clear(&mut self) {
         self.kept.clear();
+    }
+}
+
+impl Readers {
+    /// Keep `track`, built as part `lane`, in `kept`: whole where every run it holds is kept open, else its outline alone. A
+    /// run the store let go of meanwhile would stay open for the track, in no count.
+    pub(crate) fn keep_track(&self, kept: &KeptTracks, lane: LaneTrack, track: &Arc<TimelineTrack>) {
+        let may_hold = track.opened().all(|(run, index)| self.is_kept(run, index));
+        self.timelines.put_track(kept, (lane, track), may_hold);
     }
 }
 

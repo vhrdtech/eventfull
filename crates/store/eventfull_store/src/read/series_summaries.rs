@@ -259,6 +259,11 @@ pub(super) struct SeriesBlocks {
 }
 
 impl SeriesBlocks {
+    /// Bytes of the blocks kept.
+    pub(super) fn held_bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Keep only the blocks of the pieces `held` is true of: the others were dropped from the chain.
     pub(super) fn retain_pieces(&mut self, held: impl Fn(usize) -> bool) {
         self.kept.retain(|(p, _), _| held(*p));

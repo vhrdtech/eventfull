@@ -221,10 +221,10 @@ impl Timeline {
 
     /// [Self::stale] of what reads, bytes that are away taken for none.
     fn stale_as_read(&self, track: TrackId) -> Result<Vec<StaleInput>, StoreError> {
-        let t = self.track(track)?;
+        let t = self.outline(track)?;
         let mut out = Vec::new();
-        for run in t.current() {
-            let Some(record) = t.run_at(run).and_then(|r| r.record.clone()) else {
+        for &run in t.current() {
+            let Some(record) = t.run(run).filter(|r| r.has_record).and_then(|_| self.inner().record_of(run)) else {
                 continue;
             };
             let noted = self.noted_reads(run);
@@ -238,7 +238,7 @@ impl Timeline {
                         out.push(stale(Stale::NoPointer));
                         continue;
                     }
-                    let tj = self.track(j)?;
+                    let tj = self.outline(j)?;
                     let mut placed = None;
                     let range = if let Some(r) = read.range.map(|r| self.names().span(input.run, r)) {
                         if shows_itself {
@@ -275,9 +275,9 @@ impl Timeline {
                         if shows_itself {
                             continue;
                         }
-                        let extent = match tj.run_at(input.run) {
-                            Some(a) => a.extent(),
-                            None => self.run_track(input.run, j)?.run_at(input.run).and_then(|a| a.extent()),
+                        let extent = match tj.run(input.run) {
+                            Some(a) => a.extent,
+                            None => self.run_extent(input.run, j)?.map(|r| r.span),
                         };
                         match extent {
                             Some(span) => span,

@@ -31,6 +31,7 @@ use super::events::LeafNode;
 use super::pyramid::{Pyramid, level_shift};
 use super::segmented::Segmented;
 use crate::error::{Refused, StoreError};
+use crate::held_bytes::of_list;
 use crate::keep_hole::Gone;
 use crate::marks::Marks;
 use crate::read::group_sums::ChunkSums;
@@ -95,6 +96,11 @@ pub(crate) struct LeafNodes {
 }
 
 impl LeafNodes {
+    /// About how many bytes the nodes take.
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.nodes.held_bytes() + self.pyramid.held_bytes()
+    }
+
     /// Past the last item of `n` when it may follow the nodes kept: it holds an item, its ordinals can be, and it
     /// starts at or after the last one's end.
     fn may_follow(&self, n: &LeafNode) -> Option<u64> {
@@ -317,6 +323,12 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
+    /// About how many bytes it takes; the verdicts are the store's.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let lists = self.entries.held_bytes() + self.given.held_bytes() + self.held.held_bytes() + self.bytes.held_bytes();
+        lists + self.largest.held_bytes() + of_list(&self.gaps) + self.nodes.held_bytes() + self.cells.held_bytes() + of_list(&self.view)
+    }
+
     /// An empty directory, its chunks' verdicts in `verdicts`.
     pub(crate) fn new(verdicts: Arc<TrackVerdicts>) -> Self {
         Self {

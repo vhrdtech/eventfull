@@ -887,7 +887,7 @@ impl Inner {
             return Arc::clone(ids);
         }
         let Some(record) = self.record_of(run) else { return Arc::from([]) };
-        let ids: Arc<[RunId]> = crate::timeline::backfill_ids(run, record).into();
+        let ids: Arc<[RunId]> = crate::timeline::backfill_ids(run, &record).into();
         self.late_kept().ids.insert(run, Arc::clone(&ids));
         ids
     }

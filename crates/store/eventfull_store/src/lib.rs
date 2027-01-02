@@ -40,6 +40,7 @@ mod gone_pieces;
 mod grid_tiles;
 mod grid_writer;
 pub mod head;
+mod held_bytes;
 mod held_open;
 mod held_pieces;
 mod hidden;
@@ -66,10 +67,12 @@ pub mod notify;
 #[cfg(feature = "fakes")]
 mod op_log;
 mod open_series;
+mod opened_runs;
 mod opener;
 pub mod origin;
+pub(crate) mod outline;
 mod overview;
-pub(crate) mod parts;
+mod parts;
 pub mod paths;
 mod piece_place;
 mod pieces_writer;
@@ -166,9 +169,9 @@ pub use needs::{KnownNeeds, NeedsRefused};
 #[cfg(feature = "fakes")]
 pub use op_log::{FileOp, Loses, OpLog};
 pub use open_series::OpenSeries;
+pub use opened_runs::{KeptRuns, OPENED_RUNS_BYTES_DEFAULT, RUN_FACTS_BYTES_DEFAULT};
 pub use opener::{Came, OpenedRun, RunOpener};
 pub use overview::{OverviewRead, OverviewSpan};
-pub use parts::RUN_READERS_MAX;
 pub use paths::{
     PathChange, PathEntry, PathPage, PathReads, PathStep, PathTrail, PathType, PathTypeRefused, PathValueType, PathWatch, RootTypes,
     StoredPathVersion,

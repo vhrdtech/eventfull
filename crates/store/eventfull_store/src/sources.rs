@@ -10,8 +10,8 @@ use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 use logweaver_marks::event;
 use ww_tape::ByteSource;
@@ -914,14 +914,35 @@ impl ByteSource for PieceFile {
     }
 }
 
+/// The files of an [OpenFiles].
+#[derive(Debug, Default)]
+struct OpenSet {
+    /// Those kept open, the least recently read first
+    kept: VecDeque<(PathBuf, Arc<PieceFile>)>,
+    /// Every file opened through the set that somebody may hold still: each run read from a project file holds it
+    held: Vec<(PathBuf, Weak<PieceFile>)>,
+}
+
+impl OpenSet {
+    /// Keep `file` of `path`, taking out the least recently read past `max`, for the caller to close outside the lock.
+    fn keep(&mut self, path: &Path, file: &Arc<PieceFile>, max: usize) -> Option<(PathBuf, Arc<PieceFile>)> {
+        // another thread may have filled the set meanwhile
+        let evicted = if self.kept.len() >= max { self.kept.pop_front() } else { None };
+        self.kept.push_back((path.to_path_buf(), Arc::clone(file)));
+        evicted
+    }
+}
+
 /// A bounded set of open piece files, the least recently read closed first; shared by the chains of a run.
+///
+/// A file closed here that a reader still holds is open once: who asks for it next shares the reader's, while it is the file
+/// at its path (never where files have no identity). So the runs read from one project file hold one open file of it together, however many they are.
 #[derive(Debug)]
 pub struct OpenFiles {
     /// Where the files lie
     through: Arc<dyn StoreFiles>,
     max_open: usize,
-    /// Least recently read first
-    open: Mutex<VecDeque<(PathBuf, Arc<PieceFile>)>>,
+    open: Mutex<OpenSet>,
     live: Arc<AtomicUsize>,
     peak: AtomicUsize,
 }
@@ -937,7 +958,7 @@ impl OpenFiles {
         Arc::new(Self {
             through: files,
             max_open: max_open.get(),
-            open: Mutex::new(marks.lock("open_files"), VecDeque::new()),
+            open: Mutex::new(marks.lock("open_files"), OpenSet::default()),
             live: Arc::new(AtomicUsize::new(0)),
             peak: AtomicUsize::new(0),
         })
@@ -983,31 +1004,46 @@ impl OpenFiles {
 
     /// [Self::get] with the error as the file layer gave it.
     pub(crate) fn get_fs(&self, path: &Path) -> Result<Arc<PieceFile>, FsError> {
-        let evicted = {
+        let (evicted, held) = {
             let mut open = self.lock();
-            if let Some(at) = open.iter().position(|(p, _)| p == path) {
-                let entry = open.remove(at).expect("the position was just found");
+            if let Some(at) = open.kept.iter().position(|(p, _)| p == path) {
+                let entry = open.kept.remove(at).expect("the position was just found");
                 let file = Arc::clone(&entry.1);
-                open.push_back(entry);
+                open.kept.push_back(entry);
                 drop(open);
                 self.marks().note(|| event!(Level::Trace, "store.files.hit"));
                 return Ok(file);
             }
+            let held = open.held.iter().filter(|(p, _)| p == path).find_map(|(_, f)| f.upgrade());
             // closed before the new one opens, so the bound holds at the peak too
-            if open.len() >= self.max_open { open.pop_front() } else { None }
+            let evicted = if open.kept.len() >= self.max_open {
+                open.kept.pop_front()
+            } else {
+                None
+            };
+            (evicted, held)
         };
         drop(evicted);
-        self.marks().note(|| event!(Level::Debug, "store.files.miss"));
-        let file = self.open_apart(path)?;
-        let evicted = {
+        let file = if let Some(file) = held.filter(|f| self.is_at(path, f)) {
+            self.marks().note(|| event!(Level::Trace, "store.files.hit"));
+            file
+        } else {
+            self.marks().note(|| event!(Level::Debug, "store.files.miss"));
+            let file = self.open_apart(path)?;
             let mut open = self.lock();
-            // another thread may have filled the set meanwhile
-            let evicted = if open.len() >= self.max_open { open.pop_front() } else { None };
-            open.push_back((path.to_path_buf(), Arc::clone(&file)));
-            evicted
+            open.held.retain(|(p, f)| p != path && f.strong_count() > 0);
+            open.held.push((path.to_path_buf(), Arc::downgrade(&file)));
+            file
         };
+        let evicted = self.lock().keep(path, &file, self.max_open);
         drop(evicted);
         Ok(file)
+    }
+
+    /// Whether `file`, opened as `path`, is the one there now.
+    fn is_at(&self, path: &Path, file: &PieceFile) -> bool {
+        let opened = file.source.stat().ok().and_then(|s| s.id);
+        opened.is_some() && self.through.stat(path).ok().and_then(|s| s.id) == opened
     }
 
     /// Ask another PC at once for what an opening of each stream file of `paths` reads first ([PieceFile::ask_ends]), of no
@@ -1043,15 +1079,15 @@ impl OpenFiles {
     /// is opened again rather than trusted. None when the file can't be looked at.
     pub(crate) fn look(&self, path: &Path, newest: bool) -> Option<PieceId> {
         let now = PieceId::of_open(path, &self.through.stat(path).ok()?, newest)?;
-        let kept = self.lock().iter().find(|(p, _)| p == path).map(|(_, f)| Arc::clone(f));
+        let kept = self.lock().kept.iter().find(|(p, _)| p == path).map(|(_, f)| Arc::clone(f));
         if let Some(kept) = kept
             && !kept.source.stat().is_ok_and(|s| now.is_file(&s))
         {
             let mut gone = None;
             {
                 let mut open = self.lock();
-                if let Some(at) = open.iter().position(|(_, f)| Arc::ptr_eq(f, &kept)) {
-                    gone = open.remove(at);
+                if let Some(at) = open.kept.iter().position(|(_, f)| Arc::ptr_eq(f, &kept)) {
+                    gone = open.kept.remove(at);
                 }
             }
             drop(gone);
@@ -1064,14 +1100,15 @@ impl OpenFiles {
     pub(crate) fn forget(&self, path: &Path) {
         let gone: Vec<_> = {
             let mut open = self.lock();
-            let gone = open.iter().filter(|(p, _)| p == path).cloned().collect();
-            open.retain(|(p, _)| p != path);
+            let gone = open.kept.iter().filter(|(p, _)| p == path).cloned().collect();
+            open.kept.retain(|(p, _)| p != path);
+            open.held.retain(|(p, _)| p != path);
             gone
         };
         drop(gone);
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(PathBuf, Arc<PieceFile>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, OpenSet> {
         self.open.held("a reader that panicked holding the open files leaves them in no state to trust")
     }
 }
