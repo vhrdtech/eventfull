@@ -1,5 +1,6 @@
 //! Wire records of the types that hold a `String` or a `Vec`, which shrink_wrap describes in their borrowed form:
 //! [ClockDef] for a [Clock], [ClockMapDef] for a [ClockMap]. Reading one checks what the constructors check.
+//! [MomentDef] is the one form of each [Moment], which may hold its fraction in other numbers.
 
 use alloc::vec::Vec;
 
@@ -7,6 +8,8 @@ use shrink_wrap::prelude::*;
 
 use crate::clock::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Resolution};
 use crate::map::{ClockMap, MapError, MapSegment};
+use crate::moment::Moment;
+use crate::tick::Tick;
 
 /// A [Clock] on the wire: the fields of ww_tape's `ClockDef` but its file-local number.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
@@ -30,6 +33,41 @@ pub struct ClockMapDef<'i> {
     #[default = false]
     #[since = "w1.1"]
     pub one_way: bool,
+}
+
+/// A [Moment] on the wire: equal moments are written as equal bytes. The fraction is in lowest terms, `0 / 1` at a tick
+/// itself; one with a denominator of 0, not below 1 or not in lowest terms doesn't decode.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), validate = MomentDef::validate)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MomentDef {
+    /// The last tick at or before the moment.
+    tick: Tick,
+    /// The numerator of the fraction of a tick after it.
+    num: u128,
+    /// Its denominator.
+    den: u128,
+}
+
+impl MomentDef {
+    fn validate(&self) -> Result<(), shrink_wrap::Error> {
+        match Moment::new(self.tick, self.num, self.den) {
+            Ok(moment) if moment.fraction() == (self.num, self.den) => Ok(()),
+            _ => Err(shrink_wrap::Error::SubtypeOutOfRange),
+        }
+    }
+}
+
+impl From<Moment> for MomentDef {
+    fn from(moment: Moment) -> Self {
+        let (num, den) = moment.fraction();
+        Self { tick: moment.floor(), num, den }
+    }
+}
+
+impl From<MomentDef> for Moment {
+    fn from(def: MomentDef) -> Self {
+        Self::new(def.tick, def.num, def.den).expect("checked when read, and made of a moment otherwise")
+    }
 }
 
 /// The segments of a map record, borrowed or owned.

@@ -159,3 +159,75 @@ fn a_one_way_map_keeps_its_kind_on_the_wire() {
     let two_way = ClockMapDefOwned { one_way: false, ..def };
     assert!(ClockMapDefOwned::from_ww_bytes_owned(&two_way.to_ww_bytes_owned().expect("encodes")).is_err());
 }
+
+/// The fields of a moment without its rules.
+#[derive_shrink_wrap(borrowed, owned)]
+#[derive(Debug, PartialEq)]
+struct RawMoment {
+    tick: Tick,
+    num: u128,
+    den: u128,
+}
+
+fn bytes_of(moment: Moment) -> Vec<u8> {
+    let bytes = rt(&MomentDef::from(moment));
+    let back = MomentDef::from_ww_bytes_owned(&bytes).expect("decodes");
+    assert_eq!(Moment::from(back), moment);
+    bytes
+}
+
+#[test]
+fn equal_moments_have_one_encoding() {
+    let moment = |tick, num, den| Moment::new(Tick(tick), num, den).expect("below 1");
+    for m in [
+        moment(i64::MIN, 0, 1),
+        moment(-1, 1, 1000),
+        moment(i64::MAX, u128::MAX - 1, u128::MAX),
+    ] {
+        assert_eq!(bytes_of(m).len(), 41, "the numbers, and the length of the tick");
+    }
+    let half = bytes_of(moment(7, 1, 2));
+    assert_eq!(half, bytes_of(moment(7, 500, 1000)));
+    assert_eq!(half, rt(&RawMoment { tick: Tick(7), num: 1, den: 2 }));
+    // the clamping conversion keeps 500/1000 as it comes
+    let to_slow = MapSegment::new(Tick(0), None, Tick(0), Ratio64::new(1, 1000).expect("positive"), 0).expect("not empty");
+    assert_eq!(half, bytes_of(Moment::at(Tick(7500)).along_clamped(&to_slow)));
+    assert_eq!(bytes_of(Moment::at(Tick(7))), rt(&RawMoment { tick: Tick(7), num: 0, den: 1 }));
+}
+
+#[test]
+fn a_bad_fraction_does_not_decode() {
+    for (num, den) in [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (3, 2),
+        (u128::MAX, u128::MAX),
+        (0, 2),
+        (2, 4),
+        (3 << 100, 9 << 100),
+    ] {
+        let bytes = RawMoment { tick: Tick(0), num, den }.to_ww_bytes_owned().expect("encodes");
+        assert!(MomentDef::from_ww_bytes_owned(&bytes).is_err(), "{num} / {den}");
+        assert!(MomentDef::from_ww_bytes(&bytes).is_err(), "{num} / {den}, borrowed");
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn hostile_bytes_of_a_moment_never_panic(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64), num in 0_u128..8, den in 0_u128..8, at in 0_usize..41, bit in 0_u8..8) {
+        // any bytes, and a small fraction, good or bad, with one bit turned
+        let mut turned = RawMoment { tick: Tick(-3), num, den }.to_ww_bytes_owned().expect("encodes");
+        if let Some(byte) = turned.get_mut(at) {
+            *byte ^= 1 << bit;
+        }
+        for bytes in [bytes, turned] {
+            if let Ok(def) = MomentDef::from_ww_bytes_owned(&bytes) {
+                let moment = Moment::from(def);
+                let (num, den) = moment.fraction();
+                proptest::prop_assert!(num < den);
+                proptest::prop_assert_eq!(MomentDef::from(moment), def, "what was read is the one form");
+            }
+        }
+    }
+}

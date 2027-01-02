@@ -260,6 +260,8 @@ pub enum ConvertError {
     },
     /// The image leaves `i64`.
     Overflow,
+    /// The map is one-way: nothing converts back.
+    OneWay,
 }
 
 impl fmt::Display for ConvertError {
@@ -270,6 +272,7 @@ impl fmt::Display for ConvertError {
             }
             Self::Unmapped { tick } => write!(f, "tick {} is not mapped", tick.0),
             Self::Overflow => f.write_str("mapped tick leaves i64"),
+            Self::OneWay => f.write_str("a one-way map converts nothing back"),
         }
     }
 }
