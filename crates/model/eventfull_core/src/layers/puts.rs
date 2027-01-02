@@ -14,9 +14,20 @@ use crate::entry::FactRef;
 use crate::ids::{RunId, TrackId};
 use crate::model::{PutState, facts_of};
 
+/// How often the puts and pins of one model had changed at some moment.
+///
+/// It says nothing of another model, be it a copy or one made of the same state: each counts its own changes.
+#[derive(Debug, Clone)]
+pub struct PutsRevision {
+    of: Arc<()>,
+    count: u64,
+}
+
 /// The puts showing at least one track, by entry, read as a map of them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Puts {
+    /// Which puts these are: what their revisions are told apart by
+    id: Arc<()>,
     puts: BTreeMap<FactRef, PutState>,
     /// What is kept of each track that some put shows.
     on: BTreeMap<TrackId, OnTrack>,
@@ -154,6 +165,20 @@ impl Order {
     }
 }
 
+/// A copy goes its own way, so it is told apart from the puts it is of.
+impl Clone for Puts {
+    fn clone(&self) -> Self {
+        let Self { id: _, puts, on, revision, let_go } = self;
+        Self {
+            id: Arc::default(),
+            puts: puts.clone(),
+            on: on.clone(),
+            revision: *revision,
+            let_go: *let_go,
+        }
+    }
+}
+
 impl Puts {
     /// Count a change of a put or a pin.
     fn next(&mut self) -> u64 {
@@ -162,8 +187,8 @@ impl Puts {
     }
 
     /// How often a put or a pin changed.
-    pub(super) fn revision(&self) -> u64 {
-        self.revision
+    pub(super) fn revision(&self) -> PutsRevision {
+        PutsRevision { of: Arc::clone(&self.id), count: self.revision }
     }
 
     /// The tracks that some put shows.
@@ -185,8 +210,13 @@ impl Puts {
         })
     }
 
-    /// The puts that came on top of `track`'s after `revision`, oldest first; None when anything else about them changed.
-    pub(super) fn came_on_top(&self, track: TrackId, revision: u64) -> Option<&[Shown]> {
+    /// The puts that came on top of `track`'s after `since`, oldest first; None when anything else about them changed, or `since` is of
+    /// other puts.
+    pub(super) fn came_on_top(&self, track: TrackId, since: &PutsRevision) -> Option<&[Shown]> {
+        if !Arc::ptr_eq(&self.id, &since.of) {
+            return None;
+        }
+        let revision = since.count;
         let on = self.on.get(&track)?;
         if self.let_go > revision || on.changed() > revision {
             return None;

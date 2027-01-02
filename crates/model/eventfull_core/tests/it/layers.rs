@@ -258,7 +258,7 @@ proptest! {
         let mut made = Made::new();
         let mut withdrawn = Vec::new();
         // what each track showed when it was asked last, as one who keeps it has it
-        let mut kept: BTreeMap<TrackId, (u64, Vec<eventfull_core::Layer>)> = BTreeMap::new();
+        let mut kept: BTreeMap<TrackId, (PutsRevision, Vec<eventfull_core::Layer>)> = BTreeMap::new();
         for (n, step) in steps.into_iter().enumerate() {
             match step {
                 Step::Put { run, tracks, range, over, wall } => {
@@ -294,7 +294,7 @@ proptest! {
                 let shown: Vec<Plain> = plain(&made, &model.state, t).into_iter().filter(|(_, _, hidden)| hidden.is_none()).collect();
                 prop_assert_eq!(got, shown, "track {:?} after step {}", t, n);
                 if let Some((revision, mut had)) = kept.remove(&t)
-                    && let Some(more) = model.layers_on_top(t, revision)
+                    && let Some(more) = model.layers_on_top(t, &revision)
                 {
                     had.extend(more);
                     prop_assert_eq!(&had, &layers, "track {:?} gone on after step {}", t, n);
@@ -315,8 +315,9 @@ proptest! {
 fn a_put_on_top_is_one_layer_more() {
     let mut model = begun();
     let [track, other, ..] = TRACKS;
-    let on_top =
-        |model: &ProjectModel, since| model.layers_on_top(track, since).map(|l| l.iter().filter_map(|l| l.put()).collect::<Vec<_>>());
+    let on_top = |model: &ProjectModel, since: &PutsRevision| {
+        model.layers_on_top(track, since).map(|l| l.iter().filter_map(|l| l.put()).collect::<Vec<_>>())
+    };
     for n in 0..20 {
         let over = model.put_tops(track);
         put(&mut model, n, 1, &[track], Some(ranged(n)), over);
@@ -325,18 +326,21 @@ fn a_put_on_top_is_one_layer_more() {
     let since = model.puts_revision();
     let over = model.put_tops(track);
     let first = put(&mut model, 30, 2, &[track], Some(ranged(30)), over.clone());
-    assert_eq!(on_top(&model, since), Some(vec![first]));
+    assert_eq!(on_top(&model, &since), Some(vec![first]));
     put(&mut model, 31, 2, &[other], None, Vec::new());
-    assert_eq!(on_top(&model, since), Some(vec![first]), "another track's put is none of this one's");
-    assert_eq!(on_top(&model, model.puts_revision()), Some(Vec::new()));
+    assert_eq!(on_top(&model, &since), Some(vec![first]), "another track's put is none of this one's");
+    assert_eq!(on_top(&model, &model.puts_revision()), Some(Vec::new()));
+    for other in [model.clone(), model.compacted()] {
+        assert_eq!(on_top(&other, &since), None, "another model's changes are counted apart");
+    }
 
     let since = model.puts_revision();
     put(&mut model, 32, 3, &[track], Some(ranged(32)), over);
-    assert_eq!(on_top(&model, since), None, "beside the newest: both are concurrent now");
+    assert_eq!(on_top(&model, &since), None, "beside the newest: both are concurrent now");
     model.layers(track);
     let since = model.puts_revision();
     let over = model.put_tops(track);
     let whole = put(&mut model, 33, 3, &[track], None, over);
-    assert_eq!(on_top(&model, since), None, "it hides those below");
+    assert_eq!(on_top(&model, &since), None, "it hides those below");
     assert_eq!(model.layers(track).iter().filter_map(|l| l.put()).collect::<Vec<_>>(), [whole]);
 }

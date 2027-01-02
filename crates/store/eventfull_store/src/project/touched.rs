@@ -95,6 +95,9 @@ impl TouchedLog {
 
 impl ProjectInner {
     /// The version moves on by a change that touched `touched`, whose memory-only tracks are found here: no entry names one.
+    ///
+    /// Of a change of the model it is called with the model's lock held, so that who reads the version under that lock reads the
+    /// one of the model they see.
     pub(super) fn note_touched(&self, touched: Touched) {
         let Touched { mut tracks, runs } = touched;
         if !runs.is_empty() {

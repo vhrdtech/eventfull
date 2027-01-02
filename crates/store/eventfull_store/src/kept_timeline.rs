@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eventfull_core::{Layer, ProjectModel, RunId, TouchedTracks, TrackId};
+use eventfull_core::{Layer, ProjectModel, PutsRevision, RunId, TouchedTracks, TrackId};
 
 use crate::marks::Marks;
 use crate::project::ProjectInner;
@@ -34,12 +34,12 @@ pub(crate) struct ProjectStamp {
     pub memory: BTreeMap<TrackId, BTreeSet<RunId>>,
 }
 
-/// The layers of one project as of `stamp`.
+/// The layers of one project as of `stamp`: its version, its layers and their revision are of one moment.
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectLayers {
     pub stamp: ProjectStamp,
     /// [ProjectModel::puts_revision](eventfull_core::ProjectModel::puts_revision) as they were taken
-    pub revision: u64,
+    pub revision: PutsRevision,
     pub layers: Arc<LaneLayers>,
 }
 
@@ -320,37 +320,39 @@ impl ProjectInner {
         }
     }
 
-    /// Every layer for `apart`, taken after `stamp`.
+    /// Every layer for `apart` as of now, with the memory-only tracks of `stamp`.
     pub(crate) fn layers_as_of(&self, apart: &Apart, stamp: &ProjectStamp) -> ProjectLayers {
         self.with_model(|model| {
             let tracks: BTreeSet<TrackId> = model.shown_tracks().into_iter().chain(stamp.memory.keys().copied()).collect();
             ProjectLayers {
-                stamp: stamp.clone(),
+                stamp: ProjectStamp { version: self.applied_version(), memory: stamp.memory.clone() },
                 revision: model.puts_revision(),
                 layers: Arc::new(tracks.into_iter().flat_map(|t| lanes_of(model, t, apart, stamp)).collect()),
             }
         })
     }
 
-    /// Bring `kept` to `stamp`: the tracks touched since are made again, and a put on top of one is added to it. The lanes
-    /// changed leave `all`, which shares their lists. None when every track may be touched: all is to be made anew.
+    /// Bring `kept` to now, with the memory-only tracks of `stamp`: the tracks touched since are made again, and a put on top of
+    /// one is added to it. Entries made after `stamp` was taken are of it: the version is read with the model. The lanes changed
+    /// leave `all`, which shares their lists. None when every track may be touched: all is to be made anew.
     fn take_touched(&self, kept: &mut ProjectLayers, apart: &Apart, stamp: &ProjectStamp, all: &mut Arc<LaneLayers>) -> Option<Remade> {
         let mut remade = Remade::default();
         if kept.stamp == *stamp {
             return Some(remade);
         }
-        let TouchedTracks::Named(mut tracks) = self.touched_since(kept.stamp.version, stamp.version) else {
-            return None;
-        };
         let (was, now) = (&kept.stamp.memory, &stamp.memory);
-        tracks.extend(was.iter().filter(|(t, runs)| now.get(t) != Some(runs)).map(|(t, _)| *t));
-        tracks.extend(now.keys().filter(|t| !was.contains_key(t)));
         let of_memory = |t: TrackId| was.contains_key(&t) || now.contains_key(&t);
-        let lists = Arc::make_mut(&mut kept.layers);
-        let was_at = kept.revision;
-        self.with_model(|model| {
+        let was_at = kept.revision.clone();
+        let version = self.with_model(|model| {
+            let version = self.applied_version();
+            let TouchedTracks::Named(mut tracks) = self.touched_since(kept.stamp.version, version) else {
+                return None;
+            };
+            tracks.extend(was.iter().filter(|(t, runs)| now.get(t) != Some(runs)).map(|(t, _)| *t));
+            tracks.extend(now.keys().filter(|t| !was.contains_key(t)));
+            let lists = Arc::make_mut(&mut kept.layers);
             for &track in &tracks {
-                if let Some(more) = model.layers_on_top(track, was_at).filter(|_| !of_memory(track)) {
+                if let Some(more) = model.layers_on_top(track, &was_at).filter(|_| !of_memory(track)) {
                     for layer in more {
                         let lane = LaneTrack::of_layer(track, &layer, apart);
                         if remade.lanes.insert(lane) && all.contains_key(&lane) {
@@ -374,8 +376,9 @@ impl ProjectInner {
                 }
             }
             kept.revision = model.puts_revision();
-        });
-        kept.stamp = stamp.clone();
+            Some(version)
+        })?;
+        kept.stamp = ProjectStamp { version, memory: stamp.memory.clone() };
         Some(remade)
     }
 }
@@ -401,4 +404,144 @@ fn lanes_of(model: &ProjectModel, track: TrackId, apart: &Apart, stamp: &Project
 fn list(mut layers: Vec<Layer>) -> Arc<Vec<Layer>> {
     layers.shrink_to_fit();
     Arc::new(layers)
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::ClockSpan;
+    use eventfull_time::{ClockKey, Tick, TickSpan};
+
+    use super::*;
+    use crate::store::tests::{instants_track, live_writer};
+    use crate::{Aborted, CloseAs, RunOptions, Storage, Store, StoreOptions};
+
+    /// A closed run with tracks `rx` and `tx`.
+    fn run_of_two(store: &Store, nonce: u64) -> (RunId, [TrackId; 2]) {
+        run_of_two_in(store, RunOptions { nonce, ..RunOptions::deterministic() })
+    }
+
+    fn run_of_two_in(store: &Store, options: RunOptions) -> (RunId, [TrackId; 2]) {
+        let (mut writer, rx) = live_writer(store, options);
+        let tx = writer.add_events_track(&instants_track(2, "tx")).expect("track");
+        let tracks = [rx.borrow().id(), tx.id()];
+        drop((rx, tx));
+        (writer.close(CloseAs::Closed).expect("closed").id, tracks)
+    }
+
+    /// Put `run` on `track` over a stretch of its own, the `n`th.
+    fn put(store: &Store, run: RunId, track: TrackId, n: i64) {
+        let span = TickSpan::new(Tick(n * 10), Tick(n * 10 + 5)).expect("a span");
+        store.put(run, &[track], Some(ClockSpan { clock: ClockKey(1), span }), Aborted::Allow).expect("put");
+    }
+
+    /// The layers kept are those made from nothing.
+    fn assert_as_from_nothing(store: &Store, what: &str) {
+        let inner = &store.inner;
+        let made = inner.layers_anew(&Apart::new(), &inner.layers_stamp()).0.all;
+        assert_eq!(*inner.kept_layers(&Apart::new()).0, *made, "{what}");
+    }
+
+    /// A question takes its stamp, and entries come before it has the model: what they put is shown, once each.
+    #[test]
+    fn a_put_between_the_stamp_and_the_model_is_shown_once() {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
+        let (run, [a, b]) = run_of_two(&store, 1);
+        let apart = Apart::new();
+        // puts there when the layers are first kept, those before the stamp, and those after it
+        for (there, before, after) in [
+            (0, vec![a], vec![b]),
+            (1, vec![a], vec![b]),
+            (2, vec![a], vec![a, b, a]),
+            (1, vec![a, a], vec![b, b]),
+        ] {
+            for n in 0..there {
+                put(&store, run, a, n);
+                put(&store, run, b, n);
+            }
+            let inner = store.project().inner();
+            let mut kept = inner.layers_as_of(&apart, &inner.layers_stamp());
+            for (n, track) in (10..).zip(&before) {
+                put(&store, run, *track, n);
+            }
+            let stamp = inner.layers_stamp();
+            for (n, track) in (20..).zip(&after) {
+                put(&store, run, *track, n);
+            }
+            for stamp in [stamp, inner.layers_stamp()] {
+                assert!(inner.take_touched(&mut kept, &apart, &stamp, &mut Arc::default()).is_some(), "gone on with");
+            }
+            let made = inner.layers_as_of(&apart, &inner.layers_stamp());
+            assert_eq!(kept.layers, made.layers, "{there} there, {before:?} before the stamp, {after:?} after");
+        }
+    }
+
+    /// A question of the entries before a gathered file's slots reads them, and the model they make takes the place of the one
+    /// opened: layers kept of either are gone on with as the state is.
+    #[test]
+    fn layers_kept_go_on_when_the_entries_are_read_again() {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut options = StoreOptions::deterministic();
+        options.project.gather = crate::GatherOptions {
+            bytes_min: exact_units::Bytes::new(0),
+            times_min: 0,
+            ..Default::default()
+        };
+        let path = root.path().join("p.wwt");
+        let store = Store::open(&path, options.clone()).expect("store");
+        let (run, [a, b]) = run_of_two(&store, 1);
+        for n in 0..5 {
+            put(&store, run, a, n);
+            put(&store, run, b, n);
+        }
+        store.close().expect("closed");
+        drop(store);
+        let store = Store::open(&path, options).expect("store");
+        let swapped = |swap: &dyn Fn(), n: i64| {
+            // changes that the state keeps nothing of: a model made of the state alone counts fewer
+            for _ in 0..10 {
+                put(&store, run, a, n);
+                store.undo().expect("undone");
+            }
+            assert_as_from_nothing(&store, "kept");
+            swap();
+            put(&store, run, a, n);
+            assert_as_from_nothing(&store, "a put after the model was replaced");
+            put(&store, run, b, n);
+            assert_as_from_nothing(&store, "a put on the other track");
+        };
+        let is_from_slots = || store.project().inner().with_model(ProjectModel::starts_from_slots);
+        assert!(is_from_slots(), "opened from the slots");
+        swapped(&|| _ = store.project().undo_next(), 10);
+        assert!(!is_from_slots(), "the entries were read");
+        swapped(&|| store.project().inner().end_undo().expect("ended"), 20);
+    }
+
+    /// Entries made beside a thread that asks leave it, once it asks after them, with the layers made from nothing.
+    #[test]
+    fn layers_asked_for_beside_a_writer_miss_no_put() {
+        const PUTS: i64 = 200;
+        let root = tempfile::tempdir().expect("scratch");
+        let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
+        let unsaved = Storage::Unsaved { bytes_max: 1 << 20 };
+        let (saved, [a, b]) = run_of_two(&store, 1);
+        let (unsaved, _) = run_of_two_in(&store, RunOptions { nonce: 2, storage: unsaved, ..RunOptions::deterministic() });
+        let store = Arc::new(store);
+        let writer = {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || {
+                for n in 0..PUTS {
+                    let track = if n % 3 == 0 { a } else { b };
+                    put(&store, if n % 2 == 0 { saved } else { unsaved }, track, n);
+                }
+            })
+        };
+        while !writer.is_finished() {
+            store.inner.kept_layers(&Apart::new());
+        }
+        writer.join().expect("the writer");
+        assert_as_from_nothing(&store, "after the writer's last put");
+        let layers = store.inner.kept_layers(&Apart::new()).0;
+        assert_eq!(layers.values().map(|l| l.len()).sum::<usize>(), 200, "each put is one layer");
+    }
 }

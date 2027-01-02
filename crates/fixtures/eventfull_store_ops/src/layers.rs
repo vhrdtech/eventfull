@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use eventfull_core::{Actor, ActorId, CallOwned, FactRef, Pin, ProjectId, PutOwned, RunId, TrackId, Unpin};
-use eventfull_store::{Aborted, Apart, CloseAs, Follow, LaneTrack, PreparedPut, ProjectOptions, SeriesChain, Storage};
+use eventfull_store::{Aborted, Apart, CloseAs, Follow, GatherOptions, LaneTrack, PreparedPut, ProjectOptions, SeriesChain, Storage};
 use eventfull_store::{Store, StoreError, StoreOptions, StoreWriter};
 use eventfull_time::{ClockSpan, Tick, TickSpan};
 
@@ -190,11 +190,24 @@ fn memory_track((number, clock): (u32, u32)) -> TrackDefOwned {
     }
 }
 
+/// Options of a store that gathers at every close: the next opening starts from slots, and an undo reads the entries before.
+fn gathering() -> StoreOptions {
+    let gather = GatherOptions {
+        bytes_min: exact_units::Bytes::new(0),
+        times_min: 0,
+        ..GatherOptions::default()
+    };
+    StoreOptions {
+        project: ProjectOptions { gather, ..ProjectOptions::deterministic() },
+        ..StoreOptions::deterministic()
+    }
+}
+
 /// Apply `ops` to a store; the first lane whose kept layers differ from those made from nothing after one of them.
 pub fn check_layers(ops: &[LayerOp]) -> Result<LayersSeen, LayersMismatch> {
     let dir = tempfile::tempdir().map_err(LayersMismatch::Scratch)?;
     let path = dir.path().join("p.wwt");
-    let store = Store::open(&path, StoreOptions::deterministic()).map_err(failed("open"))?;
+    let store = Store::open(&path, gathering()).map_err(failed("open"))?;
     // a deterministic project has id 0, as the one that refers to it: these have ids of their own, which no outcome rests on
     let own_id = ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() };
     let other = |name: &str| {
@@ -253,7 +266,7 @@ impl Check {
                 }
             }
             self.store.close().map_err(failed("close"))?;
-            self.store = Store::open(&self.path(), StoreOptions::deterministic()).map_err(failed("open again"))?;
+            self.store = Store::open(&self.path(), gathering()).map_err(failed("open again"))?;
             let held = self.store.project().state().runs;
             self.runs.retain(|(run, _)| held.contains_key(run));
             self.follower = follower(&self.path())?;

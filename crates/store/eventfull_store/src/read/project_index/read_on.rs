@@ -152,7 +152,7 @@ impl ByOwner {
 }
 
 impl Going {
-    /// For `index`, whose newest piece is `newest`; None where its definitions don't say whose each number is as a walk goes on.
+    /// For `index`, whose newest piece is `newest`.
     fn of(index: &ProjectIndex, newest: &Filed) -> Self {
         let mut going = Self {
             tracks: Owners::default(),

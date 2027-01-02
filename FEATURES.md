@@ -2170,14 +2170,16 @@ checked against the code on 3 Dec 2026.
     `READ_ON_BYTES_MAX` (64 MiB) of new bytes take one whole read, and so does an opening.
   - After an entry only the layers of the tracks it touched (`TouchedTracks`, CORE-286) are made again. A put over a track's
     newest layers is added on top of the order kept for the track; an undo, a withdrawal or a pin orders that track anew.
+    The version, the tracks touched and the puts' revision are read under one lock, and a revision (`PutsRevision`) holds for
+    the model it was read from alone: an entry made meanwhile, or a model put in another's place, loses no put.
   - A put keeps the clock each run below counts, as a store keeps 256 runs open.
   - 📋 What still grows with the runs, in memory alone: a close makes the clock names of all runs anew (`ClockNames::of`), and a put
     looks at each layer below on its tracks.
   - Where: `eventfull_store/src/read/project_index/read_on.rs`, `kept_timeline.rs`, `store.rs` (`layer_clock_key`),
     `eventfull_core/src/layers/puts.rs`. Measured by `eventfull_benchmarks`'s `many-runs`.
-  - Tested: `rounds_tests.rs` (bytes read and layers made at 50 and 400 runs), `project_index/read_on_tests.rs` (random
-    histories and damage against a whole read), `eventfull_store_ops/src/layers.rs` (random entries against layers made from
-    nothing), `eventfull_core/tests/it/layers.rs`.
+  - Tested: `kept_timeline.rs` (puts beside a question, a model replaced), `rounds_tests.rs` (bytes read and layers made at 50
+    and 400 runs), `project_index/read_on_tests.rs` (random histories and damage against a whole read),
+    `eventfull_store_ops/src/layers.rs` (random entries against layers made from nothing), `eventfull_core/tests/it/layers.rs`.
 - ✅ **CORE-288 lane-items-with-stamps**
   - `Store::lane_items` answers one question for the items of up to 1,024 lanes over up to 1,024 ranges, at one version of the
     project that the answer names: layers and late items merged, holes told, as `Timeline::lane` gives them.

@@ -17,7 +17,7 @@ mod put_order;
 mod puts;
 
 use puts::Order;
-pub use puts::Puts;
+pub use puts::{Puts, PutsRevision};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -194,15 +194,15 @@ impl ProjectModel {
     }
 
     /// How often a put or a pin of this project changed: what [Self::layers_on_top] is asked with later.
-    pub fn puts_revision(&self) -> u64 {
+    pub fn puts_revision(&self) -> PutsRevision {
         self.state.puts.revision()
     }
 
     /// The layers that came on top of those `track` showed at `revision` ([Self::puts_revision]), oldest first, when nothing
-    /// else about its own puts and pins changed since; None when it did, or a pin lies over them.
+    /// else about its own puts and pins changed since; None when it did, a pin lies over them, or `revision` is of another model.
     ///
     /// The bands beneath are not asked about: an entry that changes one touches every track ([TouchedTracks::All](crate::TouchedTracks)).
-    pub fn layers_on_top(&self, track: TrackId, revision: u64) -> Option<Vec<Layer>> {
+    pub fn layers_on_top(&self, track: TrackId, revision: &PutsRevision) -> Option<Vec<Layer>> {
         if !self.pin_layers(track).is_empty() {
             return None;
         }
