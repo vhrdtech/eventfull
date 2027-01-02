@@ -3,7 +3,7 @@
 //! The axis has no direction: positions are points "along" it from its start edge, and a painter turns them into
 //! x (time across) or y (time down) by [Orientation].
 
-use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Moment, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::exact::{Grid, Instant};
@@ -476,6 +476,11 @@ impl TimeAxis {
     /// The time from the anchor to tick `t` of `clock`, the axis' clock.
     pub fn offset_of(&self, clock: &Clock, t: Tick) -> Option<FloatSecs> {
         self.anchor.offset_of(clock, t)
+    }
+
+    /// The time from the anchor to the exact place `m` of `clock`, the axis' clock (TL-396).
+    pub fn offset_of_moment(&self, clock: &Clock, m: Moment) -> Option<FloatSecs> {
+        crate::moments::offset_of(self.anchor, clock, m)
     }
 
     /// The clock's exact unit.

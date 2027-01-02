@@ -104,6 +104,7 @@ pub mod lanes;
 mod late;
 mod layout;
 pub mod lineage;
+mod moments;
 pub mod no_data;
 pub mod numbers;
 pub mod overlay;
@@ -168,6 +169,7 @@ pub use layout::{
     GroupKeyOwned, LaneDef, LanePlace, LanePlaceOwned, LayerRef, Layout, LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef,
     OverlayDefOwned, PathGroup, PathGroupOwned, ROWS_SHOWN_DEFAULT, SavedWindow, ViewDef, ViewDefOwned,
 };
+pub use moments::{Exact, MomentSpan};
 pub use running::{Playhead, RunningPlay};
 pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};
