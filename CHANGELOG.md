@@ -58,6 +58,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane under a keep rule shows where its window ends; its head has a sign with the rule (TL-395).
 - `keep.just_happened` (Shift+K) and `keep.selection` keep data by hand, also from the selection's menu (TL-395).
 - `Timeline::keep_selection`, `keep_what_happened` and `let_kept_go` do it for a host; `TimelineResponse::edit` tells the entry (TL-395).
+- The bench `remote-look` measures one track, 60 lanes, pans, a live tail, steps and memory (CORE-247).
 - `Timeline::items_under_pointer` names the items under the pointer and says when a read is out (TL-364).
 - `GpuLanes::set_track_model` names a model for one track, so tracks of one label can differ (TL-390).
 - **Breaking:** `ModelAsk` has a `track` field; a host that builds one states it (TL-390).
