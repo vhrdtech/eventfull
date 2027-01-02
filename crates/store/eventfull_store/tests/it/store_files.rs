@@ -271,7 +271,7 @@ const NAME_THE_FILE_SYSTEM: [&str; 24] = [
     "straighten.rs",
     "stream_place.rs",
     "unsaved.rs",
-    "write.rs",
+    "write/mod.rs",
 ];
 /// What names it.
 const DIRECT: [&str; 11] = [

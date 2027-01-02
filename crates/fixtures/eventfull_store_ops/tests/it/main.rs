@@ -5,6 +5,7 @@ mod banks;
 mod dropping;
 mod keeps;
 mod lanes;
+mod layers;
 mod marks;
 mod model;
 mod seeds;

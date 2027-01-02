@@ -60,7 +60,7 @@ impl ToldLogs {
         let file = files.open(0)?;
         let _hold = file.hold();
         let index = match files.pinned_id(true) {
-            Some(id) => project_index::kept(&id, || ProjectIndex::read_file(&file))?,
+            Some(id) => project_index::kept(&id, true, || Ok(Arc::clone(&file)))?,
             None => Arc::new(ProjectIndex::read_file(&file)?),
         };
         let index = index.whole(&file)?;

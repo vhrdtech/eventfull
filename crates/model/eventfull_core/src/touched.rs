@@ -137,6 +137,9 @@ impl ProjectModel {
         let put = self.state.puts.range(facts_of(run)).flat_map(|(_, p)| &p.tracks);
         let pinned = self.state.pins.keys().filter(|(_, r)| *r == run).map(|(track, _)| track);
         let tracks: BTreeSet<TrackId> = held.chain(put).chain(pinned).copied().collect();
+        for track in &tracks {
+            self.state.puts.change(*track);
+        }
         self.tracks_aside.add(tracks);
     }
 }

@@ -240,6 +240,21 @@ fn pieces_of_a_two_way_map_are_its_inverse_image() {
     }
 }
 
+/// A clock of 1 fs ticks counts about 2 h 34 min: a longer view in nanoseconds ends past its last tick, and shows what the clock has.
+#[test]
+fn a_view_past_the_last_tick_of_a_fine_clock_shows_the_rest() {
+    let fine = ClockMap::new(A, B, vec![seg(0, None, 1_000, 1, 1_000_000, 0)]).expect("valid");
+    let day = 86_400_000_000_000;
+    let source = |q: TickSpan| fine.pieces(q).first().map(|p| p.source);
+    assert_eq!(source(span(0, day)), Some(span(0, i64::MAX)));
+    assert_eq!(source(span(2_000, day)), Some(span(1_000_000_000, i64::MAX)));
+    assert_eq!(source(span(day, 2 * day)), None, "all of it lies past the last tick");
+    let inverse = fine.inverse().expect("two-way");
+    for q in [span(0, day), span(2_000, day), span(day, 2 * day)] {
+        assert_eq!(inverse.image(q).hull, source(q), "{q:?}");
+    }
+}
+
 #[test]
 fn composing_with_a_one_way_map_is_one_way() {
     let edit = ClockMap::one_way(A, B, vec![seg(0, Some(10), 100, 1, 1, 0), seg(10, Some(20), 100, 1, 1, 0)]).expect("valid");
