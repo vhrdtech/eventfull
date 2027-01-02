@@ -701,13 +701,24 @@ impl ViewState {
             return Err(WindowError::SpanOutside);
         }
         let w = self.settled();
-        let about = self.follow_about().unwrap_or_else(|| {
-            self.cursor
-                .and_then(|c| offset_of(w.anchor(), &self.clock, c.moment()))
-                .filter(|s| (w.start().get()..=w.end().get()).contains(&s.get()))
-                .unwrap_or_else(|| w.center())
-        });
-        self.jump(w.zoomed(about, w.span().get() / span.get())?)
+        let cursor = self
+            .cursor
+            .and_then(|c| Some((c.moment(), offset_of(w.anchor(), &self.clock, c.moment())?)))
+            .filter(|(_, s)| (w.start().get()..=w.end().get()).contains(&s.get()));
+        let follow = self.follow_about();
+        let about = follow.or_else(|| cursor.map(|(_, s)| s)).unwrap_or_else(|| w.center());
+        // counted from near the place that stays, so a span far finer than the anchor's distance is still a window
+        let tick = match cursor.filter(|_| follow.is_none()) {
+            Some((m, _)) => m.floor(),
+            None => w.tick_at(&self.clock, about, Rounding::Floor)?,
+        };
+        let (near, at) = w.anchored_at(&self.clock, (tick, about), span)?;
+        // the cursor's offset from the new anchor, from its exact place
+        let about = match cursor.filter(|_| follow.is_none()) {
+            Some((m, _)) => offset_of(near.anchor(), &self.clock, m).ok_or(WindowError::Overflow)?,
+            None => at,
+        };
+        self.jump(near.zoomed(about, w.span().get() / span.get())?)
     }
 
     /// Whether the view shows a window `span` long: inside the settings' limits and the reference clock's range.

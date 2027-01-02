@@ -294,6 +294,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `ViewState::set_span` takes a femtosecond width far from the window's anchor (TL-201).
 - A mounting up to 2.5° off right angles is no longer called straight in a convention's words (TL-389).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).

@@ -350,6 +350,23 @@ impl Window {
         Ok(FloatSecs::of(self.start.get() - whole as f64 - rest as f64 / num as f64))
     }
 
+    /// The same window counted from `tick`, which lies at `about` from its anchor, where that anchor is too far from it
+    /// for f64 to place a window of `span` there; with `about` counted from the new anchor.
+    pub(crate) fn anchored_at(
+        &self,
+        clock: &Clock,
+        (tick, about): (Tick, FloatSecs),
+        span: FloatSecs,
+    ) -> Result<(Self, FloatSecs), WindowError> {
+        if about.get().abs() <= span.get() * ANCHOR_DISTANCE_SPANS_MAX as f64 {
+            return Ok((*self, about));
+        }
+        let rate = clock.ticks_per_second().ok_or(WindowError::Overflow)?.parts();
+        let start = self.moved_start(tick, rate)?;
+        let about = Self { start: about, ..*self }.moved_start(tick, rate)?;
+        Ok((Self::new(AxisAnchor::new(self.anchor.clock, tick), start, self.span)?, about))
+    }
+
     /// The window moved by `d`.
     pub fn panned(&self, d: FloatSecs) -> Result<Self, WindowError> {
         Self::new(self.anchor, self.start + d, self.span)

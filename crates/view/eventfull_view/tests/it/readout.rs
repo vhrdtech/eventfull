@@ -4,7 +4,7 @@ use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Moment, Tick};
 use eventfull_view::arrange::{ReadoutField, readout};
 use eventfull_view::card::CardClock;
 use eventfull_view::ruler::THIN_SPACE;
-use eventfull_view::{MomentSpan, Selection, ViewState, Window};
+use eventfull_view::{MomentSpan, Selection, ViewState, Viewport, Window};
 
 use crate::ns;
 
@@ -74,4 +74,16 @@ fn a_card_says_a_stretch_between_ticks_and_its_length() {
     let text = on.stretch_moments(MomentSpan::between(moment(4_321, 200, 1_000), moment(4_321, 500, 1_000)));
     assert_eq!(text.when.replace(THIN_SPACE, ""), "0:00:00.000004321200 … 0:00:00.000004321500");
     assert_eq!(text.lasts.map(|l| l.to_string()), Some("300 ps".to_owned()));
+}
+
+#[test]
+fn a_width_of_a_femtosecond_is_taken_hours_from_the_anchor() {
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(9_000.0), FloatSecs::of(10.0)).expect("window");
+    let mut v = ViewState::new(ns(), w).expect("same clock");
+    v.set_cursor(Some(Tick(9_005 * 1_000_000_000)));
+    v.set_span(FloatSecs::of(1e-15)).expect("a femtosecond");
+    let w = v.window();
+    assert!((w.span().get() - 1e-15).abs() < 1e-18, "{w:?}");
+    assert!(w.anchor().tick.0 > FAR, "anchored near: {w:?}");
+    let _ = v.axis(Viewport::new(1_000.0).expect("positive")).expect("an axis");
 }
