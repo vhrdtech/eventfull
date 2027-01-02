@@ -67,6 +67,9 @@ pub enum StoreError {
     State(Box<crate::check::StateRefused>),
     /// An edit puts a type at a path that the application does not take there ([RootTypes](crate::RootTypes)).
     PathType(Box<crate::PathTypeRefused>),
+    /// The disk refused data that is in memory only as its run was closed: it stays there, and the run is not closed until the same
+    /// close is called again and finds the room ([RunWriter::close](crate::RunWriter::close)).
+    CloseWaits(Box<crate::CloseWaits>),
 }
 
 impl StoreError {
@@ -695,6 +698,7 @@ impl core::fmt::Display for StoreError {
             Self::Reference(r) => write!(f, "{r}"),
             Self::State(r) => write!(f, "{r}"),
             Self::PathType(r) => write!(f, "{r}"),
+            Self::CloseWaits(w) => write!(f, "{w}"),
             Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run is no longer held: a bound or a keep rule let go of it"),
         }
     }
@@ -715,6 +719,7 @@ impl std::error::Error for StoreError {
             Self::Output(e) => Some(e),
             Self::State(r) => Some(r.as_ref()),
             Self::PathType(r) => Some(r.as_ref()),
+            Self::CloseWaits(w) => Some(w.as_ref()),
             _ => None,
         }
     }

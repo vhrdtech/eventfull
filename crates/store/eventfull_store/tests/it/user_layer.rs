@@ -56,6 +56,7 @@ fn marker(project: &ProjectFile, n: u64, at: i64) -> UserItemOwned {
 
 fn reopen(project: ProjectFile, path: &std::path::Path, actor: u64) -> ProjectFile {
     project.close().expect("closed");
+    drop(project);
     ProjectFile::open(path, options(actor)).expect("reopened")
 }
 

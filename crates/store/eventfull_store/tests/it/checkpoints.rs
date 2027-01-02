@@ -63,11 +63,11 @@ fn drain(r: &mut InputReader) {
 fn read_whole(root: &Path, finish: bool) -> (RunId, RunId) {
     let project = common::project_cut(root, source_options().cut);
     let src = with_track(common::W::begin_in(&project, &common::run_record(1), source_options()).expect("begin"), [0; 32]);
-    read_from(src, project, finish)
+    read_from(src, &project, finish)
 }
 
 /// [read_whole] from the source `src` writes in `project`, which closes after both runs.
-fn read_from<R: common::Closes>(mut src: common::W<R>, project: ProjectFile, finish: bool) -> (RunId, RunId) {
+fn read_from<R: common::Closes>(mut src: common::W<R>, project: &ProjectFile, finish: bool) -> (RunId, RunId) {
     let mut o = options(16, 0);
     o.cut.chunks = exact_units::Count::new(2);
     o.lineage = Some(LineageOptions {
@@ -75,7 +75,7 @@ fn read_from<R: common::Closes>(mut src: common::W<R>, project: ProjectFile, fin
         checkpoint_interval: None,
         clock: LiveClock::Manual(Arc::default()),
     });
-    let mut w = RunWriter::begin_in(&project, &common::run_record(2), o).expect("begin");
+    let mut w = RunWriter::begin_in(project, &common::run_record(2), o).expect("begin");
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let mut out = w.add_events_track(&common::track(1, 1, "out", "b", EventsDef::INSTANTS)).expect("track");
     let mut input = w.open_input(&src.input_source(), track_id(), InputOptions::default(), &cache()).expect("open");
@@ -198,7 +198,7 @@ fn a_source_of_another_project_is_unresolved() {
     let other = tempfile::tempdir().expect("scratch");
     let elsewhere = common::project_cut(other.path(), source_options().cut);
     let src = with_track(common::W::begin_in(&elsewhere, &common::run_record(1), source_options()).expect("begin"), [0; 32]);
-    let (_, run) = read_from(src, common::project_cut(root.path(), source_options().cut), true);
+    let (_, run) = read_from(src, &common::project_cut(root.path(), source_options().cut), true);
     elsewhere.close().expect("closed");
     all(&checked(root.path(), run, ChunkChecks::Strict), &SpanCheck::Absent(Absent::Unresolved));
 }

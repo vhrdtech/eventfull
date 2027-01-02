@@ -273,6 +273,11 @@ impl Keeping {
         self.is_held(span) || self.let_go.iter().any(|l| l.span.overlaps(span))
     }
 
+    /// Whether a stretch kept now names some of `piece`: it is written before the others at a close.
+    pub(crate) fn is_named(&self, piece: &OwnPiece) -> bool {
+        ticks_of(piece).is_some_and(|s| self.is_held(s))
+    }
+
     /// Whether a stretch kept now touches `span`.
     fn is_held(&self, span: TickSpan) -> bool {
         let next = self.held.get(self.held.partition_point(|h| h.end() <= span.start() && !h.is_instant()));
@@ -288,7 +293,7 @@ impl Keeping {
     /// covers it.
     pub(crate) fn is_for_disk(&self, piece: &OwnPiece) -> bool {
         let is_bare = |items| self.over(piece, items).is_empty();
-        !self.holds_in_memory() || piece.items.is_some_and(is_bare) || ticks_of(piece).is_some_and(|s| self.is_held(s))
+        !self.holds_in_memory() || piece.items.is_some_and(is_bare) || self.is_named(piece)
     }
 
     /// Whether a judge has not passed `piece` yet.

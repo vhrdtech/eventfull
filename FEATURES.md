@@ -2269,7 +2269,20 @@ checked against the code on 3 Dec 2026.
   - Readers of the process look in memory first, then in the folder, so a piece that moves is never missing and never there twice.
     A follower, a copier and `Measure` take pieces in any order and go on past numbers that are not there (`OverHoles`).
   - A close writes the window piece by piece, each let go in memory once it is synced; the run reads meanwhile, and
-    `Store::keep_now` tells what is left. On a full disk the close fails: what was written reads, the rest is a hole.
+    `Store::keep_now` tells what is left. What kept stretches name of every track goes first, late items too, and the rest only
+    once all of that is on the disk. `Store::close` does so over all its runs.
+  - On a full disk the close fails with `StoreError::CloseWaits`: for each track the bytes left, how many of them are kept, and why.
+    Nothing is lost and no hole told. The same close called again writes what is left, no piece twice, and ends the run as the first
+    call said. `Store::close` fails the same way and leaves the project open; its other runs go on.
+  - While a close waits, the run counts as not closed: it takes no data, reads on from memory, has no `Closed` entry, and is a run
+    being written to a compact and a gather. Nothing of it is written to the project file, whose writer a full disk would end. A kill is one of a
+    run being written: the next open to write recovers it and names what was in memory (`NotOnDisk::WriterStopped`).
+  - `close_waits` of a writer, a store and a project tells an app what is left now; the lane warns (`KeepNow::unwritten`).
+  - `close_losing_unwritten` of a writer, a store and a project gives up what the disk refuses. Only it writes the holes
+    (`NotOnDisk::DiskRefused`) with their overview; `RunClosed::lost` tells them. What is kept is tried every 10 s meanwhile.
+  - A writer or a store dropped while a close waits never hangs: what is kept is tried once more, and the next open names the rest.
+  - A run aborted while a handle is out keeps what the handle sealed: its last piece is written without an end.
+  - Open: where the project file's own writer failed on the full disk, its close ends nothing. The next open recovers the run.
   - A piece the disk refuses while the run is written stays in memory, is told (`KeepNow::unwritten`) and tried again.
   - The bytes written are those of the pieces kept (`KeepNow::written`), and one file of definitions. A track held in memory has
     that file from its first move on, so that a run can be taken up again.
@@ -2283,7 +2296,7 @@ checked against the code on 3 Dec 2026.
     window at most. At 100 MS/s with a large window that is 12 KB/s, 44 MB an hour.
   - Bounded: `Store::overview_bytes` stays near a 32nd of the window, 64 KiB to 64 MiB. Past that share new nodes stand for
     twice as much each time; nodes written stay as they are. A call reads 4 MiB at most and says when more is to come.
-  - What a full disk refuses at a close leaves an overview too. What a crash took from memory has none: nothing read it before.
+  - What a close gives up leaves an overview too. What a crash took from memory has none: nothing read it before.
   - Open: no overview of late items, of banks of digital signals and of series of bits.
   - Open: a compact keeps values of overviews that nothing names any more, at most as many bytes again.
   - Open: an overview in a piece that a memory bound or a trim drops is lost (`OverviewRead::lacks_some`). One on another PC is untested.
@@ -2296,9 +2309,11 @@ checked against the code on 3 Dec 2026.
     `keep_hole.rs`, `pieces_writer.rs`, `project/own_chains.rs`, `keep_window.rs`, `keep_apply.rs`, `own_copy.rs`,
     `gone_pieces.rs`, `read/rule_holes.rs`, `judge.rs`, `project/judges.rs`, `judge_marks.rs`, `keep_around.rs`; the folder: `stream_place.rs`,
     `track_folder.rs`, `folder_watch.rs`, `project/own_files.rs`, `piece_deleter.rs`, `folder_again.rs`; the window in memory:
-    `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`; the overview:
+    `held_pieces.rs`, `project/lost_in_memory.rs`, `files/grown.rs`; its close: `close_waits.rs`, `project/close_windows.rs`,
+    `write/ending.rs`; the overview:
     `eventfull_core/src/keep_overview.rs`, `eventfull_store/src/project/overview_make.rs`, `overview.rs`.
-  - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_moves.rs`: moves read, followed and copied, a full disk;
+  - Tested: `eventfull_store/tests/it/keep_files.rs`; `keep_moves.rs`: moves read, followed and copied;
+    `keep_close.rs`: a full disk at the close, tried again, given up, killed in between;
     `keep_kills.rs`: a stop after each operation on the files, with the window on the disk and in memory, with and without
     the loss of what was not synced, files that fail, a process killed; the tests of stream files on both layouts;
     the overview: `eventfull_store/tests/it/overview.rs`, `eventfull_gpu/tests/it/overview.rs`;

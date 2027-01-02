@@ -24,6 +24,7 @@ pub mod checkpoints;
 pub mod claims;
 pub mod clock_graph;
 pub mod clock_names;
+mod close_waits;
 mod compact;
 mod contain;
 pub mod describe;
@@ -120,6 +121,7 @@ pub use clock_graph::{
     REFIT_TICKS_MAX, Route, RouteRefused,
 };
 pub use clock_names::{ClockConflict, ClockNames, ClockSaid, TakenItem};
+pub use close_waits::{CloseWaits, LeftInMemory};
 pub use compact::{CompactTold, Compacted};
 pub use contain::Contained;
 pub use describe::{Described, TrackOwner};

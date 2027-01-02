@@ -58,6 +58,7 @@ use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOw
 
 use crate::bank::{BankOptions, BankTrack, BankWriter};
 use crate::chain::{Chain, ClosedPiece};
+use crate::close_waits::OnRefused;
 use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope, Seen};
 use crate::error::{Refused, StoreError};
@@ -605,6 +606,9 @@ pub struct RunClosed {
     /// Items that came late, by track id: tracks with any, over the writer's life (kept in memory only, so a recovered
     /// run has none).
     pub late_items: BTreeMap<TrackId, u64>,
+    /// What the disk refused and a close that gives it up let go of ([RunWriter::close_losing_unwritten]), of the run and its
+    /// backfill run: holes now.
+    pub lost: Vec<crate::LeftInMemory>,
 }
 
 /// The shared lock held. Let go, it wakes the item waits a write of the live log under it reached: no task is woken
@@ -764,8 +768,11 @@ pub(crate) struct Shared {
     parked: Mutex<BTreeMap<u32, Slot>>,
     /// The run's writer closed it: a handle still out refuses every call
     pub closed: AtomicBool,
-    /// Held by an end from its check to its last entry: the writer's own and the project's close end it once
-    ending: Mutex<()>,
+    /// Held by an end from its check to its last entry: the writer's own and the project's close end it once. What a close
+    /// that the disk refused had done, for the next one
+    ending: Mutex<Option<ending::Begun>>,
+    /// The run, and that of its late items, while a close waits that the disk refused; empty else
+    waits: Mutex<Vec<RunId>>,
     /// The project the run is in, asked for room by each call that takes data
     project: Arc<crate::project::ProjectInner>,
 }
@@ -793,7 +800,8 @@ impl Shared {
             backfill: Mutex::new(marks.lock("writer.backfill"), Default::default()),
             parked: Mutex::new(marks.lock("writer.parked"), Default::default()),
             closed: AtomicBool::new(false),
-            ending: Mutex::new(marks.lock("writer.ending"), ()),
+            ending: Mutex::new(marks.lock("writer.ending"), None),
+            waits: Mutex::new(marks.lock("writer.waits"), Vec::new()),
             project,
         }
     }
@@ -2187,14 +2195,36 @@ impl RunWriter {
     ///
     /// A track that fails to seal keeps no other, nor the run, from closing: the run is closed without what that
     /// track had not sealed, and its error is given.
+    ///
+    /// What the tracks have in memory only is written first, what kept stretches name before the rest. Where the disk refuses it,
+    /// the error is [StoreError::CloseWaits] and nothing is lost: what was written stays, the rest stays in memory and reads on, and
+    /// the run is not closed, but takes no more data. Call again once there is room, any number of times: what is left is written and
+    /// the run closed, as the first call said. A process that ends before loses what is left, and the next open of the project
+    /// names it. [Self::close_waits] tells what is left, [Self::close_losing_unwritten] gives it up.
     pub fn close(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
-        self.shared.end(how.into())
+        self.shared.end(how.into(), OnRefused::Wait)
+    }
+
+    /// [Self::close], and data that the disk refuses is lost for good: it is tried once more, then let go of, and entries name it
+    /// as a hole with the overview its rule asks for. [RunClosed::lost] tells how much.
+    pub fn close_losing_unwritten(&mut self, how: CloseAs<'_>) -> Result<RunClosed, StoreError> {
+        self.shared.end(how.into(), OnRefused::Lose)
+    }
+
+    /// What a close that the disk refused has left to write now; None where no close waits.
+    pub fn close_waits(&self) -> Option<crate::CloseWaits> {
+        self.shared.close_waits()
+    }
+
+    /// Whether a close waits to be tried again.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.shared.is_waiting()
     }
 
     /// [Self::close] as `how` says, a recovery's ending too: what the closed run is, with the first failure of a
     /// track. An error alone says that the run is not closed.
-    pub(crate) fn end_whole(&mut self, how: Ending<'_>) -> Result<(RunClosed, Option<StoreError>), StoreError> {
-        self.shared.end_whole(how)
+    pub(crate) fn end_whole(&mut self, how: Ending<'_>, on_refused: OnRefused) -> Result<(RunClosed, Option<StoreError>), StoreError> {
+        self.shared.end_whole(how, on_refused)
     }
 }
 
