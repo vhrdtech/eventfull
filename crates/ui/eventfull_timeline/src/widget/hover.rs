@@ -27,7 +27,7 @@ use core::ops::Range;
 
 use eventfull_store::ItemTimes;
 use eventfull_store::LaneTrack;
-use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Moment, Tick, TickSpan};
 use eventfull_view::Orientation;
 use eventfull_view::card::{CardClock, GroupCard, PairCard, PairTime};
 use eventfull_view::card_place::{CardAsk, Near, place};
@@ -202,7 +202,7 @@ struct Items {
     lit: Range<u64>,
     /// The clock their ticks count where it is not the view's: their lane group's own.
     clock: Option<Box<Clock>>,
-    cursor: Option<Tick>,
+    cursor: Option<Moment>,
     count: u64,
     group: Option<GroupCard>,
     near: u64,

@@ -37,6 +37,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `MomentDef`, the wire form of a `Moment`; `eventfull_time` is on wire `w1.2` (CORE-62).
 - The settings of seven producers are on wire `w1.1`, unchanged, as they name `eventfull_time`'s types (CORE-62).
 - **Breaking:** `ConvertError::OneWay`; an exhaustive match adds it (CORE-62).
+- The readout bar, ruler, cards and jump tips say exact cursor and selection places between ticks (TL-396).
+- **Breaking:** `Pointed::cursor`, `LaneCard::cursor`, `ItemsCard::cursor`, `CardLine::Distance` and `CardClock::distances` take a `Moment` (TL-396).
+- **Breaking:** `Pointed::skim` is new; `CardClock::moment` and `stretch_moments` write exact places (TL-396).
 - `Store::require_need` states for good what readers of a project must understand; `Store::project().needs()` lists it (CORE-290).
 - `ProjectOptions::needs_known` lists the needs a host understands; a project with another is refused by `NeedsRefused` (CORE-290).
 - A project with a need states core wire `w4.32`, so older builds refuse it; others stay as before (CORE-290).

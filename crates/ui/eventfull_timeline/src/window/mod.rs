@@ -495,7 +495,8 @@ fn point_ruler(
     let pointed = Pointed {
         along: f64::from(along),
         clock: view.clock(),
-        cursor: view.cursor(),
+        cursor: view.cursor_moment(),
+        skim: view.free_moment(input.axis.offset_at(f64::from(along)), FloatSecs::of(input.axis.s_per_px())).ok(),
         date: DateStyle::default(),
         wall_zero: view.wall_zero(),
         second: second.as_ref().map(|(clock, axis)| (*clock, axis)),

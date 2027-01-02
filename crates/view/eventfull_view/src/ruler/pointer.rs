@@ -1,14 +1,14 @@
 //! The pointer's time on the ruler (TL-350): a tag over the hover line in the ruler's own form, with the digits the zoom
 //! can tell apart, how far the cursor is, and the time on the clock of the lanes under the pointer.
 
-use eventfull_time::{Clock, ClockOrigin, Tick};
+use eventfull_time::{Clock, ClockOrigin, Moment, Tick};
 
 use super::{
     APPROX, DateStyle, EXACT_DIGITS_MAX, FLAG_LOOP, FLAG_PAD, FLAG_PAD_V, Instant, LINE_PX, LabelFit, RulerLayout, RulerStyle, Scale,
     WallShape, dmy_label, fmt_seconds, fmt_wall, past_lead, utc_instant, wrap,
 };
 use crate::axis::{Orientation, TimeAxis};
-use crate::exact::Grid;
+use crate::exact::{Grid, div_round};
 use crate::time_text::{Fineness, HeldLength};
 
 /// Between the pointer's time and its distance from the cursor, in points.
@@ -54,8 +54,11 @@ pub struct Pointed<'a> {
     pub along: f64,
     /// The ruler's clock.
     pub clock: &'a Clock,
-    /// The cursor.
-    pub cursor: Option<Tick>,
+    /// The cursor's exact place.
+    pub cursor: Option<Moment>,
+    /// Where the skimmer is ([ViewState::free_moment](crate::ViewState::free_moment)): the tag says it where it lies
+    /// between two ticks, else the time under `along`.
+    pub skim: Option<Moment>,
     /// How dates read.
     pub date: DateStyle,
     /// The UTC of the clock's tick 0 ([RulerInput::wall_zero](super::RulerInput::wall_zero)).
@@ -68,11 +71,16 @@ impl RulerLayout {
     /// Puts the pointer's time on the ruler laid out over `axis` and leaves out the labels that would lie under it.
     pub fn point_at(&mut self, axis: &TimeAxis, p: &Pointed<'_>, fit: &LabelFit<'_>) {
         let g = axis.grid();
-        let t = axis.instant_floor(axis.offset_at(p.along));
+        // on the axis' grid, to its nearest unit
+        let skim = p.skim.filter(|m| m.tick().is_none()).and_then(|m| g.moment(m)).and_then(|s| {
+            let scale = s.grid.per_s() / g.per_s();
+            Some(g.from_units(div_round(s.grid.units(s.at)?, scale).0))
+        });
+        let t = skim.unwrap_or_else(|| axis.instant_floor(axis.offset_at(p.along)));
         let text = self.time_text(t, (g, axis.s_per_px()), p, fit);
         // the cursor's flag stands on the ruler while the cursor is in view
         let cursor = p.cursor.filter(|_| self.cursor.is_some());
-        let beside = cursor.and_then(|c| distance(g, (g.tick(c), t), digits(axis.s_per_px(), g)));
+        let beside = cursor.and_then(|c| from_cursor((g, c), t, digits(axis.s_per_px(), g)));
         let half = self.half(&text, beside.as_deref(), fit);
         let len = axis.len_px();
         let (along0, along1) = beside_flag((p.along, half), len, self.flag_reach(len, fit));
@@ -190,6 +198,16 @@ fn digits(s_per_px: f64, g: &Grid) -> u32 {
     let most = g.digits().min(EXACT_DIGITS_MAX);
     // a point of a round length keeps its digit whichever way its f64 was rounded
     (0..most).find(|d| 0.1f64.powf(f64::from(*d)) <= s_per_px * (1.0 + 1e-9)).unwrap_or(most)
+}
+
+/// [distance] from the cursor at `cursor` to `t` of `g`.
+fn from_cursor((g, cursor): (&Grid, Moment), t: Instant, digits: u32) -> Option<String> {
+    if let Some(tick) = cursor.tick() {
+        return distance(g, (g.tick(tick), t), digits);
+    }
+    let c = g.moment(cursor)?;
+    let t = c.grid.from_units(g.units(t)?.checked_mul(c.grid.per_s() / g.per_s())?);
+    distance(&c.grid, (c.at, t), digits)
 }
 
 /// How far `t` is from the cursor, to `digits` decimals of a second, as wide at every distance of its unit.
