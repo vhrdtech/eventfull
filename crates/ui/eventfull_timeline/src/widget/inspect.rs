@@ -5,7 +5,7 @@ use std::sync::Arc;
 use egui::{Context, Rect};
 use eventfull_core::RunId;
 use eventfull_store::{LaneTrack, LayerPlace};
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{ClockKey, Moment, Tick};
 use eventfull_view::ViewState;
 use eventfull_view::arrange::{Arrangement, Slot};
 use eventfull_view::inspect::section::Section;
@@ -64,16 +64,26 @@ impl Timeline {
             self.set_lane_scroll(at);
             ctx.request_repaint();
         }
-        let Some(to) = asked.cursor.and_then(|at| self.on_clock(at, view.clock().key())) else {
+        let Some(to) = asked.cursor.and_then(|at| self.moment_on_clock(at, view.clock().key())) else {
             return false;
         };
-        if view.visible().is_ok_and(|seen| seen.contains(to)) {
-            view.set_cursor(Some(to));
-        } else if view.go_to(to).is_err() {
+        if view.visible().is_ok_and(|seen| seen.contains(to.floor())) {
+            view.set_cursor_moment(Some(to));
+        } else if view.go_to_moment(to).is_err() {
             return false;
         }
         ctx.request_repaint();
         true
+    }
+
+    /// The exact place of `tick` of the clock `from`, of the data of `run`, on the clock `to` (TL-396); None as
+    /// [Self::on_clock].
+    fn moment_on_clock(&self, (run, from, tick): (RunId, ClockKey, Tick), to: ClockKey) -> Option<Moment> {
+        if from == to {
+            return Some(Moment::at(tick));
+        }
+        let route = self.shown.tracks.clock_graph().route_for(run, from, to).ok()?;
+        route.map.convert_moment(from, Moment::at(tick)).ok().map(|m| m.moment)
     }
 
     /// `tick` of the clock `from`, of the data of `run`, on the clock `to`; None where no map leads there or none holds

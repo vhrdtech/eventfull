@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_store::{LaneTrack, Store, Tracks};
-use eventfull_time::Tick;
+use eventfull_time::Moment;
 use eventfull_view::TimeAxis;
 use eventfull_view::events::EventLayers;
-use eventfull_view::filter::{LaneFilter, LaneParts, MatchEnds, NoMatch, Shading, item_matches, stretch_matches};
-use eventfull_view::jump::Step;
+use eventfull_view::filter::{LaneFilter, LaneParts, MatchEnds, NoMatch, Shading, item_match_moments, stretch_match_moments};
+use eventfull_view::jump::StepMoment;
 
 use super::{DrawList, ListLayout, OwnAxis, Request, counts, jump, said, step_of};
 use crate::lane::layout::{LaneAsk, LaneBody, LayerBins};
@@ -131,7 +131,7 @@ pub(super) fn matches(
     (readers, tracks): (&mut Readers, &Tracks),
     r: &Request,
     track: LaneTrack,
-    step: &Result<Step<'_>, String>,
+    step: &Result<StepMoment<'_>, String>,
 ) -> Option<Result<MatchEnds, NoMatch>> {
     let ask = r.filters.iter().find(|f| f.track == track)?;
     Some(find(store, readers, (&lane_of((r, tracks), track), ask), step))
@@ -141,7 +141,7 @@ fn find(
     store: &Store,
     readers: &mut Readers,
     (lane, ask): (&FilteredLane<'_>, &FilterAsk),
-    step: &Result<Step<'_>, String>,
+    step: &Result<StepMoment<'_>, String>,
 ) -> Result<MatchEnds, NoMatch> {
     let step = step.as_ref().map_err(|e| NoMatch::Unread(e.clone()))?;
     let mut filtered = Filtered::read(store, readers, (lane, ask.is_over), ask.filter.clone());
@@ -149,12 +149,12 @@ fn find(
     while filtered.go_on() {}
     let by = filtered.taken().map_err(NoMatch::Refused)?;
     let LaneParts::Items(_) = by.0 else {
-        return Ok(stretch_matches(by, step));
+        return Ok(stretch_match_moments(by, step));
     };
     let failed = |e| NoMatch::Unread(said(&e));
     let facts = lane.tracks.stored(lane.track).ok_or(NoMatch::NoFilter)?;
     let alone = lane.track.run.or(lane.instead);
-    let found = readers.with_layers(store, (facts, alone), |layers| item_matches(filtered.items(layers), step));
+    let found = readers.with_layers(store, (facts, alone), |layers| item_match_moments(filtered.items(layers), step));
     found.map_err(failed)?.map_err(|e| failed(e.into()))
 }
 
@@ -170,12 +170,12 @@ impl ListLayout {
         });
     }
 
-    /// The matches of `ask`'s lane on both sides of `from`, a tick of the clock of `r`; the lane need not be in sight.
+    /// The matches of `ask`'s lane on both sides of `from`, a place on the clock of `r`; the lane need not be in sight.
     pub(crate) fn matches(
         &mut self,
         store: &Store,
         r: &Request,
-        (ask, from): (&FilterAsk, Tick),
+        (ask, from): (&FilterAsk, Moment),
         list: &DrawList,
     ) -> Result<MatchEnds, NoMatch> {
         let tracks = &*list.tracks;

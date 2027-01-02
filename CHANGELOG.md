@@ -18,7 +18,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ViewState`, `Selection`, `StepClock` and the jump and snap functions have exact calls, named with `_moment` (TL-396).
 - `MomentSpan`, a stretch between two exact points; its whole ticks are those around it (TL-396).
 - **Breaking:** `Shared::cursor_exact` and `skim_exact`; code that builds a `Shared` by all its fields adds them (TL-396).
-- **Breaking:** `NextMatch` has `moment`, its exact place; code that builds one adds it (TL-396).
+- **Breaking:** `NextMatch`, `WindowResponse`, `Click`, `CursorMove` and `TimelineResponse` carry exact places; literals add them (TL-396).
+- A click snaps to a track on another clock, and jumps and selections cross to it exactly (TL-396).
+- `LaneView::jump_moments` and `CommandEnv::step_moment` let a host's own lanes give exact stops (TL-396).
 - **Breaking:** `LaneActionGroup::Orientation` puts a host's entries in the Orientation group of a lane's menu; exhaustive matches add it (TL-389).
 - A lane's menu says a mounting off right angles as roll, pitch and yaw in degrees (TL-389).
 - `Turn::roll_pitch_yaw`, `Turn::words` and `AxisDirection::along` give a turn's angles, their words and a direction's axis (TL-389).

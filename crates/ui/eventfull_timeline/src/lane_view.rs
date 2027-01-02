@@ -16,9 +16,9 @@ use eventfull_core::{ClockKey, ItemRef, TrackId};
 use eventfull_signal_view::LogicLane;
 use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
-use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Moment, Tick, TickSpan};
 use eventfull_view::events::{EventLane, Focus};
-use eventfull_view::jump::Neighbours;
+use eventfull_view::jump::{NeighbourMoments, Neighbours};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use crate::signals::{SignalRuns, SignalSource};
@@ -135,6 +135,19 @@ pub trait LaneView: Send {
     fn jumps(&self, clock: &Clock, from: (Tick, FloatSecs), across: f32) -> Option<Result<Neighbours, String>> {
         let _ = (clock, from, across);
         None
+    }
+
+    /// As [Self::jumps], from and to exact places (TL-396): for a lane whose clock is finer than the view's.
+    ///
+    /// By default [Self::jumps]; from a place between two ticks, on from the one below it and back from the one above.
+    fn jump_moments(&self, clock: &Clock, from: (Moment, FloatSecs), across: f32) -> Option<Result<NeighbourMoments, String>> {
+        let (at, s_per_px) = from;
+        let on = self.jumps(clock, (at.floor(), s_per_px), across)?;
+        let Some(up) = at.ceil().filter(|_| at.tick().is_none()) else {
+            return Some(on.map(NeighbourMoments::from));
+        };
+        let back = self.jumps(clock, (up, s_per_px), across)?;
+        Some(on.and_then(|on| Ok(Neighbours { before: back?.before, ..on }.into())))
     }
 
     /// Its size across the time axis by default, in points, before a person sizes it.

@@ -78,9 +78,9 @@ use eventfull_core::TrackId;
 use eventfull_store::{LaneTrack, Tracks};
 
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
-use eventfull_time::{Clock, ClockKey, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, FloatSecs, Moment, Tick, TickSpan};
 use eventfull_view::arrange::{self, Area, Arrangement, Hit, RaisedOf, ReadoutField, Slot, SlotKind, Wheel, WheelAction};
-use eventfull_view::ruler::{DateStyle, LabelFit, Pointed, RulerInput, RulerLayout, RulerStyle};
+use eventfull_view::ruler::{DateStyle, LabelFit, Pointed, RulerInput, RulerLayout, RulerMoments, RulerStyle};
 use eventfull_view::shape::{SelectTool, Shape};
 use eventfull_view::{GroupKeyOwned, Orientation, Spans, TimeAxis, ViewState, Viewport, WindowError};
 
@@ -223,11 +223,16 @@ pub struct WindowResponse {
     /// The time a click on the lanes or the ruler picked this frame, while [TimePin::picking]; it moved nothing
     /// (TL-365).
     pub time_picked: Option<Tick>,
+    /// The exact place of [Self::time_picked] (TL-396).
+    pub time_picked_moment: Option<Moment>,
     /// Where the ghost pin was drawn this frame, in points along time from the lanes' start (TL-365); none without
     /// one or while its time is not on screen.
     pub ghost: Option<f64>,
     /// A drag on the lanes, the ruler or the cursor's line, or a click on the ruler, moved the cursor this frame.
     pub scrubbed: bool,
+    /// The place under the pointer itself as a click or a drag put the cursor this frame, moved or not (TL-396): the
+    /// cursor went to the tick nearest it, a snap goes from here.
+    pub pointed: Option<Moment>,
     /// A drag on the lanes changed the view's selection this frame (IX-2).
     pub selected: bool,
     /// The shape a drag with a shape tool drew, or a drag moved, when it changed this frame, in fractions of the lanes on screen: the
@@ -421,9 +426,11 @@ pub fn show(
         toggled,
         hover,
         clicked,
-        time_picked: nav.time_picked,
+        time_picked: nav.time_picked.map(Moment::floor),
+        time_picked_moment: nav.time_picked,
         ghost,
         scrubbed: nav.scrubbed,
+        pointed: nav.pointed,
         selected: nav.selected,
         drawn: nav.drawn,
         tools,
@@ -455,8 +462,13 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
         wall_zero: view.wall_zero(),
         extent: view.held_extent(),
     };
+    let at = RulerMoments {
+        cursor: view.cursor_moment(),
+        selection: view.selection().range_moments(),
+        played_from: view.played_from_moment(),
+    };
     let width = ruler::tick_width(painter, theme);
-    eventfull_view::ruler::layout(input.axis, &ri, &LabelFit::new(a.orientation, &width))
+    eventfull_view::ruler::layout_at(input.axis, (&ri, &at), &LabelFit::new(a.orientation, &width))
 }
 
 /// The clock and the axis of the lane group under the pointer, where it runs on a clock of its own (TL-350).
@@ -544,9 +556,11 @@ struct Nav {
     /// Where a click on the lanes was.
     clicked: Option<Pos2>,
     /// The time a click picked.
-    time_picked: Option<Tick>,
+    time_picked: Option<Moment>,
     /// The cursor was dragged.
     scrubbed: bool,
+    /// The place under the pointer that put the cursor.
+    pointed: Option<Moment>,
     /// A drag on the lanes changed the selection.
     selected: bool,
     /// A shape drag's shape, when it moved.
@@ -600,7 +614,7 @@ fn navigate(
         wheel(ui, (origin, timed), view, input, scroll)?;
         return Ok(Nav { time_picked, ..Nav::default() });
     }
-    let clicked = lane_clicks(origin, view, input, lanes)?;
+    let click = lane_clicks(origin, view, input, lanes)?;
     let does = select::does(ui, origin, view, input, lanes);
     let (selected, drawn) = match does {
         d @ (select::Does::Move | select::Does::MoveStart | select::Does::MoveEnd) => {
@@ -612,14 +626,21 @@ fn navigate(
     };
     let picked = ruler_pick(ui, view, ruler, picks)?;
     let scrubs = (does == select::Does::Scrub, !picked);
-    let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([lanes, ruler, marks], scrubs))?;
+    let drag = drag_cursor(ui, (origin, timed), view, input, ([lanes, ruler, marks], scrubs))?;
     // a drag along time past the lanes' ends pans the view; the next frame's drag goes on from there
     let along_time = does != select::Does::Nothing || ruler.dragged_by(PointerButton::Primary) || marks.dragged_by(PointerButton::Primary);
     if along_time {
         edge_pan(ui, origin, view, a);
     }
     wheel(ui, (origin, timed), view, input, scroll)?;
-    Ok(Nav { clicked, time_picked: None, scrubbed, selected, drawn })
+    Ok(Nav {
+        clicked: click.map(|(p, _)| p),
+        time_picked: None,
+        scrubbed: drag.is_some_and(|(_, moved)| moved),
+        pointed: drag.map(|(at, _)| at).or(click.map(|(_, at)| at)),
+        selected,
+        drawn,
+    })
 }
 
 /// A click on the ruler over a fold's band opens its idle stretch; over a skip pill, it moves the view past the
@@ -644,15 +665,21 @@ fn ruler_pick(ui: &Ui, view: &mut ViewState, ruler: &egui::Response, picks: &[(R
     Ok(true)
 }
 
-/// A click on the lanes puts the cursor, a double-click fits all the data; where a click was.
-fn lane_clicks(origin: Pos2, view: &mut ViewState, input: &WindowInput, lanes: &egui::Response) -> Result<Option<Pos2>, WindowError> {
+/// A click on the lanes puts the cursor, a double-click fits all the data; where a click was, on screen and
+/// in time.
+fn lane_clicks(
+    origin: Pos2,
+    view: &mut ViewState,
+    input: &WindowInput,
+    lanes: &egui::Response,
+) -> Result<Option<(Pos2, Moment)>, WindowError> {
     let mut clicked = None;
     if lanes.clicked()
         && let Some(p) = lanes.interact_pointer_pos()
     {
-        let t = select::tick_at(origin, view, input, p)?;
-        view.set_cursor(Some(t));
-        clicked = Some(p);
+        let m = select::moment_at(origin, view, input, p)?;
+        view.set_cursor_moment(Some(m));
+        clicked = Some((p, select::under(origin, view, input, p)?));
     }
     if lanes.double_clicked()
         && let Some(all) = input.fits
@@ -745,7 +772,7 @@ fn over_strip(a: &Arrangement, strips: &[usize], at: egui::Vec2) -> bool {
     }
 }
 
-/// Drags the cursor (a scrub); whether it moved.
+/// Drags the cursor (a scrub); the place the drag holds it at and whether it moved, None without a drag.
 ///
 /// A primary drag on the lanes (when `lanes_scrub`), the ruler or the marker column (`over`, in that order), or a click
 /// on the ruler that picked nothing else (`ruler_scrub`), puts the cursor under the pointer; a drag from the cursor's line keeps its distance. The resize pointer
@@ -756,7 +783,7 @@ fn drag_cursor(
     view: &mut ViewState,
     input: &WindowInput,
     (over, (lanes_scrub, ruler_scrub)): ([&egui::Response; 3], (bool, bool)),
-) -> Result<bool, WindowError> {
+) -> Result<Option<(Moment, bool)>, WindowError> {
     let a = input.arrangement;
     let len = f64::from(a.along_len());
     let along = |p: Pos2| f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
@@ -776,14 +803,15 @@ fn drag_cursor(
             Orientation::Vertical => egui::CursorIcon::ResizeVertical,
         });
     }
-    let Some(at) = at else { return Ok(false) };
+    let Some(at) = at else { return Ok(None) };
     let s = input.axis.offset_at(at.clamp(0.0, len));
-    let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
-    if view.cursor() == Some(t) {
-        return Ok(false);
+    let m = view.free_moment(s, FloatSecs::of(input.axis.s_per_px()))?;
+    let at = view.moment_at(s)?;
+    if view.cursor_moment() == Some(m) {
+        return Ok(Some((at, false)));
     }
-    view.scrub(t);
-    Ok(true)
+    view.scrub_moment(m);
+    Ok(Some((at, true)))
 }
 
 /// The component of `v` along time.
@@ -796,8 +824,8 @@ fn along_of(o: Orientation, v: egui::Vec2) -> f32 {
 
 /// Points along the lanes of the view's cursor, when it lies on the axis.
 fn along_cursor(view: &ViewState, input: &WindowInput) -> Option<f64> {
-    view.cursor()
-        .and_then(|t| input.axis.offset_of(view.clock(), t))
+    view.cursor_moment()
+        .and_then(|m| input.axis.offset_of_moment(view.clock(), m))
         .and_then(|s| input.axis.along_at(s))
 }
 
