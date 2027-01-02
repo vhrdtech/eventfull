@@ -58,6 +58,7 @@ mod keep_kills;
 mod keep_lost;
 mod keep_middle;
 mod keep_moves;
+mod keep_no_wait;
 mod keep_outputs;
 mod keep_window;
 mod keeps;

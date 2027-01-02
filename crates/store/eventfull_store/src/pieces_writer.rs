@@ -12,20 +12,24 @@
 //! Where the track's rule wants only what is kept on the disk, the writer makes the pieces that a rule covers in memory
 //! ([HeldPieces](crate::held_pieces::HeldPieces)), and the first one of the folder, which holds the definitions alone, is a file. Before
 //! an item is in memory only, an entry says up to which number that may be so: a stop then leaves no hole that nothing tells of, and
-//! no number is given twice.
+//! no number is given twice. The next stretch of numbers is said from another thread once half of the last is used
+//! ([crate::project::keep_beside]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eventfull_time::Tick;
 use ww_tape::{InputError, WriteError};
+use ww_tape_fs::FsError;
 
+use crate::beside::JobError;
 use crate::chain::Chain;
-use crate::error::StoreError;
+use crate::error::{StoreError, fs_err};
 use crate::hidden::Hidden;
 use crate::project::ProjectInner;
 use crate::project::own_chains::{Items, OwnKey, OwnTold};
 use crate::project::piece_deleter::Job;
+use crate::syncs::WaitsFor;
 
 pub(crate) struct PiecesWriter {
     key: OwnKey,
@@ -45,20 +49,24 @@ pub(crate) struct PiecesWriter {
     is_in_memory: bool,
     /// The next piece is to be
     next_in_memory: bool,
-    /// No item from this number on may be in memory, as an entry says; None for none at all
-    before: Option<u64>,
+    /// An entry says that its items may be in memory, up to a number ([OwnTold::said_before])
+    is_said: bool,
+    /// The number up to which another was asked to say so, until it did
+    asked: Option<u64>,
     /// The newest start a chunk was written with, or is about to be
     newest: i64,
     /// The earliest start of the next chunk
     next_first: i64,
     /// Items in the piece being written, and in the one before it
     items: (u64, u64),
+    /// Files that a power failure tore before their first chunk: each goes with the first piece after it that does
+    torn: Vec<u64>,
 }
 
 /// Items by which an entry says at least ahead how far the track may be in memory: it is not needed for every chunk then.
 const AHEAD_ITEMS_MIN: u64 = 4096;
-/// Pieces as the last one by which it says so.
-const AHEAD_PIECES: u64 = 8;
+/// Pieces as the last one by which it says so: at 200 MB/s and pieces of 4 MiB half of them last 2.5 s, longer than a slow sync.
+const AHEAD_PIECES: u64 = 256;
 
 impl PiecesWriter {
     pub(crate) fn new(project: Arc<ProjectInner>, key: OwnKey, told: Arc<OwnTold>, piece_bytes: u64) -> Self {
@@ -73,10 +81,12 @@ impl PiecesWriter {
             first: None,
             is_in_memory: false,
             next_in_memory: false,
-            before: None,
+            is_said: false,
+            asked: None,
             newest: 0,
             next_first: 0,
             items: (0, 0),
+            torn: Vec::new(),
         }
     }
 
@@ -94,6 +104,12 @@ impl PiecesWriter {
     /// It goes on in a piece whose first item starts at `first`.
     pub(crate) fn going_on(mut self, first: Option<i64>) -> Self {
         self.first = first;
+        self
+    }
+
+    /// The files `torn` of its folder hold no item, and lie before its chain.
+    pub(crate) fn with_torn(mut self, torn: Vec<u64>) -> Self {
+        self.torn = torn;
         self
     }
 
@@ -156,6 +172,7 @@ impl PiecesWriter {
             if in_memory && !self.is_in_memory {
                 // the entry speaks of a folder whose file says whose it is
                 chain.sync_bytes()?;
+                chain.held_pieces().wait_synced().map_err(fs_err)?;
             }
             self.is_in_memory = in_memory && self.say_in_memory(next)?;
             chain.held_pieces().take_new(self.is_in_memory);
@@ -166,21 +183,29 @@ impl PiecesWriter {
         }
         chain.cut()?;
         self.first = None;
-        let job = self.folder.clone().zip(chain.take_deletable());
-        job.map_or(Ok(()), |(dir, pieces)| self.project.deleter.give(Job::new(dir, pieces, Arc::downgrade(&self.told))))
+        let Some((dir, pieces)) = self.folder.clone().zip(chain.take_deletable()) else {
+            return Ok(());
+        };
+        let job = Job::new(dir, pieces, Arc::downgrade(&self.told));
+        match chain.held_pieces().syncs() {
+            None => self.project.deleter.give(job),
+            // once the close that names them is on the disk
+            Some(syncs) => {
+                let deleter = Arc::clone(&self.project.deleter);
+                let give = move || deleter.give(job).map_err(|e| FsError::of("deleting pieces", std::io::Error::other(e)));
+                syncs.then(give).map_err(fs_err)
+            }
+        }
     }
 
     /// The pieces let go of that may be named and deleted now. The newest file stays while newer pieces are in memory: a stop
     /// would leave a folder that says nothing of its track.
     fn let_go_now(&self, chain: &Chain) -> Result<Vec<u64>, StoreError> {
         let mut seqs = self.told.take_let_go();
-        let Some((dir, held)) = self.folder.as_ref().map(|dir| (dir, chain.held_pieces())) else {
-            return Ok(seqs);
-        };
-        if seqs.is_empty() || held.seqs()?.is_empty() {
+        if self.folder.is_none() || seqs.is_empty() || chain.held_pieces().seqs()?.is_empty() {
             return Ok(seqs);
         }
-        let newest = crate::held_pieces::newest_file(dir)?;
+        let newest = chain.held_pieces().newest_file();
         if let Some(at) = seqs.iter().position(|seq| Some(*seq) == newest) {
             self.told.let_go([seqs.swap_remove(at)]);
             seqs.sort_unstable();
@@ -188,11 +213,23 @@ impl PiecesWriter {
         Ok(seqs)
     }
 
+    /// The pieces let go of for the chain to name. Those before its first need no name but the entry's: they are deleted.
+    fn let_go_to_name(&mut self, chain: &Chain) -> Result<Vec<u64>, StoreError> {
+        let (mut before, seqs) = chain.split_before(self.let_go_now(chain)?);
+        let last = before.iter().chain(&seqs).max().copied();
+        before.extend(self.torn.extract_if(.., |torn| last.is_some_and(|last| *torn < last)));
+        before.sort_unstable();
+        if let Some(dir) = self.folder.clone().filter(|_| !before.is_empty()) {
+            self.project.deleter.give(Job::of_closed(dir, before, Arc::downgrade(&self.told)))?;
+        }
+        Ok(seqs)
+    }
+
     /// Name the piece files let go of in the piece being written. One that the chain refuses to name waits for the next cut: it
     /// has as many holes as a close names.
-    fn name_let_go(&self, chain: &mut Chain) -> Result<(), StoreError> {
+    fn name_let_go(&mut self, chain: &mut Chain) -> Result<(), StoreError> {
         let mut refused = Vec::new();
-        for seq in self.let_go_now(chain)? {
+        for seq in self.let_go_to_name(chain)? {
             match chain.name_removed(&[seq]) {
                 Err(StoreError::Write(WriteError::Input(InputError::Removed(_)))) => refused.push(seq),
                 named => named?,
@@ -204,16 +241,17 @@ impl PiecesWriter {
 
     /// Before `chain` is closed: the piece files let go of are named in a close that is on the disk, then deleted. Those whose
     /// delete fails are tried again while the project is open; those the chain refuses wait for the next open to write.
-    pub(crate) fn before_close(&self, chain: &mut Chain) -> Result<(), StoreError> {
-        let Some(dir) = &self.folder else { return Ok(()) };
+    pub(crate) fn before_close(&mut self, chain: &mut Chain) -> Result<(), StoreError> {
+        let Some(dir) = self.folder.clone() else { return Ok(()) };
+        self.project.keeper.wait(&self.key)?;
         for deleted in self.told.take_deleted() {
             chain.deleted(deleted);
         }
-        match chain.remove(&self.let_go_now(chain)?) {
+        match chain.remove(&self.let_go_to_name(chain)?) {
             Ok(None) | Err(StoreError::Write(WriteError::Input(InputError::Removed(_)))) => Ok(()),
             Ok(Some((left, error))) => {
                 self.told.not_deleted(left.iter().copied(), &crate::error::with_causes(&error).into());
-                self.project.deleter.give(Job::of_closed(dir.clone(), left, Arc::downgrade(&self.told)))
+                self.project.deleter.give(Job::of_closed(dir, left, Arc::downgrade(&self.told)))
             }
             Err(e) => Err(e),
         }
@@ -227,16 +265,43 @@ impl PiecesWriter {
     /// Have an entry say that the items before number `end` may be in memory only, unless one does. False where no rule holds them
     /// there.
     fn say_in_memory(&mut self, end: u64) -> Result<bool, StoreError> {
-        if self.before.is_some_and(|before| end <= before) {
+        let items = self.items.0.max(self.items.1);
+        let ahead = items.saturating_mul(AHEAD_PIECES).max(AHEAD_ITEMS_MIN);
+        let before = end.saturating_add(ahead);
+        let said = self.told.said_before();
+        self.asked = self.asked.filter(|asked| *asked > said);
+        if self.is_said && end <= said {
+            if self.asked.is_none() && said - end < ahead / 2 {
+                self.ask_to_say(before)?;
+            }
             return Ok(true);
         }
-        let items = self.items.0.max(self.items.1);
-        let before = end.saturating_add(items.saturating_mul(AHEAD_PIECES).max(AHEAD_ITEMS_MIN));
-        let is_said = self.project.hold_in_memory(self.key, Some((before, Tick(self.next_first), Tick(self.newest))))?;
-        if is_said {
-            self.before = Some(before);
+        // what was asked for may have failed, and its error be heard of: once more then
+        for _ in 0..2 {
+            if self.asked.is_none_or(|asked| asked < end) {
+                self.ask_to_say(before)?;
+            }
+            let keeper = &self.project.keeper;
+            let heard = if self.is_said {
+                self.told.waits().of(WaitsFor::Numbers, |begins| keeper.wait_told(&self.key, begins))
+            } else {
+                keeper.wait(&self.key)
+            };
+            self.asked = None;
+            heard?;
+            if self.told.said_before() >= end {
+                self.is_said = true;
+                return Ok(true);
+            }
         }
-        Ok(is_said)
+        Ok(false)
+    }
+
+    fn ask_to_say(&mut self, before: u64) -> Result<(), StoreError> {
+        let held = (before, Tick(self.next_first), Tick(self.newest));
+        self.project.say_beside(self.key, &self.told, Some(held))?;
+        self.asked = Some(before);
+        Ok(())
     }
 
     /// Before the chunk of the items `next` up to `end`, which starts at `first`, cuts of `chain` made: the rules cover from it on,
@@ -245,9 +310,9 @@ impl PiecesWriter {
         if self.is_in_memory {
             // one said before holds on whatever became of its rule
             self.say_in_memory(end)?;
-        } else if self.before.is_some() && chain.held_pieces().seqs()?.is_empty() {
-            self.project.hold_in_memory(self.key, None)?;
-            self.before = None;
+        } else if self.is_said && chain.held_pieces().seqs()?.is_empty() {
+            self.project.say_beside(self.key, &self.told, None)?;
+            (self.is_said, self.asked) = (false, None);
         }
         if self.covers_from(first) {
             self.seen = self.project.rule_from(self.key, next, self.seen)?;
@@ -266,5 +331,14 @@ impl PiecesWriter {
     /// The track's writer closed its chain: no rule lets go of anything of it from now on.
     pub(crate) fn closed(&self) -> Result<(), StoreError> {
         self.project.own_chains().closed(self.key)
+    }
+}
+
+impl Drop for PiecesWriter {
+    /// What works for it holds the project: done first, it is not the last to do so.
+    fn drop(&mut self) {
+        if self.folder.is_some() {
+            self.project.keeper.end_lane(&self.key);
+        }
     }
 }

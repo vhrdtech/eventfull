@@ -12,8 +12,8 @@ use eventfull_core::{
     CallOwned, Ends, EventsDef, KeepOnDisk, KeepRule, KeptSpan, KeptStretchOwned, NamedByOwned, NotOnDisk, RunId, TrackId,
 };
 use eventfull_store::{
-    ChainReader, CloseAs, EventsChain, EventsOptions, HoleWhy, KeepHoleWhy, Loses, OpLog, OpenFiles, PieceFiles, ReadMode, RunOptions,
-    Store, StoreError, StoreOptions, StoreWriter, TrackOwner,
+    ChainReader, CloseAs, EventsChain, EventsOptions, HoleWhy, KeepHoleWhy, Loses, OpLog, OpenFiles, PieceFiles, ProjectOptions, ReadMode,
+    RunOptions, Store, StoreError, StoreOptions, StoreWriter, TrackOwner,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Bytes, Nanos};
@@ -82,14 +82,20 @@ fn options() -> RunOptions {
 struct Case {
     output: EventsChain,
     disk: KeepOnDisk,
+    /// The writer goes on beside the threads that sync, let go and say numbers, as in use
+    goes_on: bool,
 }
 
 const fn on_disk(output: EventsChain) -> Case {
-    Case { output, disk: KeepOnDisk::Window }
+    Case { output, disk: KeepOnDisk::Window, goes_on: false }
 }
 
 const fn in_memory(output: EventsChain) -> Case {
-    Case { output, disk: KeepOnDisk::KeptWhileRecording }
+    Case { output, disk: KeepOnDisk::KeptWhileRecording, goes_on: false }
+}
+
+const fn goes_on(case: Case) -> Case {
+    Case { goes_on: true, ..case }
 }
 
 fn rule(disk: KeepOnDisk) -> KeepRule {
@@ -107,7 +113,12 @@ fn push(w: &mut W<StoreWriter>, track: u32, n: u64) -> Result<(), StoreError> {
 /// Write a run of `items` under `root`, `output` the chain of the judge's output, until the first call that fails; `at` hears of each
 /// item written, and of their count once all is closed.
 fn write(root: &Path, case: Case, items: u64, mut at: impl FnMut(u64)) -> Result<(), StoreError> {
-    let store = open(root)?;
+    let store = if case.goes_on {
+        let project = ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() };
+        Store::open(&common::project_path(root), StoreOptions::new(project))?
+    } else {
+        open(root)?
+    };
     let mut w = W::new(store.begin_run(&common::run_record(7), options())?);
     let run = w.id();
     w.add_clock(&common::clock(common::HOST, "host"))?;
@@ -407,6 +418,31 @@ fn a_power_failure_while_pieces_move_that_brings_deleted_files_back() {
     stops(in_memory(EventsChain::Shared), Loses::UnsyncedAndDeletes, 1);
 }
 
+#[test]
+fn a_kill_while_others_sync_loses_nothing_unnamed() {
+    stops(goes_on(on_disk(EventsChain::Shared)), Loses::Nothing, 9);
+}
+
+#[test]
+fn a_power_failure_while_others_sync_loses_nothing_unnamed() {
+    stops(goes_on(on_disk(EventsChain::Pieces)), Loses::Unsynced, 9);
+}
+
+#[test]
+fn a_power_failure_while_others_sync_that_brings_deleted_files_back() {
+    stops(goes_on(on_disk(EventsChain::Shared)), Loses::UnsyncedAndDeletes, 9);
+}
+
+#[test]
+fn a_kill_while_others_say_the_numbers_names_what_it_took() {
+    stops(goes_on(in_memory(EventsChain::Shared)), Loses::Nothing, 1);
+}
+
+#[test]
+fn a_power_failure_while_others_say_the_numbers_names_what_it_took() {
+    stops(goes_on(in_memory(EventsChain::Pieces)), Loses::Unsynced, 1);
+}
+
 /// A store whose files fail from one operation on, each in its turn: it says so, deletes nothing that no synced close names, and
 /// what it left opens as after a kill.
 #[test]
@@ -418,6 +454,17 @@ fn a_store_that_fails_at_any_operation_loses_nothing_unnamed() {
 #[test]
 fn a_store_with_its_window_in_memory_that_fails_tells_what_is_lost() {
     fails(in_memory(EventsChain::Shared));
+}
+
+/// The same where others sync and delete: their errors reach the writer.
+#[test]
+fn a_store_that_fails_beside_its_writer_loses_nothing_unnamed() {
+    fails(goes_on(on_disk(EventsChain::Shared)));
+}
+
+#[test]
+fn a_store_with_its_window_in_memory_that_fails_beside_its_writer() {
+    fails(goes_on(in_memory(EventsChain::Shared)));
 }
 
 fn fails(case: Case) {

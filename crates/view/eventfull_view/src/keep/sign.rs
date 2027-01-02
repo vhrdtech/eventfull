@@ -227,6 +227,9 @@ mod tests {
             in_memory: Bytes::new(0),
             written: Bytes::new(0),
             unwritten: None,
+            unsynced: Bytes::new(0),
+            behind: Bytes::new(0),
+            waits: eventfull_store::WriterWaits::default(),
             is_stopped: false,
             around: AroundNow::default(),
         }

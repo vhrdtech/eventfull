@@ -38,7 +38,7 @@ pub(crate) fn piece(root: &Path, run: RunId, seq: u64) -> PathBuf {
 }
 
 /// Of the items `0..to`, as a follower counts them: lost, and let go of.
-fn missing(store: &Store, run: RunId, to: u64) -> (u64, u64) {
+pub(crate) fn missing(store: &Store, run: RunId, to: u64) -> (u64, u64) {
     let snap = store.snapshot().expect("a snapshot");
     let all = TickSpan::new(Tick(0), Tick(i64::try_from(10 * to).expect("small"))).expect("a span");
     let count = snap.runs[&run].tracks[&rx_id()]

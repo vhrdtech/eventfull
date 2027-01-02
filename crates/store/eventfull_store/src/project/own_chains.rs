@@ -37,6 +37,7 @@ use crate::live::{LiveRun, PieceHome, Stopped};
 use crate::marks::Marks;
 use crate::sink::{MemTapes, SinkError};
 use crate::sync::Mutex;
+use crate::syncs::Waits;
 
 /// A track in a chain of its own, by run and track id.
 pub(crate) type OwnKey = (RunId, u64);
@@ -63,6 +64,14 @@ pub(crate) struct OwnTold {
     undeleted: Mutex<BTreeMap<u64, Arc<str>>>,
     /// The pieces in memory that no try moved to a file so far, each with why
     unmoved: Mutex<BTreeMap<u64, Arc<str>>>,
+    /// How the writer waited
+    waits: Arc<Waits>,
+    /// No item from this number on may be in memory, as an entry on the disk says; 0 for none at all
+    said_before: AtomicU64,
+    /// A look at what is to go is asked for, and not begun
+    is_drop_asked: AtomicBool,
+    /// What was written when the oldest look that is not done was asked for
+    drop_asked_at: AtomicU64,
 }
 
 /// Where the chunks of a track go that began in a chain of its own.
@@ -97,6 +106,37 @@ impl OwnTold {
     /// Held by the writer while it writes a chunk or ends the chain, and by who moves the chain at its last step.
     pub(crate) fn gate(&self) -> MutexGuard<'_, Gate> {
         self.gate.held("a write or a move of a chain that panicked leaves it in no state to trust")
+    }
+
+    pub(crate) fn waits(&self) -> &Arc<Waits> {
+        &self.waits
+    }
+
+    /// No item from this number on may be in memory, as an entry on the disk says; 0 for none at all.
+    pub(crate) fn said_before(&self) -> u64 {
+        self.said_before.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_said_before(&self, before: u64) {
+        self.said_before.store(before, Ordering::Release);
+    }
+
+    /// Ask for a look at what is to go; whether none was asked for that is not begun.
+    pub(super) fn ask_drop(&self) -> bool {
+        !self.is_drop_asked.swap(true, Ordering::AcqRel)
+    }
+
+    /// The look asked for begins: what is written from now on needs another.
+    pub(super) fn begin_drop(&self) {
+        self.is_drop_asked.store(false, Ordering::Release);
+    }
+
+    pub(super) fn drop_asked_at(&self) -> u64 {
+        self.drop_asked_at.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_drop_asked_at(&self, written: u64) {
+        self.drop_asked_at.store(written, Ordering::Release);
     }
 
     pub(crate) fn changes(&self) -> u64 {
@@ -194,6 +234,10 @@ impl OwnTold {
             deleted: Mutex::new(marks.lock("own.deleted"), Vec::new()),
             undeleted: Mutex::new(marks.lock("own.undeleted"), BTreeMap::new()),
             unmoved: Mutex::new(marks.lock("own.unmoved"), BTreeMap::new()),
+            waits: Arc::default(),
+            said_before: AtomicU64::new(0),
+            is_drop_asked: AtomicBool::new(false),
+            drop_asked_at: AtomicU64::new(0),
         })
     }
 }
@@ -272,15 +316,15 @@ pub(crate) struct OwnChain {
     pub(super) sent_as: Option<SentAs>,
     /// How far a move into the project's chain is that failed
     pub(super) moving: Option<Moving>,
-    /// The pieces in memory asked to become files
-    asked: BTreeSet<u64>,
-    /// A piece was finished, or what is kept changed, since the last look for those to ask
-    is_to_ask: bool,
     /// The small values of its overview written in this open, until they are joined: [overview_make](super::overview_make) bounds them
     pub(super) small_values: BTreeMap<eventfull_core::HeadRef, eventfull_core::OverviewNodesOwned>,
     /// Small values asked for to be joined, and those of them read from the file
     #[cfg(test)]
     pub(crate) small_read: (u64, u64),
+    /// The pieces in memory asked to become files
+    asked: BTreeSet<u64>,
+    /// A piece was finished, or what is kept changed, since the last look for those to ask
+    is_to_ask: bool,
 }
 
 /// What a new chain is made for.
@@ -359,14 +403,14 @@ impl OwnChains {
             judges,
             said: BTreeSet::new(),
             not_kept: BTreeSet::new(),
+            small_values: BTreeMap::new(),
+            #[cfg(test)]
+            small_read: (0, 0),
             wanted: None,
             sent_as: None,
             moving: None,
             asked: BTreeSet::new(),
             is_to_ask: false,
-            small_values: BTreeMap::new(),
-            #[cfg(test)]
-            small_read: (0, 0),
         };
         self.chains.insert(ask.key, chain);
         Ok(told)
@@ -483,6 +527,17 @@ impl OwnChains {
     }
 
     /// Whether pieces of the track `key` are to go now ([Keeping::batch]); false for a chain no longer written.
+    /// Whether the track `key` needs a look at what is to go: a batch is due, or a mark of a judge waits for what it made.
+    pub(super) fn needs_drop(&mut self, key: OwnKey, now: Tick) -> bool {
+        self.change_judges(key, |j| !j.waiting().is_empty()).unwrap_or(false) || self.has_batch(key, now)
+    }
+
+    /// Bytes written to the track `key` in this open, and the window of the rule in force.
+    pub(super) fn written(&self, key: OwnKey) -> (u64, Option<u64>) {
+        let window = |c: &OwnChain| c.keeping.in_force().and_then(|r| r.window.bytes).map(Bytes::get);
+        self.chains.get(&key).map_or((0, None), |c| (c.reached.written, window(c)))
+    }
+
     pub(super) fn has_batch(&mut self, key: OwnKey, now: Tick) -> bool {
         let Some(reached) = self.reached(key) else { return false };
         let judges = self.judges_of(key);

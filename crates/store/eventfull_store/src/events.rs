@@ -177,7 +177,7 @@ impl OwnEvents {
         self.end_tree()?;
         self.chain.sync(describe)?;
         self.chain.declare()?;
-        if let Some(p) = &self.pieces {
+        if let Some(p) = &mut self.pieces {
             p.before_close(&mut self.chain)?;
         }
         let closed = self.chain.close(close)?;

@@ -1,7 +1,7 @@
 //! The thread that moves and deletes the piece files of tracks with keep rules (CORE-277), so that no thread that writes samples
 //! waits for it.
 //!
-//! A chain hands its pieces over once the close that names them is on the disk ([Chain::take_deletable]). They are deleted
+//! A chain hands its pieces over once the close that names them is on the disk, which [crate::syncs] sees to ([Chain::take_deletable]). They are deleted
 //! oldest first, as a resume knows a piece a crash left by the pieces after it. Of pieces whose delete fails (a file that another
 //! program holds open on Windows) those after it in the folder wait too, whenever they came, and all are tried again with the next
 //! ones and every [AGAIN_AFTER].

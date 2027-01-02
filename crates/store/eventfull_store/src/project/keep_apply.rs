@@ -272,9 +272,9 @@ impl ProjectInner {
 
     /// The writer of the track `key` wrote into piece `seq` of its own chain, a chunk of `items` when given: the project's bound
     /// is kept, then the track's rules.
-    pub(crate) fn own_wrote(&self, key: OwnKey, seq: u64, items: Option<Items>) -> Result<(), StoreError> {
+    pub(crate) fn own_wrote(self: &Arc<Self>, key: OwnKey, seq: u64, items: Option<Items>) -> Result<(), StoreError> {
         self.own_chains().wrote(key, seq, items)?;
-        self.drop_due(key)?;
+        self.drop_beside(key)?;
         self.write_kept(key)?;
         self.write_evicted()?;
         self.shared_bound().map_or(Ok(()), |bound| bound.enforce())
@@ -282,7 +282,7 @@ impl ProjectInner {
 
     /// Let go of the pieces of the track `key` that its rules let go of, batch by batch while they make one: several do once a
     /// stretch that held many is let go.
-    pub(crate) fn drop_due(&self, key: OwnKey) -> Result<(), StoreError> {
+    pub(super) fn drop_due(&self, key: OwnKey) -> Result<(), StoreError> {
         while self.drop_batch(key)? {}
         Ok(())
     }
@@ -299,6 +299,9 @@ impl ProjectInner {
         let mux = self.mux()?;
         let in_files = self.own_chains().in_files();
         if in_files {
+            // no entry speaks of a piece that the disk may not have
+            let folder = self.own_chains().get(key).and_then(OwnChain::folder);
+            folder.map_or(Ok(()), |f| f.held.wait_synced()).map_err(crate::error::fs_err)?;
             self.sync_made(&mux, key)?;
         }
         // read before the lock is held: it takes as long as the pieces are large
@@ -401,12 +404,6 @@ impl ProjectInner {
         Ok(())
     }
 
-    /// [Self::drop_due] of each track of run `run`: what waited for its batch long enough goes.
-    pub(crate) fn drop_due_of(&self, run: RunId) -> Result<(), StoreError> {
-        let tracks: Vec<TrackId> = self.own_chains().of_run(run).map(|(t, _)| t).collect();
-        tracks.into_iter().try_for_each(|t| self.drop_due((run, t.0)))
-    }
-
     /// Whether the project is one kept in memory that did not move to a file.
     pub(crate) fn lies_in_memory(&self) -> bool {
         self.ring().is_some_and(|r| r.tapes.file().is_none())
@@ -482,6 +479,8 @@ impl ProjectInner {
         let key = (run, track.0);
         let (bytes, past) = own.holds(key)?;
         let folder = own.get(key).and_then(OwnChain::folder);
+        let told = own.get(key).map(OwnChain::told)?;
+        let (written, _) = own.written(key);
         Some(KeepNow {
             rule,
             window: Bytes::new(bytes.saturating_sub(past.waiting + past.kept + past.without_rule)),
@@ -493,7 +492,10 @@ impl ProjectInner {
             undeleted: own.get(key).and_then(|c| c.told().undeleted()),
             in_memory: Bytes::new(folder.as_ref().map_or(Ok(0), |f| f.held.bytes()).unwrap_or(0)),
             written: Bytes::new(folder.as_ref().map_or(0, |f| f.held.written())),
-            unwritten: folder.and_then(|f| f.told.unwritten()),
+            unwritten: folder.as_ref().and_then(|f| f.told.unwritten()),
+            unsynced: Bytes::new(folder.as_ref().and_then(|f| f.held.syncs()).map_or(0, crate::syncs::SyncLane::unsynced)),
+            behind: Bytes::new(self.behind(key, told, written)),
+            waits: told.waits().now(),
             is_stopped: own.is_stopped(key),
             around: AroundNow::default(),
         })

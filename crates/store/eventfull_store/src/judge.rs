@@ -89,10 +89,42 @@ pub struct KeepNow {
     pub written: Bytes<u64>,
     /// Pieces to be on the disk that it refused; they are tried again.
     pub unwritten: Option<Unwritten>,
+    /// What was written to the track's files and is not synced: a power failure may take it, the end of the process does not.
+    pub unsynced: Bytes<u64>,
+    /// What was written since data past the window waits to be let go of, as the thread that does it is behind: it is held beside the
+    /// window, in memory where that is. Past 512 MiB, or the window where that is less, the writer waits.
+    pub behind: Bytes<u64>,
+    /// How often the track's writer waited since it was opened to write, and for what.
+    pub waits: WriterWaits,
     /// The run takes no more data: a judge was behind by all that the rule allows, and the rule says to stop then.
     pub is_stopped: bool,
     /// What came of keeping the data around what decoders marked ([KeepRule::around]).
     pub around: AroundNow,
+}
+
+/// What the writer of a track with a keep rule waited for ([KeepNow::waits]). It syncs and deletes nothing itself: others do, and are
+/// waited for once too much is left to do.
+///
+/// Not counted is the wait at the first chunk under a rule that was set or changed, for the entries that say so, and a close's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WriterWaits {
+    /// For the syncs of its files: 512 MiB or 32 pieces were written and not synced.
+    pub syncs: Waited,
+    /// For the entry that says how far its items may be in memory: those said ahead were used up.
+    pub numbers: Waited,
+    /// For data past the window to go: [KeepNow::behind] was at its most.
+    pub drops: Waited,
+    /// For the system in a write to a file, 10 ms at least: the disk is slower than the data.
+    pub throttled: Waited,
+}
+
+/// Waits of one kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Waited {
+    /// How many there were, one under way with them.
+    pub times: u64,
+    /// The longest of those over.
+    pub longest: exact_units::Nanos<u64>,
 }
 
 /// Files of pieces that a keep rule let go of and that are there still: another program may hold one open.

@@ -253,6 +253,16 @@ impl Chain {
         self.pieces.as_ref().is_some_and(|p| !p.left().is_empty())
     }
 
+    /// The pieces `seqs` apart: those before the chain's first, which no close of it names as a piece after them was lost, and the
+    /// others.
+    pub(crate) fn split_before(&self, seqs: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+        let first = self
+            .pieces
+            .as_ref()
+            .map(|p| p.closed().iter().chain(p.left()).map(|c| c.tape).min().unwrap_or(p.seq()));
+        seqs.into_iter().partition(|seq| first.is_some_and(|first| *seq < first))
+    }
+
     /// Name those of the pieces `seqs` that are closed as removed, and delete them with those that an earlier removal left, at
     /// once: a close of its own holds the rows first. Those whose delete failed are left, and why.
     pub(crate) fn remove(&mut self, seqs: &[u64]) -> Result<Option<(Vec<u64>, StoreError)>, StoreError> {
@@ -513,7 +523,10 @@ impl Chain {
     pub(crate) fn close(mut self, reason: CloseReason) -> Result<Vec<ClosedPiece>, StoreError> {
         let pieces = self.pieces.take().ok_or(StoreError::Write(ww_tape::WriteError::Failed))?;
         let files = pieces.store().clone();
+        let held = files.held_pieces().cloned();
         let done = pieces.close_as(reason)?;
+        // closed is what is on the disk
+        held.map_or(Ok(()), |h| h.wait_synced()).map_err(crate::error::fs_err)?;
         Ok(done.into_iter().map(|c| ClosedPiece { path: files.path_of(c.tape), piece: c.piece }).collect())
     }
 }

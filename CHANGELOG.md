@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- **Breaking:** `KeepNow` has `unsynced`, `behind` and `waits`, what the writer waited for (`WriterWaits`); literals add them (CORE-277).
+- **Breaking:** `OpLog` tells the thread of each operation and holds syncs back; `FileOp` and `Loses` have new variants (CORE-277).
 - `NotedFiles::of_writer` and `NotedFiles::bytes_read` count what a store opened to write reads (CORE-289).
 - What a keep rule lets go of leaves a thin overview; `KeepRule::overview`, on by default, turns it off (CORE-277).
 - `Store::overview` and `Store::overview_bytes` read the overview and its size; reads of data still answer the hole (CORE-277).
@@ -179,6 +181,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Under a keep rule the thread that writes samples syncs and deletes nothing; others do, within bounds (CORE-277).
+- After a power failure, up to 32 pieces or 512 MiB of a track may be lost, named by item numbers (CORE-277).
 - Closing and showing a run reads only what that run wrote, however many runs the project holds (CORE-289).
 - After an entry only the layers of the tracks it touched are made again, so a timeline comes quickly (CORE-289).
 - **Breaking:** `ProjectState::puts` is `Puts`, a map to read by put; only the model changes it (CORE-289).
@@ -265,6 +269,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A drop under a keep rule no longer takes longer the longer the run is (CORE-277).
+- A missing piece file reads as lost after a reopen to write, no longer as let go of (CORE-277).
+- Pieces behind one that a power failure tore are read, and the run goes on behind them (CORE-277).
 - A view longer than a fine clock can count shows what the clock has, no more an empty lane (CORE-27).
 - A run aborted while a handle is out keeps the items sealed in its last piece in memory (CORE-277).
 - A read over a range that only touches a gap no longer tells an empty hole at its edge (CORE-288).

@@ -518,7 +518,7 @@ impl BankTrack {
             To::Shared(_) => return Ok(None),
             To::Pieces(_) if gate.as_ref().is_some_and(|g| matches!(**g, Gate::Moved(_))) => return Ok(None),
             To::Pieces(own) => {
-                let Pieces { mut own, of } = *own;
+                let Pieces { mut own, mut of } = *own;
                 if own.chain.close_cut_due() {
                     own.end_summaries(self.id, check)?;
                     own.chain.cut()?;

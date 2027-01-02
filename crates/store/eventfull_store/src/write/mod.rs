@@ -1362,6 +1362,7 @@ impl Shared {
         });
         match added {
             Ok(told) => {
+                project.sync_beside(&path, &chain.held_pieces(), &told);
                 let pieces = PiecesWriter::new(project, key, told, piece_bytes).in_folder(path);
                 Ok((chain, pieces, home))
             }
