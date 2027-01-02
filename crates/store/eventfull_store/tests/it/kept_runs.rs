@@ -378,6 +378,33 @@ fn runs_held_in_memory_are_neither_lost_nor_counted() {
     }
 }
 
+/// The second piece of a project file restates what the first defines: an open looks for each of its tracks among what the
+/// piece carries, in one walk, not one per track. Counted in bytes allocated, as each block walked is
+/// read into memory of its own.
+#[test]
+fn an_open_past_one_piece_costs_what_the_runs_do() {
+    let root = tempfile::tempdir().expect("scratch");
+    let allocated = |n: usize| {
+        let root = root.path().join(n.to_string());
+        std::fs::create_dir(&root).expect("scratch");
+        let path = common::project_path(&root);
+        // cut once, past the middle of the file
+        let mut options = StoreOptions::deterministic();
+        options.project.cut.bytes = exact_units::Bytes::new(60_000 * n as u64);
+        let store = Store::open(&path, options).expect("store");
+        passes(&store, n, 24);
+        store.close().expect("close");
+        let before = crate::alloc::counts().1;
+        let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+        let bytes = crate::alloc::counts().1 - before;
+        drop(store);
+        bytes
+    };
+    let (few, many) = (allocated(20), allocated(80));
+    // four times the runs; a walk per track took five times the bytes, and more the longer the file
+    assert!(2 * many <= 9 * few, "{few} bytes allocated over 20 passes, {many} over 80");
+}
+
 /// Prints what each question costs over about 900 runs in a file written at once: run it with `--release --run-ignored only --no-capture`.
 #[test]
 #[ignore = "a measurement, of no outcome"]
