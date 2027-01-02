@@ -4,7 +4,7 @@
 //! The crate under it keeps the same list, for its requests, and does not tell of it: it names the file whose bytes came
 //! and no range. [Noted] notes the ranges each fetching thread was given; the news of them comes on that thread.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -97,6 +97,8 @@ pub(crate) struct FolderView {
     view: View,
     /// By [number_of] the file.
     wants: Mutex<BTreeMap<u64, FileWants>>,
+    /// The names of files of which bytes the reader missed are here, their news still to be told: it counts for the view
+    untold: Mutex<BTreeSet<String>>,
     /// [SourceView::answered]
     answered: AtomicU64,
     /// [Views::told], and what it was when the reader last asked for [SourceView::answered].
@@ -128,9 +130,14 @@ impl FolderView {
         self.answered.fetch_add(1, Ordering::Release);
     }
 
+    fn untold(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        // no call that may panic is made with it held
+        self.untold.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Take in that the view wants `ranges` of `file`, numbered `no`; the parts that are not here and that it did not want
-    /// before. `came` is whether any bytes came since the reader looked what is here.
-    pub(crate) fn want(&self, no: u64, file: &RemoteFile, ranges: &[Range<u64>], came: impl Fn() -> bool) -> Vec<Range<u64>> {
+    /// before. `told` is [Views::told] of `views` from before the reader looked what is here.
+    pub(crate) fn want(&self, no: u64, file: &RemoteFile, ranges: &[Range<u64>], (views, told): (&Views, u64)) -> Vec<Range<u64>> {
         let new: Vec<Range<u64>> = {
             let wants = self.wants();
             match wants.get(&no) {
@@ -139,9 +146,17 @@ impl FolderView {
             }
         };
         let (here, away): (Vec<Range<u64>>, Vec<Range<u64>>) = new.iter().flat_map(in_blocks).partition(|r| file.is_here(r.clone()));
-        if !here.is_empty() && came() {
-            // the reader found them missing, and the news of them was told before the view was noted to want them
-            self.answer();
+        if !here.is_empty() {
+            // bytes are here a little before their news: whoever was told of them by now did not find this view
+            let is_untold = views.is_untold(no, &here);
+            if is_untold {
+                self.untold().insert(file.name().to_owned());
+            }
+            // asked last: news told since then finds the name noted
+            if views.told() != told {
+                self.untold().remove(file.name());
+                self.answer();
+            }
         }
         if away.is_empty() {
             return away;
@@ -223,6 +238,7 @@ impl FolderView {
 
 impl SourceView for FolderView {
     fn renew(&self) {
+        self.untold().clear();
         let gone = std::mem::take(&mut *self.wants());
         self.view.renew();
         drop(gone);
@@ -241,6 +257,8 @@ struct Fetched {
     file: u64,
     name: String,
     ranges: Vec<Range<u64>>,
+    /// Whether the thread told news since
+    is_told: bool,
 }
 
 /// The views of a folder, and what its threads fetched for them.
@@ -258,6 +276,7 @@ impl Views {
         let made = Arc::new(FolderView {
             view,
             wants: Mutex::default(),
+            untold: Mutex::default(),
             answered: AtomicU64::new(0),
             told: Arc::clone(&self.told),
             looked: AtomicU64::new(self.told()),
@@ -281,17 +300,31 @@ impl Views {
             file: number_of(name, generation.as_bytes()),
             name: name.to_owned(),
             ranges: ranges.to_vec(),
+            is_told: false,
         };
-        let mut fetched = self.fetched.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut fetched = self.fetched();
         fetched.retain(|f| f.by != by);
         fetched.push(of);
     }
 
-    /// The file of name `name` this thread fetched last, and the blocks its ranges lie in.
-    fn fetched(&self, name: &str) -> Option<(u64, Vec<Range<u64>>)> {
+    fn fetched(&self) -> MutexGuard<'_, Vec<Fetched>> {
+        // no call that may panic is made with it held
+        self.fetched.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether some of the bytes `ranges` of file `no` were fetched and their news may still be to come. Of a fetch that
+    /// failed after its bytes came it says so until the thread's next one.
+    fn is_untold(&self, no: u64, ranges: &[Range<u64>]) -> bool {
+        let meets = |f: &Fetched| f.ranges.iter().map(whole_blocks).any(|b| ranges.iter().any(|r| r.start < b.end && b.start < r.end));
+        self.fetched().iter().any(|f| !f.is_told && f.file == no && meets(f))
+    }
+
+    /// The file of name `name` this thread fetched last, and the blocks its ranges lie in: their news is told now.
+    fn told_of(&self, name: &str) -> Option<(u64, Vec<Range<u64>>)> {
         let by = std::thread::current().id();
-        let fetched = self.fetched.lock().unwrap_or_else(PoisonError::into_inner);
-        let of = fetched.iter().find(|f| f.by == by && f.name == name)?;
+        let mut fetched = self.fetched();
+        let of = fetched.iter_mut().find(|f| f.by == by && f.name == name)?;
+        of.is_told = true;
         Some((of.file, of.ranges.iter().map(whole_blocks).collect()))
     }
 
@@ -305,7 +338,8 @@ impl Views {
         }
         match news {
             News::Arrived(name) => {
-                let (no, blocks) = self.fetched(name).unwrap_or_default();
+                let (no, blocks) = self.told_of(name).unwrap_or_default();
+                live.iter().filter(|v| v.untold().remove(name)).for_each(|v| v.answer());
                 let found = live.iter().flat_map(|v| blocks.iter().map(|b| v.look(no, b))).fold(false, |any, is| any | is);
                 if !found {
                     // it may be bytes that were not fetched, such as what another process keeps in the cache
@@ -387,6 +421,53 @@ impl<T: Transport> Transport for Noted<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bytes that are here before their news is told, asked for in between by a view that missed them: it hears of them, once.
+    #[cfg(feature = "fakes")]
+    #[test]
+    fn a_view_that_asks_just_before_the_news_hears_of_it() {
+        use std::sync::mpsc::channel;
+
+        use ww_tape_remote::{BlockCache, Reading, RemoteFolder, RemoteOptions};
+
+        use crate::fake::{FakeHome, LONG};
+
+        let scratch = tempfile::tempdir().expect("scratch");
+        let (at_home, cache) = (scratch.path().join("home"), scratch.path().join("cache"));
+        std::fs::create_dir(&at_home).expect("a folder");
+        std::fs::write(at_home.join("a"), [7; 1000]).expect("a file");
+        let cache = BlockCache::open(&cache, exact_units::Bytes::new(1 << 30)).expect("a cache");
+        let views = Arc::new(Views::default());
+        let (tell, news) = channel();
+        // the test tells the views of the news itself
+        let options = RemoteOptions {
+            on_news: Some(Arc::new(move |n: &News| _ = tell.send(n.clone()))),
+            ..RemoteOptions::default()
+        };
+        let noted = Noted {
+            transport: FakeHome::of(&at_home).expect("read"),
+            views: Arc::clone(&views),
+        };
+        let folder = RemoteFolder::open(noted, &cache, options).expect("a PC in memory");
+        let file = folder.file("a", Reading::Wait(LONG)).expect("listed");
+        let no = number_of("a", file.generation().as_bytes());
+        let (view, other) = (views.add(folder.view()), views.add(folder.view()));
+
+        let (range, told) = (0..100, views.told());
+        assert!(!file.is_here(range.clone()), "missed");
+        file.ask_ranges(other.view(), std::slice::from_ref(&range)).expect("asked");
+        let came = std::iter::from_fn(|| news.recv_timeout(LONG).ok())
+            .find(|n| matches!(n, News::Arrived(_)))
+            .expect("they come");
+        assert!(file.is_here(range.clone()));
+
+        assert!(view.want(no, &file, std::slice::from_ref(&range), (&views, told)).is_empty(), "nothing to ask for");
+        assert_eq!(view.answers(), 0, "the news is still to come");
+        views.hear(&came);
+        assert_eq!(view.answers(), 1);
+        views.hear(&came);
+        assert_eq!(view.answers(), 1, "other news is not for it");
+    }
 
     /// Against a set of bytes, over ranges of a small file.
     #[test]
